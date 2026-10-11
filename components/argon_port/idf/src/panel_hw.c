@@ -218,6 +218,19 @@ bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg)
     return false;
 }
 
+bool ag_port_panel_glass(ag_port_glass_t *out)
+{
+    (void)out;
+    return false;
+}
+int  ag_port_panel_glass_back(void) { return -1; }
+void ag_port_panel_glass_show(void) {}
+void ag_port_panel_glass_rect(const uint16_t *px, uint32_t stride, int32_t x,
+                              int32_t y, int32_t w, int32_t h)
+{
+    (void)px; (void)stride; (void)x; (void)y; (void)w; (void)h;
+}
+
 #elif SOC_LCD_RGB_SUPPORTED /* a real parallel-RGB panel, the S3's LCD_CAM */
 
 #include <string.h>
@@ -317,15 +330,10 @@ bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg)
     return true;
 }
 
-bool ag_port_panel_open(uint16_t w, uint16_t h, void **fb)
+/* Starts the scan-out, with a picture of w x h when want_pic is set and
+ * without one (the application draws into the glass itself) when it is not. */
+static bool rgb_start(uint16_t w, uint16_t h, bool want_pic)
 {
-    if (fb == NULL || w == 0 || h == 0) {
-        return false;
-    }
-    if (s_rgb != NULL) {
-        *fb = s_pic;
-        return true;
-    }
     if (!s_rgb_have_cfg) {
         return false;
     }
@@ -374,9 +382,11 @@ bool ag_port_panel_open(uint16_t w, uint16_t h, void **fb)
         pc.data_gpio_nums[i] = c->data[i];
     }
 
-    const size_t pic_bytes = (size_t)w * h * sizeof(uint16_t);
-    uint16_t *pic = heap_caps_aligned_calloc(64, 1, pic_bytes, MALLOC_CAP_SPIRAM);
-    if (pic == NULL) {
+    const size_t pic_bytes = want_pic ? (size_t)w * h * sizeof(uint16_t) : 0;
+    uint16_t *pic = want_pic
+                        ? heap_caps_aligned_calloc(64, 1, pic_bytes, MALLOC_CAP_SPIRAM)
+                        : NULL;
+    if (want_pic && pic == NULL) {
         ESP_LOGW("panel", "no PSRAM for a %ux%u picture", (unsigned)w,
                  (unsigned)h);
         return false;
@@ -420,7 +430,6 @@ bool ag_port_panel_open(uint16_t w, uint16_t h, void **fb)
     s_switched = false;
     s_stale_y0[0] = s_stale_y0[1] = 0;
     s_stale_y1[0] = s_stale_y1[1] = 0;
-    *fb = pic;
     ESP_LOGI("panel", "RGB %ux%u glass, %ux%u picture%s, %u Hz pixel clock, "
              "2 x %u KB + %u KB in PSRAM, 2 x %u KB internal",
              (unsigned)c->glass_w, (unsigned)c->glass_h, (unsigned)w,
@@ -430,6 +439,119 @@ bool ag_port_panel_open(uint16_t w, uint16_t h, void **fb)
              (unsigned)(pic_bytes / 1024u),
              (unsigned)((size_t)c->glass_w * RGB_BOUNCE_ROWS * 2u / 1024u));
     return true;
+}
+
+bool ag_port_panel_open(uint16_t w, uint16_t h, void **fb)
+{
+    if (fb == NULL || w == 0 || h == 0) {
+        return false;
+    }
+    if (s_rgb == NULL && !rgb_start(w, h, true)) {
+        return false;
+    }
+    if (s_pic == NULL) {
+        return false; /* started for an application that draws the glass */
+    }
+    *fb = s_pic;
+    return true;
+}
+
+/*
+ * THE GLASS ITSELF, for a picture drawn straight into the buffer that is not
+ * on show (ag_port_panel_glass_*, port/panel.h).  No picture of the system's
+ * own then exists at all: 600 KB of PSRAM on the 2.8B, and one pass over PSRAM
+ * per frame instead of two.
+ */
+bool ag_port_panel_glass(ag_port_glass_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    if (s_rgb == NULL) {
+        const ag_port_rgb_panel_t *c = &s_rgb_cfg;
+        if (!rgb_start(c->turn ? c->glass_h : c->glass_w,
+                       c->turn ? c->glass_w : c->glass_h, false)) {
+            return false;
+        }
+    }
+    out->buf[0] = s_glass[0];
+    out->buf[1] = s_glass[1];
+    out->glass_w = s_rgb_cfg.glass_w;
+    out->glass_h = s_rgb_cfg.glass_h;
+    out->turn = s_rgb_cfg.turn;
+    return true;
+}
+
+/* Which buffer may be written: the one not on show, once it is off the glass. */
+int ag_port_panel_glass_back(void)
+{
+    if (s_rgb == NULL) {
+        return -1;
+    }
+    (void)xSemaphoreTake(s_rgb_lock, portMAX_DELAY);
+    if (s_switched) {
+        const int64_t give_up = esp_timer_get_time() + 100000;
+        while ((uint32_t)(s_frames - s_switch_at) < 2u &&
+               esp_timer_get_time() < give_up) {
+            (void)xSemaphoreTake(s_done, pdMS_TO_TICKS(20));
+        }
+        s_switched = false;
+    }
+    const int back = s_shown ^ 1;
+    xSemaphoreGive(s_rgb_lock);
+    return back;
+}
+
+/* Put the back buffer on the glass, between two frames.  Does not wait. */
+void ag_port_panel_glass_show(void)
+{
+    if (s_rgb == NULL) {
+        return;
+    }
+    (void)xSemaphoreTake(s_rgb_lock, portMAX_DELAY);
+    const int back = s_shown ^ 1;
+    (void)esp_lcd_panel_draw_bitmap(s_rgb, 0, 0, 1, 1, s_glass[back]);
+    s_switch_at = s_frames;
+    s_switched = true;
+    s_shown = back;
+    xSemaphoreGive(s_rgb_lock);
+}
+
+/*
+ * A rectangle of picture straight into BOTH buffers - the console's way in
+ * when there is no picture: it has no frames to keep apart, and two copies
+ * mean the next switch, whoever asks for it, shows the same thing.
+ */
+void ag_port_panel_glass_rect(const uint16_t *px, uint32_t stride, int32_t x,
+                              int32_t y, int32_t w, int32_t h)
+{
+    if (s_rgb == NULL || px == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+    const int32_t gw = s_rgb_cfg.glass_w;
+    const int32_t pw = s_rgb_cfg.turn ? s_rgb_cfg.glass_h : s_rgb_cfg.glass_w;
+    const int32_t ph = s_rgb_cfg.turn ? s_rgb_cfg.glass_w : s_rgb_cfg.glass_h;
+    if (x < 0 || y < 0 || x + w > pw || y + h > ph) {
+        return;
+    }
+    const uint32_t sp = stride / sizeof(uint16_t);
+    (void)xSemaphoreTake(s_rgb_lock, portMAX_DELAY);
+    for (int b = 0; b < 2; b++) {
+        uint16_t *g = s_glass[b];
+        for (int32_t j = 0; j < h; j++) {
+            const uint16_t *src = px + (size_t)j * sp;
+            if (s_rgb_cfg.turn) {
+                uint16_t *d = g + (size_t)x * gw + (gw - 1 - (y + j));
+                for (int32_t i = 0; i < w; i++) {
+                    d[(size_t)i * gw] = src[i];
+                }
+            } else {
+                memcpy(g + (size_t)(y + j) * gw + x, src,
+                       (size_t)w * sizeof(uint16_t));
+            }
+        }
+    }
+    xSemaphoreGive(s_rgb_lock);
 }
 
 /* Picture rows y0..y1 into glass buffer g. */
@@ -548,6 +670,19 @@ bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg)
 {
     (void)cfg;
     return false;
+}
+
+bool ag_port_panel_glass(ag_port_glass_t *out)
+{
+    (void)out;
+    return false;
+}
+int  ag_port_panel_glass_back(void) { return -1; }
+void ag_port_panel_glass_show(void) {}
+void ag_port_panel_glass_rect(const uint16_t *px, uint32_t stride, int32_t x,
+                              int32_t y, int32_t w, int32_t h)
+{
+    (void)px; (void)stride; (void)x; (void)y; (void)w; (void)h;
 }
 
 #endif /* CONFIG_ARGON_PANEL_QEMU */

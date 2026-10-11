@@ -83,4 +83,36 @@ typedef struct {
 
 bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg);
 
+/*
+ * The glass itself, for a picture drawn straight into the buffer not on show
+ * - so that no picture of the system's own exists (600 KB on a 640x480 panel)
+ * and a frame crosses PSRAM once instead of twice.
+ *
+ *   ag_port_panel_glass   starts the panel without a picture if it is not
+ *                         running and describes the two buffers; false when
+ *                         this port has none.
+ *   ..._glass_back        the index that may be written, once that buffer is
+ *                         off the glass - may wait up to two refreshes.
+ *   ..._glass_show        put that buffer on the glass between two frames;
+ *                         returns at once.  The other one is then the back,
+ *                         and it is a frame behind: what changed in the frame
+ *                         just shown must be drawn into it again.
+ *   ..._glass_rect        a rectangle of picture into both buffers at once,
+ *                         for a console that has no frames to keep apart.
+ *
+ * Picture (x, y) is glass row x, column glass_w-1-y when turn is 1.
+ */
+typedef struct {
+    uint16_t *buf[2];
+    uint16_t  glass_w;
+    uint16_t  glass_h;
+    uint8_t   turn;
+} ag_port_glass_t;
+
+bool ag_port_panel_glass(ag_port_glass_t *out);
+int  ag_port_panel_glass_back(void);
+void ag_port_panel_glass_show(void);
+void ag_port_panel_glass_rect(const uint16_t *px, uint32_t stride, int32_t x,
+                              int32_t y, int32_t w, int32_t h);
+
 #endif /* ARGON_PORT_PANEL_H */

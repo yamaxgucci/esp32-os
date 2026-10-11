@@ -459,9 +459,14 @@ extern "C" {
  *      when an application takes the screen and when it lets it go, so a
  *      screen at the end of a wire says "picture" or "console" from the board
  *      instead of guessing from traffic.  Optional; NULL is the old behaviour.
+ * 0.69 appended ag_gfx_api_t::glass, glass_back, glass_show: the two buffers
+ *      of a panel the chip scans out itself (the 640x480 RGB glass of the
+ *      Touch-LCD-2.8B), for an application that draws its frame straight
+ *      into the one not on show - no system picture, one pass over PSRAM.
+ *      Optional; an older application never asks.
  */
 #define AG_ABI_MAJOR 0u
-#define AG_ABI_MINOR 68u
+#define AG_ABI_MINOR 69u
 
 /* ------------------------------------------------------------------------ */
 /* Basic types                                                              */
@@ -1047,6 +1052,14 @@ typedef struct {
     int16_t y;
 } ag_point_t;
 
+/* The two buffers of a panel scanned out by the chip (ABI 0.69, gfx->glass). */
+typedef struct {
+    void    *buf[2];
+    uint16_t glass_w;
+    uint16_t glass_h;
+    uint8_t  turn;
+} ag_glass_t;
+
 /*
  * A rectangle of somebody else's pixels (ABI 0.30).
  *
@@ -1192,6 +1205,26 @@ typedef struct ag_gfx_api {
      * to somebody else.
      */
     ag_err_t (*present)(const ag_blit_t *b);
+
+    /*
+     * ABI 0.69: the glass itself, where the display is a panel the chip scans
+     * out of two buffers of its own and there is no system picture
+     * ([display] driver = panel on such a board).
+     *
+     * glass() fills *out once the display has been acquired; -AG_ENODEV where
+     * there is no such panel.  buf[] are the two buffers, glass_w x glass_h
+     * RGB565 each; with turn = 1 the application's picture (x, y) is glass
+     * row x, column glass_w-1-y.
+     *
+     * glass_back() is the index of the buffer that may be drawn into, waiting
+     * (up to two refreshes) until it is off the glass.  glass_show() puts it
+     * on the glass between two frames and returns at once.  The buffer then
+     * handed back by glass_back() is a frame behind: what changed in the
+     * frame just shown has to be drawn into it again.
+     */
+    ag_err_t (*glass)(ag_glass_t *out);
+    int32_t (*glass_back)(void);
+    void (*glass_show)(void);
 } ag_gfx_api_t;
 
 /*

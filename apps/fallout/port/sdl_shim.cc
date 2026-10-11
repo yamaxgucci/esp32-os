@@ -645,6 +645,28 @@ static const void *s_frame_px;
 static int s_frame_pitch;
 
 /*
+ * ARGON: the glass (ABI 0.69, gfx->glass).  Where the display is a panel the
+ * chip scans out of two buffers of its own and the system keeps no picture -
+ * the Touch-LCD-2.8B, 640x480 on a portrait glass - the 16-bit surface the
+ * engine presents through has no memory at all.  A blit into it only records
+ * which rectangle of the 8-bit picture changed; the present turns that
+ * rectangle, and the previous frame's, straight from the engine's 8-bit
+ * surface into the buffer that is not on show, and puts it on the glass.
+ * 600 KB of arena that the surface would have taken, and one pass over PSRAM
+ * per frame instead of two (convert into a surface, turn into the glass).
+ *
+ * The previous frame's rectangle as well because there are two buffers: the
+ * one coming back after a switch was last drawn two frames ago.
+ */
+static bool               s_glass_on;
+static ag_glass_t         s_glass;
+static SDL_Surface       *s_glass_tex;  /* the engine's 16-bit surface */
+static SDL_Surface       *s_glass_src;  /* the 8-bit surface blitted from */
+static Uint16             s_glass_dummy[2];
+static int                s_gx0 = 0x7FFF, s_gy0 = 0x7FFF, s_gx1 = -1, s_gy1 = -1;
+static int                s_px0 = 0x7FFF, s_py0 = 0x7FFF, s_px1 = -1, s_py1 = -1;
+
+/*
  * What has changed since the last present, as one rectangle.
  *
  * The engine redraws in pieces - GNW95_ShowRect hands over exactly the part of
@@ -3514,6 +3536,14 @@ static SDL_Surface *make_surface(int w, int h, int depth, Uint32 format)
         }
     }
 
+    bool glass_tex = false;
+    if (pixels == NULL && depth == 16 && s_glass_on && s_glass_tex == NULL &&
+        w == (int)s_glass.glass_h && h == (int)s_glass.glass_w) {
+        /* The glass is this surface; see s_glass_on. */
+        pixels = s_glass_dummy;
+        owns = 0;
+        glass_tex = true;
+    }
     if (pixels == NULL) {
         pixels = ag_malloc((size_t)pitch * (size_t)h);
         if (pixels == NULL) {
@@ -3521,7 +3551,9 @@ static SDL_Surface *make_surface(int w, int h, int depth, Uint32 format)
             return NULL;
         }
     }
-    memset(pixels, 0, (size_t)pitch * (size_t)h);
+    if (!glass_tex) {
+        memset(pixels, 0, (size_t)pitch * (size_t)h);
+    }
 
     block->palette.ncolors = 256;
     block->palette.colors = block->colors;
@@ -3548,6 +3580,11 @@ static SDL_Surface *make_surface(int w, int h, int depth, Uint32 format)
     block->surface.pitch = pitch;
     block->surface.pixels = pixels;
     block->surface.owns_pixels = owns;
+    if (glass_tex) {
+        s_glass_tex = &block->surface;
+        ag_printf("SDL: the %dx%d presenting surface is the glass - no "
+                  "memory for it\n", w, h);
+    }
     return &block->surface;
 }
 
@@ -3707,6 +3744,166 @@ static const Uint16 *palette_lut(const SDL_Palette *pal)
  * every transition, so a cache would be invalidated on most frames anyway, and
  * a stale one shows the wrong colours rather than failing.
  */
+/*
+ * What the blit into the glass's surface actually changed, found in the 8-bit
+ * picture where comparing is cheap: rows are contiguous there, while on the
+ * turned glass a picture row is a column - one cache line touched per pixel.
+ * The engine redraws the whole picture to move one palette entry (the cycle
+ * blinks a lamp), and converting all of it every frame cost 79 ms on the
+ * 2.8B; the old path got away with it by comparing on the 16-bit surface,
+ * which this one does not have.  So a copy of the last 8-bit picture is kept
+ * - 300 KB of arena against the 600 KB surface it replaces - and:
+ *
+ *   a pass of the palette cycle changes no index, only what the cycled ones
+ *   look like: what is dirty is where cycled indices are (s_cyc_*), not the
+ *   rectangle the engine asked for;
+ *   any other palette change makes the rectangle dirty as asked;
+ *   otherwise, only the bounding box of the indices that differ.
+ */
+static Uint8   *s_shadow;
+static bool     s_shadow_failed;
+static uint32_t s_shadow_gen;    /* palette generation last seen by a blit */
+static bool     s_cyc_valid;
+static int      s_cyc_x0, s_cyc_y0, s_cyc_x1, s_cyc_y1;
+
+static void glass_dirty(int x0, int y0, int x1, int y1)
+{
+    if (x1 <= x0 || y1 <= y0) {
+        return;
+    }
+    s_gx0 = x0 < s_gx0 ? x0 : s_gx0;
+    s_gy0 = y0 < s_gy0 ? y0 : s_gy0;
+    s_gx1 = x1 > s_gx1 ? x1 : s_gx1;
+    s_gy1 = y1 > s_gy1 ? y1 : s_gy1;
+}
+
+static void glass_find_cycled(int w, int h)
+{
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; ++y) {
+        const Uint8 *r = s_shadow + (size_t)y * (size_t)w;
+        int lo = -1, hi = -1;
+        for (int x = 0; x < w; ++x) {
+            if (r[x] >= AG_CYCLE_FIRST) {
+                if (lo < 0) {
+                    lo = x;
+                }
+                hi = x;
+            }
+        }
+        if (lo >= 0) {
+            x0 = lo < x0 ? lo : x0;
+            x1 = hi > x1 ? hi : x1;
+            y0 = y < y0 ? y : y0;
+            y1 = y;
+        }
+    }
+    s_cyc_x0 = x0;
+    s_cyc_y0 = y0;
+    s_cyc_x1 = x1 + 1;
+    s_cyc_y1 = y1 + 1;
+    s_cyc_valid = true;
+}
+
+static void glass_record(SDL_Surface *src, int x0, int y0, int x1, int y1)
+{
+    s_glass_src = src;
+    const int w = s_glass_tex->w;
+    const int h = s_glass_tex->h;
+    if (s_shadow == NULL && !s_shadow_failed) {
+        s_shadow = (Uint8 *)ag_malloc((size_t)w * (size_t)h);
+        if (s_shadow == NULL) {
+            s_shadow_failed = true;
+            ag_printf("SDL: no room for the glass's 8-bit copy; every blit "
+                      "redraws its whole rectangle\n");
+        } else {
+            memset(s_shadow, 0, (size_t)w * (size_t)h);
+            s_shadow_gen = 0; /* the first blit draws everything */
+        }
+    }
+    if (s_shadow == NULL || src->w != w || src->h != h) {
+        glass_dirty(x0, y0, x1, y1);
+        return;
+    }
+
+    const bool palette_moved = (s_shadow_gen != s_palette_gen);
+    s_shadow_gen = s_palette_gen;
+    if (palette_moved && !s_palette_only) {
+        /* A fade, a new palette: every colour may have changed. */
+        glass_dirty(x0, y0, x1, y1);
+    }
+
+    if (s_palette_only) {
+        /*
+         * The cycle's own pass: the engine blits the same 8-bit picture again
+         * to show the moved entries, so no index has changed and comparing
+         * 300 KB would find nothing - measured, that comparison was most of a
+         * 72 ms engine frame.  What changed is wherever cycled indices are.
+         */
+        if (palette_moved) {
+            if (!s_cyc_valid) {
+                glass_find_cycled(w, h);
+            }
+            glass_dirty(s_cyc_x0 > x0 ? s_cyc_x0 : x0,
+                        s_cyc_y0 > y0 ? s_cyc_y0 : y0,
+                        s_cyc_x1 < x1 ? s_cyc_x1 : x1,
+                        s_cyc_y1 < y1 ? s_cyc_y1 : y1);
+        }
+        return;
+    }
+
+    int cx0 = x1, cy0 = y1, cx1 = -1, cy1 = -1;
+    int qx0 = x1, qy0 = y1, qx1 = -1, qy1 = -1; /* cycled indices that arrived */
+    for (int y = y0; y < y1; ++y) {
+        const Uint8 *a = (const Uint8 *)src->pixels + (size_t)y * src->pitch;
+        Uint8       *b = s_shadow + (size_t)y * (size_t)w;
+        int lo = -1, hi = -1, qlo = -1, qhi = -1;
+        for (int x = x0; x < x1; ++x) {
+            const Uint8 v = a[x];
+            if (v != b[x]) {
+                b[x] = v;
+                if (lo < 0) {
+                    lo = x;
+                }
+                hi = x;
+                if (v >= AG_CYCLE_FIRST) {
+                    if (qlo < 0) {
+                        qlo = x;
+                    }
+                    qhi = x;
+                }
+            }
+        }
+        if (lo >= 0) {
+            cx0 = lo < cx0 ? lo : cx0;
+            cx1 = hi > cx1 ? hi : cx1;
+            cy0 = y < cy0 ? y : cy0;
+            cy1 = y;
+        }
+        if (qlo >= 0) {
+            qx0 = qlo < qx0 ? qlo : qx0;
+            qx1 = qhi > qx1 ? qhi : qx1;
+            qy0 = y < qy0 ? y : qy0;
+            qy1 = y;
+        }
+    }
+    if (cx1 >= 0) {
+        glass_dirty(cx0, cy0, cx1 + 1, cy1 + 1);
+    }
+    /* The cycled area only grows here (a stale wider box costs a little
+     * conversion, a stale narrower one a frozen lamp); it is measured afresh
+     * when the whole picture changes, a map or a menu. */
+    if (qx1 >= 0 && s_cyc_valid) {
+        s_cyc_x0 = qx0 < s_cyc_x0 ? qx0 : s_cyc_x0;
+        s_cyc_y0 = qy0 < s_cyc_y0 ? qy0 : s_cyc_y0;
+        s_cyc_x1 = qx1 + 1 > s_cyc_x1 ? qx1 + 1 : s_cyc_x1;
+        s_cyc_y1 = qy1 + 1 > s_cyc_y1 ? qy1 + 1 : s_cyc_y1;
+    }
+    if (cx1 >= 0 && (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > (w * h) / 2) {
+        s_cyc_valid = false;
+    }
+}
+
 int SDL_UpperBlit(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst,
                   SDL_Rect *dstrect)
 {
@@ -3742,6 +3939,22 @@ int SDL_UpperBlit(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst,
         h = src->h - sy;
     }
     if (w <= 0 || h <= 0) {
+        return 0;
+    }
+
+    if (s_glass_on && dst == s_glass_tex) {
+        /* Recorded, not converted: the present does it once per frame. */
+        int x0 = dstrect ? dstrect->x : 0;
+        int y0 = dstrect ? dstrect->y : 0;
+        int x1 = x0 + w;
+        int y1 = y0 + h;
+        x0 = x0 < 0 ? 0 : x0;
+        y0 = y0 < 0 ? 0 : y0;
+        x1 = x1 > dst->w ? dst->w : x1;
+        y1 = y1 > dst->h ? dst->h : y1;
+        if (x1 > x0 && y1 > y0) {
+            glass_record(src, x0, y0, x1, y1);
+        }
         return 0;
     }
 
@@ -4419,9 +4632,15 @@ SDL_Window *SDL_CreateWindow(const char *title, int x, int y, int w, int h,
         ag_gfx_clear(0);
         ag_gfx_flush(0, 0, s_gfx.width, s_gfx.height);
         dirty_none();
+        if (s_gfx.fb == NULL && AG_HAS(g_ag_api->gfx, glass) &&
+            g_ag_api->gfx->glass(&s_glass) == AG_OK && s_glass.turn == 1 &&
+            (int)s_glass.glass_h == w && (int)s_glass.glass_w == h) {
+            s_glass_on = true;
+        }
         ag_printf("SDL: display %ux%u %s, %u bytes per row\n",
                   (unsigned)s_gfx.width, (unsigned)s_gfx.height,
-                  s_gfx.fb != NULL ? "with a framebuffer" : "by present()",
+                  s_glass_on ? "drawn straight into the glass"
+                  : s_gfx.fb != NULL ? "with a framebuffer" : "by present()",
                   (unsigned)s_gfx.stride);
     }
 
@@ -5378,6 +5597,81 @@ static void hud_draw(void)
     }
 }
 
+/*
+ * The frame onto the glass: this frame's rectangle and the previous one's,
+ * from the engine's 8-bit picture through its palette, turned a quarter -
+ * picture (x, y) is glass row x, column glass_w-1-y - into the buffer that is
+ * not on show; then that buffer goes on the glass between two frames.
+ *
+ * Sixteen picture rows at a time, so each glass row gets one short run and
+ * the sixteen source rows stay in the cache across the sweep.  A pixel already
+ * right is not written: the load is paid for anyway (the line has to come in
+ * to be written), and the palette cycle redraws the whole picture to change a
+ * few dozen of them.
+ */
+static void glass_present(void)
+{
+    hud_tick();
+    const int x0 = s_gx0 < s_px0 ? s_gx0 : s_px0;
+    const int y0 = s_gy0 < s_py0 ? s_gy0 : s_py0;
+    const int x1 = s_gx1 > s_px1 ? s_gx1 : s_px1;
+    const int y1 = s_gy1 > s_py1 ? s_gy1 : s_py1;
+    s_px0 = s_gx0;
+    s_py0 = s_gy0;
+    s_px1 = s_gx1;
+    s_py1 = s_gy1;
+    s_gx0 = s_gy0 = 0x7FFF;
+    s_gx1 = s_gy1 = -1;
+
+    uint32_t wire_us = 0, wire_px = 0;
+    if (x1 > x0 && y1 > y0 && s_glass_src != NULL &&
+        s_glass_src->format != NULL && s_glass_src->format->palette != NULL) {
+        const ag_time_t t0 = ag_micros();
+        const int32_t back = g_ag_api->gfx->glass_back();
+        if (back == 0 || back == 1) {
+            const Uint16 *lut = palette_lut(s_glass_src->format->palette);
+            const int     gw = (int)s_glass.glass_w;
+            const int     sp = s_glass_src->pitch;
+            Uint16       *g = (Uint16 *)s_glass.buf[back];
+            const Uint8  *pic = (const Uint8 *)s_glass_src->pixels;
+            for (int yb = y0; yb < y1; yb += 16) {
+                const int n = (y1 - yb) < 16 ? (y1 - yb) : 16;
+                const Uint8 *srow = pic + (size_t)yb * sp;
+                Uint16      *drow = g + (gw - 1 - yb);
+                for (int x = x0; x < x1; ++x) {
+                    const Uint8 *sc = srow + x;
+                    Uint16      *dc = drow + (size_t)x * gw;
+                    for (int k = 0; k < n; ++k) {
+                        const Uint16 v = lut[sc[(size_t)k * sp]];
+                        if (dc[-k] != v) {
+                            dc[-k] = v;
+                        }
+                    }
+                }
+            }
+            g_ag_api->gfx->glass_show();
+        }
+        wire_us = (uint32_t)(ag_micros() - t0);
+        wire_px = (uint32_t)(x1 - x0) * (uint32_t)(y1 - y0);
+    }
+
+    if (s_fps_ms != 0u && wire_px != 0u) {
+        s_flush_us += (uint64_t)wire_us;
+        s_flush_px += (uint64_t)wire_px;
+        s_flushes++;
+    }
+    const uint32_t now_us = (uint32_t)ag_micros();
+    const uint32_t frame_us =
+        (s_hud_last_us != 0u) ? (now_us - s_hud_last_us) : 0u;
+    s_hud_last_us = now_us;
+    if (frame_us != 0u && frame_us < 5000000u) {
+        hud_frame(frame_us, (uint32_t)s_blit_frame_us, wire_us, wire_px);
+        events_frame(frame_us, (uint32_t)s_blit_frame_us, wire_us, x0, y0,
+                     x1 - x0, y1 - y0);
+    }
+    s_blit_frame_us = 0;
+}
+
 void SDL_RenderPresent(SDL_Renderer *r)
 {
     (void)r;
@@ -5385,7 +5679,9 @@ void SDL_RenderPresent(SDL_Renderer *r)
         return;
     }
 
-    if (s_gfx.fb != NULL) {
+    if (s_glass_on) {
+        glass_present();
+    } else if (s_gfx.fb != NULL) {
         /* The readout first, so its own pixels are part of the damage this
          * present hands over rather than waiting for the next one. */
         hud_tick();

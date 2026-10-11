@@ -994,6 +994,8 @@ static const ag_dev_ops_t k_fb_ops = {
  * can be photographed.
  */
 static uint16_t *s_shim_fb;
+/* The shim's frames go straight to an RGB panel's two buffers, no picture. */
+static bool      s_shim_glass;
 static uint16_t  s_shim_w, s_shim_h;
 
 /*
@@ -1049,7 +1051,7 @@ static void shim_kick(void)
 static ag_err_t shim_info(ag_handle_t h, ag_gfxinfo_t *out)
 {
     (void)h;
-    if (out == NULL || s_shim_fb == NULL) {
+    if (out == NULL || (s_shim_fb == NULL && !s_shim_glass)) {
         return -AG_ENODEV;
     }
     out->width = s_shim_w;
@@ -1065,7 +1067,7 @@ static ag_err_t shim_info(ag_handle_t h, ag_gfxinfo_t *out)
 static void shim_blit_rect(ag_handle_t h, const ag_blit_t *b)
 {
     (void)h;
-    if (b == NULL || b->px == NULL || s_shim_fb == NULL) {
+    if (b == NULL || b->px == NULL || (s_shim_fb == NULL && !s_shim_glass)) {
         return;
     }
     if (b->x >= s_shim_w || b->y >= s_shim_h) {
@@ -1080,6 +1082,14 @@ static void shim_blit_rect(ag_handle_t h, const ag_blit_t *b)
         hgt = (uint16_t)(s_shim_h - b->y);
     }
     if (w == 0 || hgt == 0) {
+        return;
+    }
+    if (s_shim_glass) {
+        /* Straight into both buffers of the glass; nothing to kick. */
+        if (s_screen_on) {
+            ag_port_panel_glass_rect((const uint16_t *)b->px, b->stride, b->x,
+                                     b->y, w, hgt);
+        }
         return;
     }
     /*
@@ -2031,6 +2041,44 @@ static void gfx_fill_round_rect(int16_t x, int16_t y, uint16_t w, uint16_t h,
                             rgb_to_565(color));
 }
 
+static ag_err_t gfx_glass(ag_glass_t *out)
+{
+    if (out == NULL) {
+        return -AG_EINVAL;
+    }
+    if (!s_shim_glass) {
+        return -AG_ENODEV;
+    }
+    if (!gfx_may_present()) {
+        return -AG_EPERM;
+    }
+    ag_port_glass_t g;
+    if (!ag_port_panel_glass(&g)) {
+        return -AG_ENODEV;
+    }
+    out->buf[0] = g.buf[0];
+    out->buf[1] = g.buf[1];
+    out->glass_w = g.glass_w;
+    out->glass_h = g.glass_h;
+    out->turn = g.turn;
+    return AG_OK;
+}
+
+static int32_t gfx_glass_back(void)
+{
+    if (!s_shim_glass || !gfx_may_present()) {
+        return -AG_EPERM;
+    }
+    return (int32_t)ag_port_panel_glass_back();
+}
+
+static void gfx_glass_show(void)
+{
+    if (s_shim_glass && s_screen_on && gfx_may_present()) {
+        ag_port_panel_glass_show();
+    }
+}
+
 const ag_gfx_api_t ag_gfx_api_table = {
     .size = sizeof(ag_gfx_api_t),
     .acquire = gfx_acquire,
@@ -2067,6 +2115,9 @@ const ag_gfx_api_t ag_gfx_api_table = {
     .blit_tiled = gfx_blit_tiled,
     .poly_uv = gfx_poly_uv,
     .poly_fill_tex = gfx_poly_fill_tex,
+    .glass = gfx_glass,
+    .glass_back = gfx_glass_back,
+    .glass_show = gfx_glass_show,
 };
 
 /* ---------------------------------------------------------------------- */
@@ -2412,6 +2463,41 @@ ag_err_t ag_display_init(void)
     if (ag_path_icmp(driver, "panel") == 0) {
         s_surfaceless = true;
         s_ready = true;
+
+        /*
+         * A panel the chip scans out of two buffers of its own (BOARD.CFG
+         * [panel] type = rgb), and no system picture at all: the console
+         * reaches the glass a strip at a time through panel0, and an
+         * application that wants every pixel draws straight into the buffer
+         * not on show (gfx->glass).  On the Touch-LCD-2.8B that is the 600 KB
+         * a picture would cost, at 640x480.
+         */
+        uint16_t gw = 0;
+        uint16_t gh = 0;
+        ag_port_glass_t glass;
+        if (ag_panel_rgb_setup(&gw, &gh) == AG_OK && ag_port_panel_glass(&glass)) {
+            s_shim_glass = true;
+            s_shim_w = gw;
+            s_shim_h = gh;
+            const ag_dev_desc_t gdesc = {
+                .name = "panel0",
+                .driver = "rgbglass",
+                .cls = AG_DEV_DISPLAY,
+                .flags = 0,
+                .ops = &k_shim_ops,
+                .class_ops = &k_shim_class_ops,
+                .priv = NULL,
+            };
+            if (ag_dev_register(&gdesc, &s_dev) == AG_OK) {
+                ag_panel_rgb_light(true);
+                ag_log(AG_LOG_INFO, "display",
+                       "no system surface; %ux%u RGB glass, panel0 takes "
+                       "rectangles, applications may draw the glass",
+                       (unsigned)gw, (unsigned)gh);
+                return AG_OK;
+            }
+            s_shim_glass = false;
+        }
 
         void *fb = NULL;
         if (ag_port_panel_open(w, h, &fb) && fb != NULL) {
