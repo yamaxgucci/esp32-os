@@ -242,9 +242,11 @@ menu "ArgonOS"
         default y
         help
             ag_port_panel_open() on the framebuffer device QEMU emulates at
-            0x21000000.  It is how anything graphical is seen without a board,
-            and it is the only panel the port itself drives - a real one is a
-            loadable .SYS over the SPI primitive.
+            0x21000000.  It is how anything graphical is seen without a board.
+            A real panel is usually a loadable .SYS over the SPI primitive; the
+            one other panel the port drives itself is a parallel-RGB one
+            described by BOARD.CFG [panel], and that needs this off - the two
+            are the two halves of panel_hw.c.
 
             Off on a target that no emulator runs.  Not a saving: the component
             that talks to it (espressif/esp_lcd_qemu_rgb) reaches for

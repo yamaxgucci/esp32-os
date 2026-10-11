@@ -1,0 +1,68 @@
+# ArgonOS - Waveshare ESP32-S3-Touch-LCD-2.8B.
+#
+#   argon target esp32s3-lcd28b
+#
+# The S3-CAM's build (sdkconfig.esp32s3.board) is the one Fallout runs on, and
+# this board is the same part - ESP32-S3, 16 MB flash, 8 MB octal PSRAM - so
+# this overlay is that one with three differences:
+#
+#   - ONE USB socket, and it is the chip's own: the console is USB-Serial-JTAG
+#     and the USB host the S3-CAM has for a mouse is off.  The two controllers
+#     share the pins; see the note in boards/esp32s3-touch-lcd-28b/BOARD.CFG.
+#   - no camera.
+#   - an RGB panel the port drives itself, instead of QEMU's (below).
+
+# CONFIG_ESP_CONSOLE_UART_DEFAULT is not set
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+CONFIG_ARGON_ENABLE_CAMERA=n
+CONFIG_ARGON_ENABLE_HOSTFS=n
+
+# The real radios, as on the S3-CAM (OpenEth is QEMU's and hangs a board).
+CONFIG_ARGON_ENABLE_NET=y
+CONFIG_ARGON_NET_WIFI=y
+CONFIG_ARGON_NET_WIFI_AP=y
+CONFIG_ARGON_NET_ESPNOW=y
+CONFIG_ARGON_NET_WIFI_MON=y
+# BLE stays: with the one USB socket taken by the console, a BLE mouse and
+# keyboard are how a game gets played without a cable.
+CONFIG_ARGON_ENABLE_BLE=y
+CONFIG_ARGON_BLE_CENTRAL=y
+CONFIG_ARGON_BLE_PERIPHERAL=y
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_GATT_SERVER=y
+CONFIG_BT_NIMBLE_HID_SERVICE=y
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+CONFIG_ARGON_ENABLE_ADC=y
+
+CONFIG_ARGON_APP_ARENA_KB=32
+CONFIG_ARGON_APP_ARENA_PSRAM=y
+CONFIG_ARGON_APP_ARENA_PSRAM_KB=64
+
+# 16 MB and the S3-CAM's table: its artfs half is Fallout's flash art store.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=n
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb.csv"
+CONFIG_ARGON_DEV_MAX=48
+
+# The RGB panel is scanned by DMA straight out of PSRAM.  When the CPU keeps
+# PSRAM busy the DMA can fall behind, and without this it then carries on from
+# the wrong place for good: measured on this board 11 Oct 2026, the picture
+# crept upward (and in another run to the right) until the corners sat
+# mid-screen.  With it the channel restarts at every vertical blank.  (The glass
+# is fed through bounce buffers - see panel_hw.c - and on that path the restart
+# follows whichever of the two frame buffers was asked for.)
+CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
+
+# The port drives the real panel (panel_hw.c, the SOC_LCD_RGB_SUPPORTED half);
+# QEMU's virtual one is the other half of the same file, so it goes.
+CONFIG_ARGON_PANEL_QEMU=n

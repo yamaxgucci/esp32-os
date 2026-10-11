@@ -1,0 +1,7 @@
+# What mksysfs puts on this board's C:.  Fallout and its data live on the card
+# (A:), not here.
+#
+# HTTPD.AXE because this board's one USB socket is the console, and the console
+# carries a file at ~1 KB/s: everything bigger goes over Wi-Fi to the board -
+#   run /b c:\httpd.axe 80 a:\ /w      then   tools\boardput.py --http <ip> ...
+HTTPD.AXE

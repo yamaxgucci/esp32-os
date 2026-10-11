@@ -1,0 +1,4 @@
+# What mksysfs puts under C:\drv\ for this board.  One line per image; the
+# names are the built .SYS in build/apps (argon apps --group board).
+#
+# Nothing yet: the panel is being brought up.

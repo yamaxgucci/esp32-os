@@ -1,4 +1,4 @@
-/*
+﻿/*
  * ArgonOS port: ESP-IDF - the virtual RGB panel Espressif's QEMU provides.
  *
  * On real hardware there is no such device and open() says so; the driver for a
@@ -32,6 +32,7 @@
  * exception, and the only visible trace was a window that was the wrong size.
  */
 #include "sdkconfig.h"
+#include "soc/soc_caps.h"
 
 #if CONFIG_ARGON_PANEL_QEMU
 
@@ -210,6 +211,316 @@ void ag_port_panel_present(int32_t y, int32_t h)
     ag_port_task_yield();
 }
 
+/* The emulator's window is the only panel there is here. */
+bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg)
+{
+    (void)cfg;
+    return false;
+}
+
+#elif SOC_LCD_RGB_SUPPORTED /* a real parallel-RGB panel, the S3's LCD_CAM */
+
+#include <string.h>
+
+#include "esp_err.h"
+#include "esp_heap_caps.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_rgb.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+/*
+ * Two buffers in the panel's own shape, in PSRAM; the picture the system draws
+ * into is a third, in its own shape.  present() carries the rows that changed
+ * from the picture into whichever of the two is not on the glass - turning
+ * them a quarter on the way when the glass is the other way round - and asks
+ * for that one; the driver changes over where one frame ends and the next
+ * begins, so the glass never shows half of one picture and half of another.
+ *
+ * Why the picture is not one of the two: turned, it cannot be - the system's
+ * drawing, and every application handed `fb`, writes rows of the picture.
+ * Measured on the Touch-LCD-2.8B (11 Oct 2026): a whole 640x480 frame turned
+ * into PSRAM took 23 ms, exactly a plain linear 600 KB write there.  The PSRAM
+ * write speed is the bound either way; the turn is free.
+ *
+ * THE GLASS IS FED FROM INTERNAL RAM, ten rows at a time ("bounce buffers"),
+ * which the driver refills by copying out of the PSRAM buffer in an interrupt.
+ * That is how WaveShare's own firmware for this board drives it, and it is not
+ * optional.  Fed straight out of PSRAM by DMA, the panel shares one bus with
+ * the flash the code runs from, and every wait on it starves the stream: the
+ * glass showed bursts of frames shifted by up to half a screen, ~2 a second
+ * at an idle prompt at 30 MHz, more under load - counted at the blank by where
+ * the DMA stood.  It cost two other detours first: IDF's restart path on this
+ * chip only knows buffer 0 without bounce buffers, so two buffers were one.
+ * Through bounce buffers all of that is the driver's ordinary, public path.
+ * The price is the copy: 14% of the core the panel's interrupt is on (core 0,
+ * the system's; applications run on core 1) at 30 MHz / 70 Hz - measured as
+ * the laps a register-only loop lost against the same loop before the panel
+ * started.  A present of a caret's rows costs ~3.3 ms.
+ *
+ * And the glass then reads the buffers through the CPU's cache, so what
+ * present() writes needs no write-back.
+ */
+
+enum { RGB_BOUNCE_ROWS = 10 };
+
+static ag_port_rgb_panel_t    s_rgb_cfg;
+static bool                   s_rgb_have_cfg;
+static esp_lcd_panel_handle_t s_rgb;
+static uint16_t              *s_glass[2];
+static uint16_t              *s_pic;
+static uint16_t               s_pw;
+static uint16_t               s_ph;
+static int                    s_shown;  /* which of s_glass[] was asked for last */
+static SemaphoreHandle_t      s_rgb_lock; /* present() comes from more than one task */
+static SemaphoreHandle_t      s_done;   /* a frame has been copied out */
+static volatile uint32_t      s_frames; /* frames copied out so far */
+static uint32_t               s_switch_at; /* s_frames when the last switch was asked for */
+static bool                   s_switched;
+/* Rows of the picture each glass buffer has not had yet (y0 >= y1: none). */
+static int32_t                s_stale_y0[2];
+static int32_t                s_stale_y1[2];
+
+/*
+ * Called when the driver has copied the last rows of a frame out of the PSRAM
+ * buffer and taken the buffer asked for last for the next one.  A buffer that
+ * was on the glass before a switch is free after the SECOND of these that
+ * follows the request: the first may have been under way on the other core as
+ * the request was made, and have taken the old buffer once more.
+ */
+static IRAM_ATTR bool rgb_frame_done(esp_lcd_panel_handle_t p,
+                                     const esp_lcd_rgb_panel_event_data_t *e,
+                                     void *ctx)
+{
+    (void)p;
+    (void)e;
+    (void)ctx;
+    BaseType_t woke = pdFALSE;
+    s_frames++;
+    xSemaphoreGiveFromISR(s_done, &woke);
+    return woke == pdTRUE;
+}
+
+bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg)
+{
+    if (cfg == NULL || cfg->glass_w == 0 || cfg->glass_h == 0 ||
+        cfg->turn > 1 || s_rgb != NULL) {
+        return false;
+    }
+    if ((cfg->glass_h % RGB_BOUNCE_ROWS) != 0) {
+        return false; /* the driver wants the frame a whole number of them */
+    }
+    s_rgb_cfg = *cfg;
+    s_rgb_have_cfg = true;
+    return true;
+}
+
+bool ag_port_panel_open(uint16_t w, uint16_t h, void **fb)
+{
+    if (fb == NULL || w == 0 || h == 0) {
+        return false;
+    }
+    if (s_rgb != NULL) {
+        *fb = s_pic;
+        return true;
+    }
+    if (!s_rgb_have_cfg) {
+        return false;
+    }
+    const ag_port_rgb_panel_t *c = &s_rgb_cfg;
+    const uint16_t want_w = c->turn ? c->glass_h : c->glass_w;
+    const uint16_t want_h = c->turn ? c->glass_w : c->glass_h;
+    if (w != want_w || h != want_h) {
+        ESP_LOGW("panel", "the glass shows %ux%u; %ux%u was asked for",
+                 (unsigned)want_w, (unsigned)want_h, (unsigned)w, (unsigned)h);
+        return false;
+    }
+
+    s_done = xSemaphoreCreateBinary();
+    s_rgb_lock = xSemaphoreCreateMutex();
+    if (s_done == NULL || s_rgb_lock == NULL) {
+        return false;
+    }
+
+    esp_lcd_rgb_panel_config_t pc = {
+        .clk_src = LCD_CLK_SRC_DEFAULT,
+        .timings = {
+            .pclk_hz = c->pclk_hz,
+            .h_res = c->glass_w,
+            .v_res = c->glass_h,
+            .hsync_pulse_width = c->hsync_pulse,
+            .hsync_back_porch = c->hsync_back,
+            .hsync_front_porch = c->hsync_front,
+            .vsync_pulse_width = c->vsync_pulse,
+            .vsync_back_porch = c->vsync_back,
+            .vsync_front_porch = c->vsync_front,
+            .flags.pclk_active_neg = c->pclk_neg,
+        },
+        .data_width = 16,
+        .bits_per_pixel = 16,
+        .num_fbs = 2,
+        .bounce_buffer_size_px = (size_t)c->glass_w * RGB_BOUNCE_ROWS,
+        .dma_burst_size = 64,
+        .hsync_gpio_num = c->hsync,
+        .vsync_gpio_num = c->vsync,
+        .de_gpio_num = c->de,
+        .pclk_gpio_num = c->pclk,
+        .disp_gpio_num = c->disp,
+        .flags.fb_in_psram = 1,
+    };
+    for (int i = 0; i < 16; i++) {
+        pc.data_gpio_nums[i] = c->data[i];
+    }
+
+    const size_t pic_bytes = (size_t)w * h * sizeof(uint16_t);
+    uint16_t *pic = heap_caps_aligned_calloc(64, 1, pic_bytes, MALLOC_CAP_SPIRAM);
+    if (pic == NULL) {
+        ESP_LOGW("panel", "no PSRAM for a %ux%u picture", (unsigned)w,
+                 (unsigned)h);
+        return false;
+    }
+
+    esp_lcd_panel_handle_t panel = NULL;
+    esp_err_t rc = esp_lcd_new_rgb_panel(&pc, &panel);
+    if (rc == ESP_OK) {
+        const esp_lcd_rgb_panel_event_callbacks_t cbs = {
+            .on_frame_buf_complete = rgb_frame_done,
+        };
+        rc = esp_lcd_rgb_panel_register_event_callbacks(panel, &cbs, NULL);
+    }
+    if (rc == ESP_OK) {
+        rc = esp_lcd_panel_reset(panel);
+    }
+    if (rc == ESP_OK) {
+        rc = esp_lcd_panel_init(panel);
+    }
+    void *g0 = NULL;
+    void *g1 = NULL;
+    if (rc == ESP_OK) {
+        rc = esp_lcd_rgb_panel_get_frame_buffer(panel, 2, &g0, &g1);
+    }
+    if (rc != ESP_OK) {
+        ESP_LOGW("panel", "RGB panel did not start (%s)", esp_err_to_name(rc));
+        if (panel != NULL) {
+            (void)esp_lcd_panel_del(panel);
+        }
+        heap_caps_free(pic);
+        return false;
+    }
+
+    s_rgb = panel;
+    s_glass[0] = g0;
+    s_glass[1] = g1;
+    s_pic = pic;
+    s_pw = w;
+    s_ph = h;
+    s_shown = 0;
+    s_switched = false;
+    s_stale_y0[0] = s_stale_y0[1] = 0;
+    s_stale_y1[0] = s_stale_y1[1] = 0;
+    *fb = pic;
+    ESP_LOGI("panel", "RGB %ux%u glass, %ux%u picture%s, %u Hz pixel clock, "
+             "2 x %u KB + %u KB in PSRAM, 2 x %u KB internal",
+             (unsigned)c->glass_w, (unsigned)c->glass_h, (unsigned)w,
+             (unsigned)h, c->turn ? " turned a quarter" : "",
+             (unsigned)c->pclk_hz,
+             (unsigned)((size_t)c->glass_w * c->glass_h * 2u / 1024u),
+             (unsigned)(pic_bytes / 1024u),
+             (unsigned)((size_t)c->glass_w * RGB_BOUNCE_ROWS * 2u / 1024u));
+    return true;
+}
+
+/* Picture rows y0..y1 into glass buffer g. */
+static void rgb_carry(uint16_t *g, int32_t y0, int32_t y1)
+{
+    const int32_t gw = s_rgb_cfg.glass_w;
+    if (!s_rgb_cfg.turn) {
+        memcpy(g + (size_t)y0 * gw, s_pic + (size_t)y0 * s_pw,
+               (size_t)(y1 - y0) * s_pw * sizeof(uint16_t));
+        return;
+    }
+    /*
+     * Picture (x, y) -> glass row x, column gw-1-y.  Sixteen picture rows at a
+     * time, so each glass row gets one short run of consecutive pixels and the
+     * sixteen picture rows being read stay in the cache across the sweep.
+     */
+    for (int32_t yb = y0; yb < y1; yb += 16) {
+        const int32_t n = (y1 - yb) < 16 ? (y1 - yb) : 16;
+        const uint16_t *src = s_pic + (size_t)yb * s_pw;
+        uint16_t       *dst = g + (gw - 1 - yb);
+        for (int32_t x = 0; x < (int32_t)s_pw; x++) {
+            const uint16_t *s = src + x;
+            uint16_t       *d = dst + (size_t)x * gw;
+            for (int32_t k = 0; k < n; k++) {
+                d[-k] = s[(size_t)k * s_pw];
+            }
+        }
+    }
+}
+
+void ag_port_panel_present(int32_t y, int32_t h)
+{
+    if (s_rgb == NULL) {
+        return;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (y + h > (int32_t)s_ph) {
+        h = (int32_t)s_ph - y;
+    }
+    if (h <= 0) {
+        return;
+    }
+
+    (void)xSemaphoreTake(s_rgb_lock, portMAX_DELAY);
+    const int64_t t_in = esp_timer_get_time();
+
+    /*
+     * The buffer this writes is the one switched away from last time, so it
+     * must be off the glass first.  A tenth of a second without a frame is a
+     * panel that has stopped, and waiting longer would only stop the caller.
+     */
+    if (s_switched) {
+        const int64_t give_up = t_in + 100000;
+        while ((uint32_t)(s_frames - s_switch_at) < 2u &&
+               esp_timer_get_time() < give_up) {
+            (void)xSemaphoreTake(s_done, pdMS_TO_TICKS(20));
+        }
+    }
+
+    const int back = s_shown ^ 1;
+    int32_t y0 = y;
+    int32_t y1 = y + h;
+    if (s_stale_y1[back] > s_stale_y0[back]) {
+        y0 = s_stale_y0[back] < y0 ? s_stale_y0[back] : y0;
+        y1 = s_stale_y1[back] > y1 ? s_stale_y1[back] : y1;
+    }
+    rgb_carry(s_glass[back], y0, y1);
+    s_stale_y0[back] = s_stale_y1[back] = 0;
+
+    /* The other one now lacks what was just presented. */
+    const int other = s_shown;
+    if (s_stale_y1[other] > s_stale_y0[other]) {
+        s_stale_y0[other] = s_stale_y0[other] < y ? s_stale_y0[other] : y;
+        s_stale_y1[other] = s_stale_y1[other] > y + h ? s_stale_y1[other] : y + h;
+    } else {
+        s_stale_y0[other] = y;
+        s_stale_y1[other] = y + h;
+    }
+
+    /* A pointer into one of the driver's own buffers is a switch, not a
+     * copy: the next frame is copied out of it. */
+    (void)esp_lcd_panel_draw_bitmap(s_rgb, 0, 0, 1, 1, s_glass[back]);
+    s_switch_at = s_frames;
+    s_switched = true;
+    s_shown = back;
+    xSemaphoreGive(s_rgb_lock);
+}
+
 #else /* !CONFIG_ARGON_PANEL_QEMU - a machine with no emulator behind it */
 
 /*
@@ -231,6 +542,12 @@ void ag_port_panel_present(int32_t y, int32_t h)
 {
     (void)y;
     (void)h;
+}
+
+bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg)
+{
+    (void)cfg;
+    return false;
 }
 
 #endif /* CONFIG_ARGON_PANEL_QEMU */

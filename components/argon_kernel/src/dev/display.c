@@ -2231,6 +2231,11 @@ void ag_display_render_console(const ag_screen_t *screen)
     const uint16_t draw_cols = cols < max_cols ? cols : max_cols;
     const uint16_t draw_rows = rows < max_rows ? rows : max_rows;
 
+    /* The pixel rows repainted, so that only they are presented: a whole
+     * 640x480 present on a turned RGB panel is ~25 ms of PSRAM writing, and
+     * a prompt that prints one line does not need it. */
+    int32_t painted0 = -1;
+    int32_t painted1 = -1;
     if (dirty) {
         for (uint16_t row = 0; row < draw_rows; row++) {
             if (!full && !ag_screen_row_dirty(screen, row)) {
@@ -2239,6 +2244,10 @@ void ag_display_render_console(const ag_screen_t *screen)
             for (uint16_t col = 0; col < draw_cols; col++) {
                 paint_console_cell(screen, col, row, false);
             }
+            if (painted0 < 0) {
+                painted0 = (int32_t)row * AG_FONT8X16_H;
+            }
+            painted1 = ((int32_t)row + 1) * AG_FONT8X16_H;
         }
         s_console_gen = screen->generation != 0 ? screen->generation : 1;
     }
@@ -2254,7 +2263,16 @@ void ag_display_render_console(const ag_screen_t *screen)
         carety1 = carety0 + AG_FONT8X16_H;
         s_caret_col = -1;
     }
-    if (lit) {
+    /*
+     * Only when the lit caret is not already on the glass where it belongs:
+     * it has just come on, it has moved, or its row was repainted under it.
+     * This used to repaint and present the caret's row on every console tick
+     * for as long as it was lit - measured on the Touch-LCD-2.8B, ~18 strips
+     * a second at an idle prompt, each one a full present.
+     */
+    const bool caret_shown = s_caret_col == (int16_t)screen->cur_x &&
+                             s_caret_row == (int16_t)screen->cur_y;
+    if (lit && (dirty || !caret_shown)) {
         paint_console_cell(screen, screen->cur_x, screen->cur_y, true);
         const int32_t y = (int32_t)screen->cur_y * AG_FONT8X16_H;
         if (carety0 < 0 || y < carety0) {
@@ -2267,9 +2285,19 @@ void ag_display_render_console(const ag_screen_t *screen)
         s_caret_row = (int16_t)screen->cur_y;
     }
 
-    if (dirty) {
+    if (full) {
         panel_present();
-    } else if (carety0 >= 0) {
+        return;
+    }
+    if (painted0 >= 0) {
+        if (carety0 < 0 || painted0 < carety0) {
+            carety0 = painted0;
+        }
+        if (painted1 > carety1) {
+            carety1 = painted1;
+        }
+    }
+    if (carety0 >= 0) {
         panel_present_rows(carety0, carety1 - carety0);
     }
 }
@@ -2419,6 +2447,22 @@ ag_err_t ag_display_init(void)
                "driver '%s' not built in; using soft framebuffer", driver);
     }
 
+    /*
+     * A panel the chip scans out of memory (BOARD.CFG [panel] type = rgb) has
+     * its picture in the port, like QEMU's window: told about here, attached
+     * just below.  Its size is the glass's, whatever [display] says.
+     */
+    uint16_t   rgb_w = 0;
+    uint16_t   rgb_h = 0;
+    const bool rgb = ag_panel_rgb_setup(&rgb_w, &rgb_h) == AG_OK;
+    if (rgb && (rgb_w != w || rgb_h != h)) {
+        ag_log(AG_LOG_WARN, "display",
+               "[display] %ux%u, but the panel shows %ux%u: using the panel's",
+               (unsigned)w, (unsigned)h, (unsigned)rgb_w, (unsigned)rgb_h);
+        w = rgb_w;
+        h = rgb_h;
+    }
+
     const size_t bytes = (size_t)w * (size_t)h * sizeof(uint16_t);
     uint16_t *front = NULL;
     bool      owned = false;
@@ -2532,10 +2576,16 @@ ag_err_t ag_display_init(void)
     s_ready = true;
     if (s_panel) {
         ag_log(AG_LOG_INFO, "display",
-               "soft %ux%u RGB565 (%u KB)%s as fb0 + QEMU RGB window",
+               "soft %ux%u RGB565 (%u KB)%s as fb0 + %s",
                (unsigned)w, (unsigned)h, (unsigned)(bytes / 1024u),
-               back != NULL ? " + back" : "");
+               back != NULL ? " + back" : "",
+               rgb ? "RGB panel" : "QEMU RGB window");
         panel_present();
+        if (rgb) {
+            /* Lit only now, so the first thing on the glass is a picture
+             * rather than whatever the controller woke up with. */
+            ag_panel_rgb_light(true);
+        }
     } else {
         ag_log(AG_LOG_INFO, "display", "soft %ux%u RGB565 (%u KB)%s as fb0",
                (unsigned)w, (unsigned)h, (unsigned)(bytes / 1024u),

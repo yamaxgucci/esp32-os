@@ -26,6 +26,16 @@ extern "C" {
  */
 ag_err_t ag_display_init(void);
 
+/*
+ * A parallel-RGB panel described by BOARD.CFG [panel] (src/dev/panelrgb.c):
+ * tells its controller what it needs and hands the scan-out to the port.
+ * -AG_ENODEV when the board has no such section.  On success *w x *h is the
+ * picture the glass shows, which the soft surface must match.
+ */
+ag_err_t ag_panel_rgb_setup(uint16_t *w, uint16_t *h);
+/* The backlight [panel] names, if it names one. */
+void ag_panel_rgb_light(bool on);
+
 bool ag_display_ready(void);
 
 /*

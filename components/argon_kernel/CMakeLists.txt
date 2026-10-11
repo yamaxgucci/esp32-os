@@ -28,6 +28,7 @@ set(ARGON_KERNEL_SRCS
     "src/dev/devfs.c"
     "src/dev/devices.c"
     "src/dev/display.c"
+    "src/dev/panelrgb.c"
     "src/dev/textpanel.c"
     "src/dev/hidkbd.c"
     "src/dev/hidptr.c"

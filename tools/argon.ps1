@@ -237,6 +237,8 @@ $script:BoardPackOf = @{
     'esp32s3-zero'  = 'esp32s3-zero'
     'esp32s3-lcd2'  = 'esp32s3-touch-lcd-2'
     'esp32s3-touch-lcd-2' = 'esp32s3-touch-lcd-2'
+    'esp32s3-lcd28b' = 'esp32s3-touch-lcd-28b'
+    'esp32s3-touch-lcd-28b' = 'esp32s3-touch-lcd-28b'
     'esp32c6'       = 'esp32-c6-lcd-1.47'
     'esp32c3'       = 'esp32c3-supermini'
 }
@@ -413,6 +415,7 @@ switch ($Command.ToLowerInvariant()) {
             Write-Host '                esp32s3-cam    esp32s3-board + the camera built into the image'
             Write-Host '                esp32s3-zero   ESP32-S3-Zero: 4 MB flash, USB-JTAG console, I2S DAC, no display/SD'
             Write-Host '                esp32s3-lcd2   Waveshare ESP32-S3-Touch-LCD-2: 16 MB flash, ST7789 panel and TF card on one SPI bus'
+            Write-Host '                esp32s3-lcd28b Waveshare ESP32-S3-Touch-LCD-2.8B: 16 MB flash, 480x640 RGB panel, USB-JTAG console'
             Write-Host '                esp32       hardware: Wi-Fi and Bluetooth'
             Write-Host '                esp32-dsp   hardware: neither, 48 KB arena'
             Write-Host '                esp32c6     hardware: RISC-V, USB console, the C6-LCD-1.47'
@@ -447,6 +450,8 @@ switch ($Command.ToLowerInvariant()) {
             # called it esp32s3-lcd2; the merge of 25 Sep 2026 kept one build
             # and both names.
             { $_ -in 'esp32s3-lcd2', 'esp32s3-touch-lcd-2' } { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.esp32s3.lcd2'
+                             $chip = 'esp32s3' }
+            { $_ -in 'esp32s3-lcd28b', 'esp32s3-touch-lcd-28b' } { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.esp32s3.lcd28b'
                              $chip = 'esp32s3' }
             'esp32c6'   { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32c6' }
             'esp32c3'   { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32c3' }
