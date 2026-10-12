@@ -66,3 +66,23 @@ CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
 # The port drives the real panel (panel_hw.c, the SOC_LCD_RGB_SUPPORTED half);
 # QEMU's virtual one is the other half of the same file, so it goes.
 CONFIG_ARGON_PANEL_QEMU=n
+
+# The flash and the PSRAM share one bus, and the panel's bounce buffers are
+# refilled out of PSRAM while Fallout reads its art out of flash: every flash
+# read the game makes is time the refill waits.  Four lines instead of two
+# halve each of those reads, and 64-byte cache lines halve the number of PSRAM
+# fetches a refill makes.  (Espressif's own RGB panel example asks for the
+# second for the same reason.)
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+
+# The flash suspends an erase or a write to serve a read, so the cache stays on
+# through it.  Without this every erase switches the cache off and with it
+# every interrupt that is not in IRAM - the panel's included: Fallout's art
+# store erases at each map load, and the glass thrashed for as long as it did
+# (one erase of 64 KB held the panel 90 ms, 12 Oct 2026).  Stopping the
+# scan-out around an erase was tried and the glass jumped at every stop.
+# IDF only allows this for a flash that says in its SFDP table that it can
+# suspend, and refuses to boot otherwise; this board's XMC (20 40 18) does.
+# NOT SPI_FLASH_FORCE_ENABLE_XMC_C_SUSPEND, which Espressif warns against.
+CONFIG_SPI_FLASH_AUTO_SUSPEND=y

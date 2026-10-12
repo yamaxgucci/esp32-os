@@ -1,4 +1,4 @@
-﻿/*
+/*
  * ArgonOS port: ESP-IDF - the virtual RGB panel Espressif's QEMU provides.
  *
  * On real hardware there is no such device and open() says so; the driver for a
@@ -233,10 +233,14 @@ void ag_port_panel_glass_rect(const uint16_t *px, uint32_t stride, int32_t x,
 
 #elif SOC_LCD_RGB_SUPPORTED /* a real parallel-RGB panel, the S3's LCD_CAM */
 
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_err.h"
 #include "esp_heap_caps.h"
+#include "esp_cache.h"
+#include "esp_private/gdma.h"
+#include "hal/dma_types.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_log.h"
@@ -273,11 +277,14 @@ void ag_port_panel_glass_rect(const uint16_t *px, uint32_t stride, int32_t x,
  * the laps a register-only loop lost against the same loop before the panel
  * started.  A present of a caret's rows costs ~3.3 ms.
  *
- * And the glass then reads the buffers through the CPU's cache, so what
- * present() writes needs no write-back.
+ * The copy into them is by DMA (below), which reads PSRAM past the CPU's
+ * cache, so whatever is drawn into a buffer is written back before that
+ * buffer is asked for.
  */
 
+/* Rows a bounce buffer holds, unless [panel] bounce_rows says otherwise. */
 enum { RGB_BOUNCE_ROWS = 10 };
+static uint16_t s_bounce_rows = RGB_BOUNCE_ROWS;
 
 static ag_port_rgb_panel_t    s_rgb_cfg;
 static bool                   s_rgb_have_cfg;
@@ -290,6 +297,206 @@ static int                    s_shown;  /* which of s_glass[] was asked for last
 static SemaphoreHandle_t      s_rgb_lock; /* present() comes from more than one task */
 static SemaphoreHandle_t      s_done;   /* a frame has been copied out */
 static volatile uint32_t      s_frames; /* frames copied out so far */
+/*
+ * The bounce buffers are filled here, not by the driver (no_fb): the frame
+ * buffers are ours, and the one a frame is copied from is chosen as the frame
+ * begins - s_want, asked for by a switch; s_scan, the one being copied now.
+ */
+static volatile int           s_want;
+static volatile int           s_scan;
+static size_t                 s_glass_bytes;
+/* The instrument: fills that missed their slot, and how. */
+static uint32_t               s_bb_period_us; /* one bounce buffer on the wire */
+static volatile uint32_t      s_fills;
+static volatile uint32_t      s_fill_late;    /* the copy outlasted the slot */
+static volatile uint32_t      s_fill_gap;     /* the interrupt itself came late */
+static volatile uint32_t      s_fill_worst_us;
+static volatile uint32_t      s_fill_last_us;
+static esp_timer_handle_t     s_fill_timer;
+/*
+ * THE COPY INTO A BOUNCE BUFFER IS DONE BY DMA, a GDMA mem-to-mem pair of our
+ * own, not by the CPU in the interrupt.  The CPU copy streams 600 KB a frame
+ * through the data cache both cores share, evicting what the game has there,
+ * and waits on PSRAM one cache line at a time.  Measured on Fallout's first map
+ * at 12 MHz (12 Oct 2026): with the flash in DIO, 1% of fills missed their slot
+ * (worst 750 us of 516) and every miss is a frame shifted on the glass; with
+ * QIO none did, but the worst copy took 435 us - more than the 387 us slot at
+ * 16 MHz, and 28 Hz flickers on fine patterns.
+ *
+ * NOT esp_async_memcpy: it allocates link lists per request, and a malloc in
+ * this interrupt hung the board at boot.  Here the descriptors are statics,
+ * rewritten in place - three of them for a fill of ten 480-pixel rows.
+ */
+enum { RGB_CP_CHUNK = 4032, RGB_CP_DESC = 8 }; /* 4095 rounded down to 64 */
+static gdma_channel_handle_t  s_cp_tx;
+static gdma_channel_handle_t  s_cp_rx;
+static dma_descriptor_t       s_cp_txd[RGB_CP_DESC];
+static dma_descriptor_t       s_cp_rxd[RGB_CP_DESC];
+static volatile bool          s_cp_busy;
+static volatile uint32_t      s_cp_t0;
+static volatile uint32_t      s_cp_overrun; /* a fill found the last copy running */
+static volatile uint32_t      s_cp_reset;   /* copies given up on and the channel reset */
+static uint32_t               s_cp_last;    /* the last receive descriptor of a copy */
+/* Write-backs of what the CPU drew, before the glass is fed from it. */
+static volatile uint32_t      s_wb_worst_us;
+
+static IRAM_ATTR bool rgb_cp_done(gdma_channel_handle_t ch, gdma_event_data_t *ev,
+                                  void *arg)
+{
+    (void)ch;
+    (void)ev;
+    (void)arg;
+    const uint32_t dt = (uint32_t)esp_timer_get_time() - s_cp_t0;
+    if (dt > s_bb_period_us) {
+        s_fill_late++;
+    }
+    if (dt > s_fill_worst_us) {
+        s_fill_worst_us = dt;
+    }
+    return false; /* free is told by the descriptor: rgb_cp_idle */
+}
+
+static bool rgb_cp_init(size_t fill_bytes)
+{
+    if (fill_bytes > (size_t)RGB_CP_CHUNK * RGB_CP_DESC || (fill_bytes % 64) != 0) {
+        return false;
+    }
+    const gdma_channel_alloc_config_t tc = {
+        .direction = GDMA_CHANNEL_DIRECTION_TX,
+        .flags.reserve_sibling = 1,
+    };
+    if (gdma_new_ahb_channel(&tc, &s_cp_tx) != ESP_OK) {
+        s_cp_tx = NULL;
+        return false;
+    }
+    const gdma_channel_alloc_config_t rc = {
+        .direction = GDMA_CHANNEL_DIRECTION_RX,
+        .sibling_chan = s_cp_tx,
+    };
+    esp_err_t e = gdma_new_ahb_channel(&rc, &s_cp_rx);
+    if (e == ESP_OK) {
+        gdma_trigger_t trig = GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_M2M, 0);
+        uint32_t free_ids = 0;
+        (void)gdma_get_free_m2m_trig_id_mask(s_cp_tx, &free_ids);
+        trig.instance_id = free_ids ? __builtin_ctz(free_ids) : 0;
+        e = gdma_connect(s_cp_rx, trig);
+        if (e == ESP_OK) {
+            e = gdma_connect(s_cp_tx, trig);
+        }
+    }
+    if (e == ESP_OK) {
+        const gdma_strategy_config_t st = {
+            .owner_check = true,
+            .auto_update_desc = true,
+            .eof_till_data_popped = true,
+        };
+        (void)gdma_apply_strategy(s_cp_tx, &st);
+        (void)gdma_apply_strategy(s_cp_rx, &st);
+        const gdma_transfer_config_t xc = {
+            .max_data_burst_size = 64,
+            .access_ext_mem = true,
+        };
+        e = gdma_config_transfer(s_cp_tx, &xc);
+        if (e == ESP_OK) {
+            e = gdma_config_transfer(s_cp_rx, &xc);
+        }
+    }
+    if (e == ESP_OK) {
+        gdma_rx_event_callbacks_t cb = {.on_recv_eof = rgb_cp_done};
+        e = gdma_register_rx_event_callbacks(s_cp_rx, &cb, NULL);
+    }
+    if (e != ESP_OK) {
+        ESP_LOGW("panel", "no DMA copier (%s); the CPU copies", esp_err_to_name(e));
+        if (s_cp_rx != NULL) {
+            (void)gdma_disconnect(s_cp_rx);
+            (void)gdma_del_channel(s_cp_rx);
+        }
+        (void)gdma_disconnect(s_cp_tx);
+        (void)gdma_del_channel(s_cp_tx);
+        s_cp_tx = s_cp_rx = NULL;
+        return false;
+    }
+    return true;
+}
+
+static IRAM_ATTR void rgb_cp_start(void *dst, const void *src, size_t n)
+{
+    size_t i = 0;
+    for (size_t off = 0; off < n; off += RGB_CP_CHUNK, i++) {
+        const size_t k = (n - off) < RGB_CP_CHUNK ? (n - off) : RGB_CP_CHUNK;
+        const bool last = off + k >= n;
+        s_cp_txd[i].dw0.size = k;
+        s_cp_txd[i].dw0.length = k;
+        s_cp_txd[i].dw0.err_eof = 0;
+        s_cp_txd[i].dw0.suc_eof = last;
+        s_cp_txd[i].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
+        s_cp_txd[i].buffer = (uint8_t *)src + off;
+        s_cp_txd[i].next = last ? NULL : &s_cp_txd[i + 1];
+        s_cp_rxd[i].dw0.size = k;
+        s_cp_rxd[i].dw0.length = 0;
+        s_cp_rxd[i].dw0.err_eof = 0;
+        s_cp_rxd[i].dw0.suc_eof = 0;
+        s_cp_rxd[i].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
+        s_cp_rxd[i].buffer = (uint8_t *)dst + off;
+        s_cp_rxd[i].next = last ? NULL : &s_cp_rxd[i + 1];
+    }
+    s_cp_last = (uint32_t)(i - 1);
+    s_cp_busy = true;
+    s_cp_t0 = (uint32_t)esp_timer_get_time();
+    (void)gdma_start(s_cp_rx, (intptr_t)s_cp_rxd);
+    (void)gdma_start(s_cp_tx, (intptr_t)s_cp_txd);
+}
+
+/*
+ * Whether the copier is free, from the copy itself rather than from its
+ * interrupt.  That interrupt is held off with all the others while the flash
+ * is written, and once the busy flag waited for one that never came: every
+ * fill after it went by hand (12 Oct 2026, the game's first seconds).  The
+ * last receive descriptor goes back to the CPU when the copy is done; a copy
+ * still running after two slots is given up and the channel reset.
+ */
+static IRAM_ATTR bool rgb_cp_idle(void)
+{
+    if (!s_cp_busy) {
+        return true;
+    }
+    if (s_cp_rxd[s_cp_last].dw0.owner == DMA_DESCRIPTOR_BUFFER_OWNER_CPU) {
+        s_cp_busy = false;
+        return true;
+    }
+    if ((uint32_t)esp_timer_get_time() - s_cp_t0 > 2u * s_bb_period_us) {
+        (void)gdma_stop(s_cp_tx);
+        (void)gdma_stop(s_cp_rx);
+        (void)gdma_reset(s_cp_tx);
+        (void)gdma_reset(s_cp_rx);
+        s_cp_reset++;
+        s_cp_busy = false;
+        return true;
+    }
+    return false;
+}
+
+/*
+ * What the CPU drew into a glass buffer, out of the cache into PSRAM, where the
+ * copier reads it.  In 16 KB pieces: esp_cache_msync holds a critical section
+ * for its whole range.
+ */
+static void rgb_wb(void *p, size_t n)
+{
+    const uint32_t t0 = (uint32_t)esp_timer_get_time();
+    uint8_t *q = (uint8_t *)p;
+    while (n > 0) {
+        const size_t k = n < 16384 ? n : 16384;
+        (void)esp_cache_msync(q, k, ESP_CACHE_MSYNC_FLAG_DIR_C2M |
+                                        ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+        q += k;
+        n -= k;
+    }
+    const uint32_t dt = (uint32_t)esp_timer_get_time() - t0;
+    if (dt > s_wb_worst_us) {
+        s_wb_worst_us = dt;
+    }
+}
 static uint32_t               s_switch_at; /* s_frames when the last switch was asked for */
 static bool                   s_switched;
 /* Rows of the picture each glass buffer has not had yet (y0 >= y1: none). */
@@ -297,23 +504,154 @@ static int32_t                s_stale_y0[2];
 static int32_t                s_stale_y1[2];
 
 /*
- * Called when the driver has copied the last rows of a frame out of the PSRAM
- * buffer and taken the buffer asked for last for the next one.  A buffer that
- * was on the glass before a switch is free after the SECOND of these that
- * follows the request: the first may have been under way on the other core as
- * the request was made, and have taken the old buffer once more.
+ * WHICH ROWS GO INTO WHICH BOUNCE BUFFER IS DECIDED HERE, NOT BY THE DRIVER.
+ *
+ * The driver counts its "buffer sent" interrupts to know which of the two
+ * buffers just went out and which rows come next.  Two of those interrupts
+ * that arrive while interrupts are held off - a flash write, a long critical
+ * section - are one interrupt, and from then on its count is one behind for
+ * good: every frame on the glass rotated by ten rows of the glass, ten pixels
+ * of the picture sideways, the left edge showing at the right.  Seen on the
+ * 2.8B 12 Oct 2026 in Fallout ("FP" of the readout at the right edge), never
+ * on a test card on an idle board.  Its own repair at the vertical blank only
+ * catches some of the cases.
+ *
+ * What is certain is how the DMA runs after the restart at every vertical
+ * blank (CONFIG_LCD_RGB_RESTART_IN_VSYNC): buffer 0, buffer 1, buffer 0 ...
+ * So the n-th interrupt after the blank means buffer n%2 has gone out and must
+ * now take block n+2, and at the blank buffer 0 must hold block 0 and buffer 1
+ * block 1.  A lost interrupt then costs one frame, not every frame after it.
  */
-static IRAM_ATTR bool rgb_frame_done(esp_lcd_panel_handle_t p,
-                                     const esp_lcd_rgb_panel_event_data_t *e,
-                                     void *ctx)
+static uint8_t               *s_bbuf[2];   /* the driver's two bounce buffers */
+static volatile int32_t       s_held[2];   /* block each holds, -1 unknown */
+static volatile uint32_t      s_since_vs;  /* interrupts since the blank */
+static volatile uint32_t      s_vs_us;     /* when the blank was */
+static volatile uint32_t      s_resync;    /* blanks that found a buffer wrong */
+static volatile uint32_t      s_odd;       /* frames of other than s_blocks buffers */
+static volatile uint32_t      s_odd_last;  /* ... how many the last of them had */
+static uint32_t               s_blocks;    /* blocks in a frame */
+
+static IRAM_ATTR void rgb_put(int b, uint32_t blk, bool by_hand)
+{
+    const uint32_t t0 = (uint32_t)esp_timer_get_time();
+    const size_t   n = s_glass_bytes / s_blocks;
+    if (blk == 0) {
+        s_scan = s_want; /* a frame begins: whichever was asked for last */
+    }
+    const uint8_t *src = (const uint8_t *)s_glass[s_scan] + (size_t)blk * n;
+    s_held[b] = (int32_t)blk;
+    s_fills++;
+    if (!by_hand && s_cp_rx != NULL && rgb_cp_idle()) {
+        rgb_cp_start(s_bbuf[b], src, n);
+        return;
+    }
+    if (!by_hand && s_cp_rx != NULL) {
+        s_cp_overrun++;
+    }
+    memcpy(s_bbuf[b], src, n);
+    const uint32_t dt = (uint32_t)esp_timer_get_time() - t0;
+    if (dt > s_bb_period_us) {
+        s_fill_late++;
+    }
+    if (dt > s_fill_worst_us) {
+        s_fill_worst_us = dt;
+    }
+}
+
+static IRAM_ATTR bool rgb_vsync(esp_lcd_panel_handle_t p,
+                                const esp_lcd_rgb_panel_event_data_t *e, void *ctx)
 {
     (void)p;
     (void)e;
     (void)ctx;
     BaseType_t woke = pdFALSE;
+    s_vs_us = (uint32_t)esp_timer_get_time();
+    /* The instrument: a whole frame is s_blocks buffers sent, no more, no
+     * fewer.  Anything else was a frame out of place on the glass. */
+    if (s_bbuf[1] != NULL && s_since_vs != s_blocks) {
+        s_odd++;
+        s_odd_last = s_since_vs;
+    }
+    s_since_vs = 0;
     s_frames++;
     xSemaphoreGiveFromISR(s_done, &woke);
+    if (s_bbuf[1] == NULL) {
+        return woke == pdTRUE;
+    }
+    /* The DMA restarts at buffer 0 as this returns, after the back porch. */
+    if (s_held[0] != 0 || s_held[1] != 1) {
+        s_resync++;
+        while (s_cp_rx != NULL && !rgb_cp_idle()) {
+        }
+        rgb_put(0, 0, true);
+        rgb_put(1, 1, true);
+    }
     return woke == pdTRUE;
+}
+
+static IRAM_ATTR bool rgb_fill(esp_lcd_panel_handle_t p, void *bb, int pos_px,
+                               int len_bytes, void *ctx)
+{
+    (void)p;
+    (void)ctx;
+    (void)len_bytes;
+    const uint32_t t0 = (uint32_t)esp_timer_get_time();
+
+    /* The two prefills when the panel starts: they say which buffer is which. */
+    if (s_bbuf[1] == NULL) {
+        const int b = pos_px == 0 ? 0 : 1;
+        s_bbuf[b] = (uint8_t *)bb;
+        rgb_put(b, (uint32_t)b, true);
+        return false;
+    }
+    /* The restart's own prefills, in the same interrupt as rgb_vsync, which
+     * has already seen to both buffers. */
+    if (t0 - s_vs_us < 200u) {
+        return false;
+    }
+    if (s_fill_last_us != 0 && s_since_vs != 0 &&
+        t0 - s_fill_last_us > s_bb_period_us + s_bb_period_us / 2) {
+        s_fill_gap++;
+    }
+    s_fill_last_us = t0;
+
+    const uint32_t k = s_since_vs++;
+    const int      b = (int)(k & 1u);
+    uint32_t       blk = k + 2u;
+    if (blk >= s_blocks) {
+        blk -= s_blocks; /* the next frame's first two */
+        if (blk > 1u) {
+            return false; /* more interrupts than a frame has: wait for the blank */
+        }
+    }
+    rgb_put(b, blk, false);
+    return false;
+}
+
+static void rgb_fill_stats(void *arg)
+{
+    (void)arg;
+    static uint32_t f0, l0, g0, o0;
+    static uint32_t r0, x0;
+    const uint32_t f = s_fills, l = s_fill_late, g = s_fill_gap, o = s_cp_overrun;
+    const uint32_t r = s_resync, x = s_cp_reset;
+    printf("[panel] 5 s: %u fills (%s), %u copies late, %u by hand as the DMA "
+           "was busy, %u DMA resets, %u interrupts late, %u frames put back in step, "
+           "%u odd frames (last %u), "
+           "worst copy %u us of a %u us slot, worst write-back %u us\n",
+           (unsigned)(f - f0), s_cp_rx != NULL ? "DMA" : "CPU",
+           (unsigned)(l - l0), (unsigned)(o - o0), (unsigned)(x - x0),
+           (unsigned)(g - g0), (unsigned)(r - r0), (unsigned)s_odd, (unsigned)s_odd_last,
+           (unsigned)s_fill_worst_us, (unsigned)s_bb_period_us,
+           (unsigned)s_wb_worst_us);
+    f0 = f;
+    l0 = l;
+    g0 = g;
+    o0 = o;
+    r0 = r;
+    x0 = x;
+    s_fill_worst_us = 0;
+    s_wb_worst_us = 0;
 }
 
 bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg)
@@ -322,7 +660,8 @@ bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg)
         cfg->turn > 1 || s_rgb != NULL) {
         return false;
     }
-    if ((cfg->glass_h % RGB_BOUNCE_ROWS) != 0) {
+    s_bounce_rows = cfg->bounce_rows ? cfg->bounce_rows : RGB_BOUNCE_ROWS;
+    if ((cfg->glass_h % s_bounce_rows) != 0) {
         return false; /* the driver wants the frame a whole number of them */
     }
     s_rgb_cfg = *cfg;
@@ -368,15 +707,15 @@ static bool rgb_start(uint16_t w, uint16_t h, bool want_pic)
         },
         .data_width = 16,
         .bits_per_pixel = 16,
-        .num_fbs = 2,
-        .bounce_buffer_size_px = (size_t)c->glass_w * RGB_BOUNCE_ROWS,
+        .num_fbs = 0,
+        .bounce_buffer_size_px = (size_t)c->glass_w * s_bounce_rows,
         .dma_burst_size = 64,
         .hsync_gpio_num = c->hsync,
         .vsync_gpio_num = c->vsync,
         .de_gpio_num = c->de,
         .pclk_gpio_num = c->pclk,
         .disp_gpio_num = c->disp,
-        .flags.fb_in_psram = 1,
+        .flags.no_fb = 1,
     };
     for (int i = 0; i < 16; i++) {
         pc.data_gpio_nums[i] = c->data[i];
@@ -396,7 +735,8 @@ static bool rgb_start(uint16_t w, uint16_t h, bool want_pic)
     esp_err_t rc = esp_lcd_new_rgb_panel(&pc, &panel);
     if (rc == ESP_OK) {
         const esp_lcd_rgb_panel_event_callbacks_t cbs = {
-            .on_frame_buf_complete = rgb_frame_done,
+            .on_bounce_empty = rgb_fill,
+            .on_vsync = rgb_vsync,
         };
         rc = esp_lcd_rgb_panel_register_event_callbacks(panel, &cbs, NULL);
     }
@@ -404,12 +744,27 @@ static bool rgb_start(uint16_t w, uint16_t h, bool want_pic)
         rc = esp_lcd_panel_reset(panel);
     }
     if (rc == ESP_OK) {
-        rc = esp_lcd_panel_init(panel);
+        /* Filled from these as soon as the panel runs: set them first. */
+        const size_t gb = (size_t)c->glass_w * c->glass_h * sizeof(uint16_t);
+        s_glass[0] = heap_caps_aligned_calloc(64, 1, gb, MALLOC_CAP_SPIRAM);
+        s_glass[1] = heap_caps_aligned_calloc(64, 1, gb, MALLOC_CAP_SPIRAM);
+        s_glass_bytes = gb;
+        s_want = s_scan = 0;
+        s_blocks = c->glass_h / s_bounce_rows;
+        s_held[0] = s_held[1] = -1;
+        const uint32_t htotal = c->glass_w + c->hsync_pulse + c->hsync_back +
+                                c->hsync_front;
+        s_bb_period_us = (uint32_t)((uint64_t)htotal * s_bounce_rows * 1000000u /
+                                    c->pclk_hz);
+        if (s_glass[0] == NULL || s_glass[1] == NULL) {
+            rc = ESP_ERR_NO_MEM;
+        }
+        if (rc == ESP_OK && s_cp_rx == NULL) {
+            (void)rgb_cp_init((size_t)c->glass_w * s_bounce_rows * sizeof(uint16_t));
+        }
     }
-    void *g0 = NULL;
-    void *g1 = NULL;
     if (rc == ESP_OK) {
-        rc = esp_lcd_rgb_panel_get_frame_buffer(panel, 2, &g0, &g1);
+        rc = esp_lcd_panel_init(panel);
     }
     if (rc != ESP_OK) {
         ESP_LOGW("panel", "RGB panel did not start (%s)", esp_err_to_name(rc));
@@ -421,8 +776,13 @@ static bool rgb_start(uint16_t w, uint16_t h, bool want_pic)
     }
 
     s_rgb = panel;
-    s_glass[0] = g0;
-    s_glass[1] = g1;
+    {
+        const esp_timer_create_args_t ta = {.callback = rgb_fill_stats,
+                                            .name = "panelfill"};
+        if (esp_timer_create(&ta, &s_fill_timer) == ESP_OK) {
+            (void)esp_timer_start_periodic(s_fill_timer, 5000000);
+        }
+    }
     s_pic = pic;
     s_pw = w;
     s_ph = h;
@@ -437,7 +797,7 @@ static bool rgb_start(uint16_t w, uint16_t h, bool want_pic)
              (unsigned)c->pclk_hz,
              (unsigned)((size_t)c->glass_w * c->glass_h * 2u / 1024u),
              (unsigned)(pic_bytes / 1024u),
-             (unsigned)((size_t)c->glass_w * RGB_BOUNCE_ROWS * 2u / 1024u));
+             (unsigned)((size_t)c->glass_w * s_bounce_rows * 2u / 1024u));
     return true;
 }
 
@@ -491,8 +851,7 @@ int ag_port_panel_glass_back(void)
     (void)xSemaphoreTake(s_rgb_lock, portMAX_DELAY);
     if (s_switched) {
         const int64_t give_up = esp_timer_get_time() + 100000;
-        while ((uint32_t)(s_frames - s_switch_at) < 2u &&
-               esp_timer_get_time() < give_up) {
+        while (s_scan != s_shown && esp_timer_get_time() < give_up) {
             (void)xSemaphoreTake(s_done, pdMS_TO_TICKS(20));
         }
         s_switched = false;
@@ -510,7 +869,8 @@ void ag_port_panel_glass_show(void)
     }
     (void)xSemaphoreTake(s_rgb_lock, portMAX_DELAY);
     const int back = s_shown ^ 1;
-    (void)esp_lcd_panel_draw_bitmap(s_rgb, 0, 0, 1, 1, s_glass[back]);
+    rgb_wb(s_glass[back], s_glass_bytes);
+    s_want = back;
     s_switch_at = s_frames;
     s_switched = true;
     s_shown = back;
@@ -549,6 +909,12 @@ void ag_port_panel_glass_rect(const uint16_t *px, uint32_t stride, int32_t x,
                 memcpy(g + (size_t)(y + j) * gw + x, src,
                        (size_t)w * sizeof(uint16_t));
             }
+        }
+        /* picture columns x..x+w are glass rows when turned: one run */
+        if (s_rgb_cfg.turn) {
+            rgb_wb(g + (size_t)x * gw, (size_t)w * gw * sizeof(uint16_t));
+        } else {
+            rgb_wb(g + (size_t)y * gw, (size_t)h * gw * sizeof(uint16_t));
         }
     }
     xSemaphoreGive(s_rgb_lock);
@@ -608,8 +974,7 @@ void ag_port_panel_present(int32_t y, int32_t h)
      */
     if (s_switched) {
         const int64_t give_up = t_in + 100000;
-        while ((uint32_t)(s_frames - s_switch_at) < 2u &&
-               esp_timer_get_time() < give_up) {
+        while (s_scan != s_shown && esp_timer_get_time() < give_up) {
             (void)xSemaphoreTake(s_done, pdMS_TO_TICKS(20));
         }
     }
@@ -622,6 +987,12 @@ void ag_port_panel_present(int32_t y, int32_t h)
         y1 = s_stale_y1[back] > y1 ? s_stale_y1[back] : y1;
     }
     rgb_carry(s_glass[back], y0, y1);
+    if (s_rgb_cfg.turn) {
+        rgb_wb(s_glass[back], s_glass_bytes); /* picture rows cross every glass row */
+    } else {
+        rgb_wb(s_glass[back] + (size_t)y0 * s_rgb_cfg.glass_w,
+               (size_t)(y1 - y0) * s_rgb_cfg.glass_w * sizeof(uint16_t));
+    }
     s_stale_y0[back] = s_stale_y1[back] = 0;
 
     /* The other one now lacks what was just presented. */
@@ -636,7 +1007,7 @@ void ag_port_panel_present(int32_t y, int32_t h)
 
     /* A pointer into one of the driver's own buffers is a switch, not a
      * copy: the next frame is copied out of it. */
-    (void)esp_lcd_panel_draw_bitmap(s_rgb, 0, 0, 1, 1, s_glass[back]);
+    s_want = back;
     s_switch_at = s_frames;
     s_switched = true;
     s_shown = back;

@@ -26,6 +26,7 @@
  *   data      = 5 45 48 47 21 14 13 12 11 10 9 46 3 8 18 17
  *   hsync_pulse = 10  hsync_back = 70  hsync_front = 60
  *   vsync_pulse = 10  vsync_back = 20  vsync_front = 20
+ *   bounce_rows = 10         ; rows per internal bounce buffer (must divide height)
  *   backlight = 6            ; GPIO, on once the first picture is up
  *   backlight_low = no
  *   ; an I/O expander of the TCA9554 kind: output register 1, direction 3
@@ -209,6 +210,7 @@ ag_err_t ag_panel_rgb_setup(uint16_t *pic_w, uint16_t *pic_h)
     pc.vsync_pulse = (uint16_t)ag_cfg_get_int(cfg, "panel.vsync_pulse", 10);
     pc.vsync_back = (uint16_t)ag_cfg_get_int(cfg, "panel.vsync_back", 20);
     pc.vsync_front = (uint16_t)ag_cfg_get_int(cfg, "panel.vsync_front", 20);
+    pc.bounce_rows = (uint16_t)ag_cfg_get_int(cfg, "panel.bounce_rows", 0);
 
     const char *data = ag_cfg_get(cfg, "panel.data", "");
     int         nd = 0;

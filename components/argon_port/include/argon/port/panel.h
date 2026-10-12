@@ -79,6 +79,9 @@ typedef struct {
     int8_t   data[16];                     /* D0..D15, blue low      */
     uint16_t hsync_pulse, hsync_back, hsync_front;
     uint16_t vsync_pulse, vsync_back, vsync_front;
+    /* Rows per bounce buffer (internal RAM, two of them); 0 = the port's
+     * default.  More rows, more time to refill one while the other is sent. */
+    uint16_t bounce_rows;
 } ag_port_rgb_panel_t;
 
 bool ag_port_panel_rgb(const ag_port_rgb_panel_t *cfg);
