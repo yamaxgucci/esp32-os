@@ -5609,8 +5609,72 @@ static void hud_draw(void)
  * to be written), and the palette cycle redraws the whole picture to change a
  * few dozen of them.
  */
+/*
+ * The frame counter (F9, -hud) on the glass: hud_draw paints into a surface
+ * of the shape of the picture, and here there is none - so it paints into a
+ * strip of its own, and the strip is turned onto the buffer about to be shown,
+ * over whatever the frame put there.  Switched off, its corner is redrawn.
+ */
+static void glass_hud(Uint16 *g, int gw)
+{
+    static Uint16 *s_hud_px;
+    static int     s_hud_was;
+    if (!s_hud) {
+        if (s_hud_was) {
+            s_hud_was = 0;
+            s_px0 = 0; /* the corner, from the picture, in both buffers */
+            s_py0 = 0;
+            s_px1 = s_px1 > HUD_W ? s_px1 : HUD_W;
+            s_py1 = s_py1 > HUD_H ? s_py1 : HUD_H;
+            s_gx0 = 0;
+            s_gy0 = 0;
+            s_gx1 = s_gx1 > HUD_W ? s_gx1 : HUD_W;
+            s_gy1 = s_gy1 > HUD_H ? s_gy1 : HUD_H;
+        }
+        return;
+    }
+    if (s_hud_px == NULL) {
+        s_hud_px = (Uint16 *)ag_malloc((size_t)HUD_W * HUD_H * sizeof(Uint16));
+        if (s_hud_px == NULL) {
+            return;
+        }
+    }
+    s_hud_was = 1;
+    void *const     fb = s_gfx.fb;
+    const uint32_t  stride = s_gfx.stride;
+    s_gfx.fb = s_hud_px;
+    s_gfx.stride = HUD_W * sizeof(Uint16);
+    hud_draw();
+    s_gfx.fb = fb;
+    s_gfx.stride = stride;
+    for (int y = 0; y < HUD_H; ++y) {
+        const Uint16 *src = s_hud_px + (size_t)y * HUD_W;
+        Uint16       *d = g + (gw - 1 - y);
+        for (int x = 0; x < HUD_W; ++x) {
+            d[(size_t)x * gw] = src[x];
+        }
+    }
+}
+
 static void glass_present(void)
 {
+    /*
+     * No faster than the glass can show.  The glass is fed by copying out of
+     * the same PSRAM the engine works in, and an engine running at 44 frames
+     * a second against a 28 Hz glass spends the bandwidth on frames nobody
+     * sees: measured on the 2.8B, 4-8% of the glass's copies then missed
+     * their slot, and each miss is a picture shaken sideways.  The spare time
+     * is slept, which hands the bus to the glass.
+     */
+    {
+        static uint32_t s_glass_last_ms;
+        const uint32_t  now_ms = (uint32_t)ag_millis();
+        const uint32_t  min_ms = 33u;
+        if (s_glass_last_ms != 0u && now_ms - s_glass_last_ms < min_ms) {
+            ag_delay(min_ms - (now_ms - s_glass_last_ms));
+        }
+        s_glass_last_ms = (uint32_t)ag_millis();
+    }
     hud_tick();
     const int x0 = s_gx0 < s_px0 ? s_gx0 : s_px0;
     const int y0 = s_gy0 < s_py0 ? s_gy0 : s_py0;
@@ -5649,6 +5713,7 @@ static void glass_present(void)
                     }
                 }
             }
+            glass_hud(g, gw);
             g_ag_api->gfx->glass_show();
         }
         wire_us = (uint32_t)(ag_micros() - t0);

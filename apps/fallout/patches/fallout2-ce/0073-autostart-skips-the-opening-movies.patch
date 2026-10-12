@@ -1,0 +1,16 @@
+diff --git a/src/main.cc b/src/main.cc
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -138,7 +138,11 @@
+     // overridden - see the line sfall_config.cc prints.
+     int skipOpeningMovies = 1;
+     configGetInt(&gSfallConfig, SFALL_CONFIG_MISC_KEY, SFALL_CONFIG_SKIP_OPENING_MOVIES_KEY, &skipOpeningMovies);
+-    if (skipOpeningMovies < 1) {
++    // ARGON: and -autostart skips them whatever ddraw.ini says.  It is the
++    // switch for a board nobody can press a key on - the 2.8B has no input
++    // yet - and its own description has always said "no movie"; with
++    // SkipOpeningMovies=0 on the card it still sat through five minutes.
++    if (skipOpeningMovies < 1 && ag_autostart == 0) {
+         gameMoviePlay(MOVIE_IPLOGO, GAME_MOVIE_FADE_IN);
+         gameMoviePlay(MOVIE_INTRO, 0);
+         gameMoviePlay(MOVIE_CREDITS, 0);
