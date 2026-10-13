@@ -134,6 +134,9 @@
  *   void     ag_port_pwm_stop(int channel)
  *
  *   int32_t  ag_port_adc_read(int channel)
+ *   int32_t  ag_port_adc_read_mv(int channel)
+ *       The same reading in millivolts at the pin, through the chip's own
+ *       calibration; -AG_ENOTSUP where the chip has none.
  *
  * Contract, not advice
  * --------------------
@@ -289,6 +292,7 @@ ag_err_t ag_port_pwm_set(int channel, uint32_t duty);
 void     ag_port_pwm_stop(int channel);
 
 int32_t ag_port_adc_read(int channel);
+int32_t ag_port_adc_read_mv(int channel);
 
 #include <argon/port/impl/io.h>
 

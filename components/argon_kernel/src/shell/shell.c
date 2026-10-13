@@ -37,6 +37,7 @@
 #include <argon/shell_path.h>
 #include <argon/vfs.h>
 
+#include <argon/battery.h>
 #include <argon/btinput.h>
 #include <argon/usbinput.h>
 #include <sys/time.h>
@@ -380,6 +381,52 @@ static void live_restore(void *ctx)
 static int cmd_help(int argc, char **argv);
 
 static bool narrow_screen(void);
+
+/*
+ * The cell, as far as the board can tell: measured volts, the charge read
+ * off a lithium-ion curve, and charging inferred from a USB host on the
+ * socket.  See [battery] in BOARD.CFG and dev/battery.c.
+ */
+static int cmd_battery(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    ag_battery_t b;
+    const ag_err_t err = ag_battery_read(&b);
+    if (err == -AG_ENODEV) {
+        ag_console_puts("no battery on this board ([battery] in BOARD.CFG)\n");
+        return 1;
+    }
+    if (err != AG_OK) {
+        ag_console_printf("battery: %s\n", ag_loader_api()->sys->strerror(err));
+        return 1;
+    }
+    static const char *const k_state[] = {
+        "cannot tell (no USB host to judge by)",
+        "on battery, discharging",
+        "on USB, charging",
+        "on USB, full or nearly - the charger holds the cell at full voltage "
+        "either way; unplug for a true reading",
+    };
+    ag_console_printf("voltage   %d.%02d V (pin %d: %d mV%s)\n", (int)(b.mv / 1000),
+                      (int)((b.mv % 1000) / 10), b.pin, (int)b.pin_mv,
+                      b.calibrated ? "" : ", uncalibrated");
+    ag_console_printf("charge    about %u%%%s\n", (unsigned)b.pct,
+                      (b.state == AG_BATTERY_CHARGING ||
+                       b.state == AG_BATTERY_FULL)
+                          ? " (reads high on the charger)"
+                          : "");
+    ag_console_printf("power     %s\n", k_state[b.state]);
+    if (b.capacity_mah != 0u) {
+        ag_console_printf("capacity  %u mAh, about %u mAh left\n",
+                          (unsigned)b.capacity_mah,
+                          (unsigned)(b.capacity_mah * b.pct / 100u));
+    } else {
+        ag_console_puts("capacity  not known: no fuel gauge on the board; "
+                        "set [battery] capacity_mah\n");
+    }
+    return 0;
+}
 
 static int cmd_ver(int argc, char **argv)
 {
@@ -6103,6 +6150,7 @@ static int cmd_guard(int argc, char **argv)
 static const ag_command_t k_commands[] = {
     {"help", "", "list these commands", cmd_help},
     {"ver", "", "version and hardware", cmd_ver},
+    {"battery", "", "the battery: volts, charge, charging", cmd_battery},
     {"mem", "[/t|/p|/x]", "memory usage; /t: every task and its stack; /p: [memory] placement; /x: extended memory block by block", cmd_mem},
     {"cpu", "[secs]", "who spends the processor, per core", cmd_cpu},
     {"guard", "[watch [off]]", "application data guards", cmd_guard},

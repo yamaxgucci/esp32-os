@@ -423,3 +423,14 @@ int32_t ag_port_uart_pending(int port)
     }
     return (int32_t)avail;
 }
+
+int ag_port_uart_host_present(int port)
+{
+#ifdef AG_PORT_UART_JTAG
+    if (is_jtag(port) && s_jtag_open) {
+        return usb_serial_jtag_is_connected() ? 1 : 0;
+    }
+#endif
+    (void)port;
+    return -1;
+}

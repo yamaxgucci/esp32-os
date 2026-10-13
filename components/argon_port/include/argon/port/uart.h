@@ -116,6 +116,11 @@ int32_t  ag_port_uart_pending(int port);
  */
 ag_err_t ag_port_uart_tx_wait(int port, uint32_t timeout_ms);
 
+/* Whether a USB host is at the other end of this port: 1 yes, 0 no, -1 it is
+ * not a USB port or cannot tell.  Only the native USB-Serial-JTAG console can
+ * say, by the frames a host sends; a charger with no host reads as no. */
+int      ag_port_uart_host_present(int port);
+
 bool     ag_port_uart_dma_ready(int port);
 /* Whether this port could have the chip's DMA now - it holds it, or a
  * controller is free - asked before the port is brought up and without

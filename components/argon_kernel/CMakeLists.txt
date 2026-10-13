@@ -10,6 +10,7 @@ set(ARGON_KERNEL_SRCS
     "src/core/cmdline.c"
     "src/core/sysconfig.c"
     "src/core/nodename.c"
+    "src/dev/battery.c"
     "src/dev/devdefault.c"
     "src/core/journal.c"
     "src/core/log.c"

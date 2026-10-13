@@ -35,6 +35,8 @@
 
 #if AG_PORT_HAS_ADC
 #include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
 #endif
 
 #include <argon/port/mem.h>
@@ -2079,9 +2081,61 @@ int32_t ag_port_adc_read(int channel)
     return (rc == AG_OK) ? (int32_t)raw : rc;
 }
 
+/*
+ * Millivolts, through the chip's own calibration (eFuse) rather than a straight
+ * line through the raw count: at 12 dB the S3's raw reading is off by a tenth
+ * of a volt and more near the top, which on a battery is the difference
+ * between half full and nearly empty.
+ */
+static adc_cali_handle_t s_adc_cali[AG_PORT_ADC_CHANNELS];
+static bool              s_adc_cali_tried[AG_PORT_ADC_CHANNELS];
+
+int32_t ag_port_adc_read_mv(int channel)
+{
+    const int32_t raw = ag_port_adc_read(channel);
+    if (raw < 0) {
+        return raw;
+    }
+    if (!s_adc_cali_tried[channel]) {
+        s_adc_cali_tried[channel] = true;
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+        const adc_cali_curve_fitting_config_t cc = {
+            .unit_id = ADC_UNIT_1,
+            .chan = (adc_channel_t)channel,
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        if (adc_cali_create_scheme_curve_fitting(&cc, &s_adc_cali[channel]) != ESP_OK) {
+            s_adc_cali[channel] = NULL;
+        }
+#elif ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+        const adc_cali_line_fitting_config_t lc = {
+            .unit_id = ADC_UNIT_1,
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        if (adc_cali_create_scheme_line_fitting(&lc, &s_adc_cali[channel]) != ESP_OK) {
+            s_adc_cali[channel] = NULL;
+        }
+#endif
+    }
+    int mv = 0;
+    if (s_adc_cali[channel] == NULL ||
+        adc_cali_raw_to_voltage(s_adc_cali[channel], (int)raw, &mv) != ESP_OK) {
+        return -AG_ENOTSUP; /* no calibration on this chip: the raw count is all */
+    }
+    return (int32_t)mv;
+}
+
 #else
 
 int32_t ag_port_adc_read(int channel)
+{
+    (void)channel;
+    return -AG_ENOTSUP;
+}
+
+int32_t ag_port_adc_read_mv(int channel)
 {
     (void)channel;
     return -AG_ENOTSUP;
