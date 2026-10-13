@@ -1131,6 +1131,99 @@ static const ag_display_ops_t k_shim_class_ops = {
 };
 
 /*
+ * THE CONSOLE ON THE GLASS.  With no system surface the console is drawn by
+ * textpanel.c, and textpanel draws only on a display that takes text rows -
+ * the glass device took rectangles and nothing else, so from ab22582 on the
+ * 2.8B showed no console at all: a black screen with the backlight on and the
+ * shell answering on USB (found 13 Oct 2026, when the board was first started
+ * without an application).  A row of cells is painted into one strip of
+ * pixels and handed to both glass buffers, as a rectangle would be.
+ */
+static uint16_t *s_glass_row; /* one text row: s_shim_w x 16 pixels */
+
+static ag_err_t glass_text_info(ag_handle_t h, uint16_t *cols, uint16_t *rows)
+{
+    (void)h;
+    if (cols == NULL || rows == NULL || !s_shim_glass) {
+        return -AG_EINVAL;
+    }
+    *cols = (uint16_t)(s_shim_w / AG_FONT8X16_W);
+    *rows = (uint16_t)(s_shim_h / AG_FONT8X16_H);
+    return AG_OK;
+}
+
+static bool glass_row_ready(void)
+{
+    if (s_glass_row == NULL) {
+        s_glass_row = (uint16_t *)ag_port_alloc(
+            (size_t)s_shim_w * AG_FONT8X16_H * sizeof(uint16_t),
+            AG_MEM_SLOW | AG_MEM_BYTE);
+    }
+    return s_glass_row != NULL;
+}
+
+static void glass_cell(uint16_t x, ag_textcell_t c, bool invert)
+{
+    ag_draw_surf_t s = {
+        .pix = s_glass_row,
+        .w = s_shim_w,
+        .h = AG_FONT8X16_H,
+    };
+    uint16_t fg = k_cga565[c.attr & 0x0Fu];
+    uint16_t bg = k_cga565[(c.attr >> 4) & 0x0Fu];
+    if (invert) {
+        const uint16_t t = fg;
+        fg = bg;
+        bg = t;
+    }
+    ag_draw_glyph8x16(&s, (int32_t)x, 0, ag_font8x16[c.ch], fg, bg, 0);
+}
+
+static void glass_text_row(ag_handle_t h, uint16_t row, const ag_textcell_t *cells,
+                           uint16_t count)
+{
+    (void)h;
+    const uint16_t cols = (uint16_t)(s_shim_w / AG_FONT8X16_W);
+    if (!s_shim_glass || !s_screen_on || cells == NULL ||
+        row >= s_shim_h / AG_FONT8X16_H || !glass_row_ready()) {
+        return;
+    }
+    for (uint16_t c = 0; c < cols; c++) {
+        /* Past the end of the console's own width: blank, not stale. */
+        const ag_textcell_t blank = {.ch = ' ', .attr = 0x07u};
+        glass_cell((uint16_t)(c * AG_FONT8X16_W), c < count ? cells[c] : blank,
+                   false);
+    }
+    ag_port_panel_glass_rect(s_glass_row, (uint32_t)s_shim_w * sizeof(uint16_t), 0,
+                             (int32_t)row * AG_FONT8X16_H, s_shim_w, AG_FONT8X16_H);
+}
+
+static void glass_text_cursor(ag_handle_t h, uint16_t col, uint16_t row,
+                              ag_textcell_t under, bool visible)
+{
+    (void)h;
+    if (!s_shim_glass || !s_screen_on || col >= s_shim_w / AG_FONT8X16_W ||
+        row >= s_shim_h / AG_FONT8X16_H || !glass_row_ready()) {
+        return;
+    }
+    /* The cell under the caret, inverted while it is lit. */
+    glass_cell(0, under, visible);
+    ag_port_panel_glass_rect(s_glass_row, (uint32_t)s_shim_w * sizeof(uint16_t),
+                             (int32_t)col * AG_FONT8X16_W,
+                             (int32_t)row * AG_FONT8X16_H, AG_FONT8X16_W,
+                             AG_FONT8X16_H);
+}
+
+static const ag_display_ops_t k_glass_class_ops = {
+    .size = sizeof(ag_display_ops_t),
+    .info = shim_info,
+    .text_info = glass_text_info,
+    .text_row = glass_text_row,
+    .text_cursor = glass_text_cursor,
+    .blit_rect = shim_blit_rect,
+};
+
+/*
  * A device needs byte ops as well as class ops - the registry refuses one
  * without them - and for a screen the honest answer to "how big are you" is
  * the frame it stands for.  Reading and writing it as bytes is fb0's job on
@@ -2485,7 +2578,7 @@ ag_err_t ag_display_init(void)
                 .cls = AG_DEV_DISPLAY,
                 .flags = 0,
                 .ops = &k_shim_ops,
-                .class_ops = &k_shim_class_ops,
+                .class_ops = &k_glass_class_ops,
                 .priv = NULL,
             };
             if (ag_dev_register(&gdesc, &s_dev) == AG_OK) {
