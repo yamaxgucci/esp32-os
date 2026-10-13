@@ -405,17 +405,21 @@ static int cmd_battery(int argc, char **argv)
         "cannot tell (no USB host to judge by)",
         "on battery, discharging",
         "on USB, charging",
-        "on USB, full or nearly - the charger holds the cell at full voltage "
-        "either way; unplug for a true reading",
+        "on USB - and what is measured is the charger's voltage, which is "
+        "the same with a full cell, a dead one or none; unplug for the cell's",
     };
     ag_console_printf("voltage   %d.%02d V (pin %d: %d mV%s)\n", (int)(b.mv / 1000),
                       (int)((b.mv % 1000) / 10), b.pin, (int)b.pin_mv,
                       b.calibrated ? "" : ", uncalibrated");
-    ag_console_printf("charge    about %u%%%s\n", (unsigned)b.pct,
-                      (b.state == AG_BATTERY_CHARGING ||
-                       b.state == AG_BATTERY_FULL)
-                          ? " (reads high on the charger)"
-                          : "");
+    if (b.state == AG_BATTERY_FULL) {
+        ag_console_puts("charge    not known on the charger: it holds the line at "
+                        "full voltage whatever the cell is doing\n");
+    } else {
+        ag_console_printf("charge    about %u%%%s\n", (unsigned)b.pct,
+                          b.state == AG_BATTERY_CHARGING
+                              ? " (reads high on the charger)"
+                              : "");
+    }
     ag_console_printf("power     %s\n", k_state[b.state]);
     if (b.capacity_mah != 0u) {
         ag_console_printf("capacity  %u mAh, about %u mAh left\n",
