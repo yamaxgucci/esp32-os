@@ -149,6 +149,10 @@ static struct {
 static ag_con_endpoint_t  s_endpoints[AG_CON_MAX_ENDPOINTS];
 static ag_port_mutex_t         s_lock;
 static ag_port_queue_t s_events;
+
+/* The guest served over the wire: its pid, and the queue its keys land in. */
+static ag_pid_t          s_wire_pid;
+static ag_port_queue_t   s_wire_q;
 /* The painter's stack. */
 #define AG_CON_STACK 3072u
 
@@ -843,7 +847,55 @@ bool ag_console_read_event(ag_event_t *ev, uint32_t timeout_ms)
     if (b >= 0) {
         return ag_port_queue_recv(s_bind[b].q, ev, ticks);
     }
+    /*
+     * A guest from the wire reads what the wire brought it and nothing else.
+     * Not the board's own queue: the keyboard here belongs to whoever is in
+     * front at this end, and the guest's user is at the other.
+     */
+    if (s_wire_pid != 0 && s_wire_q != NULL && ag_proc_self() == s_wire_pid) {
+        return ag_port_queue_recv(s_wire_q, ev, ticks);
+    }
     return ag_port_queue_recv(s_events, ev, ticks);
+}
+
+ag_err_t ag_console_wire_owner(ag_pid_t pid)
+{
+    if (!s_ready) {
+        return -AG_ENODEV;
+    }
+    ag_console_lock();
+    if (pid != 0 && s_wire_q == NULL) {
+        s_wire_q = ag_port_queue_new(CON_SLOT_QUEUE, sizeof(ag_event_t));
+        if (s_wire_q == NULL) {
+            ag_console_unlock();
+            return -AG_ENOMEM;
+        }
+    }
+    if (pid == 0 && s_wire_q != NULL) {
+        /* Nothing of the last guest's is left for the next one to read. */
+        ag_event_t drop;
+        while (ag_port_queue_recv(s_wire_q, &drop, 0)) {
+        }
+    }
+    s_wire_pid = pid;
+    ag_console_unlock();
+    return AG_OK;
+}
+
+bool ag_console_wire_owned_by(ag_pid_t pid)
+{
+    return pid != 0 && pid == s_wire_pid;
+}
+
+bool ag_console_post_to_wire(const ag_event_t *ev)
+{
+    if (!s_ready || ev == NULL || s_wire_pid == 0 || s_wire_q == NULL) {
+        return false;
+    }
+    if (ev->type == AG_EV_NONE) {
+        return false;
+    }
+    return ag_port_queue_send(s_wire_q, ev, 0);
 }
 
 bool ag_console_post_to_slot(int slot, const ag_event_t *ev)

@@ -120,6 +120,11 @@
       "src": ["apps/trem/trem.c", "apps/common/libc/libc_shim.c"]
     },
     {
+      "out": "KEYECHO.AXE", "group": "core",
+      "_note": "says what arrives at the keyboard; the only unambiguous witness that input crossed the wire",
+      "src": ["apps/keyecho/keyecho.c"]
+    },
+    {
       "out": "STOMP.AXE",
       "group": "core",
       "arena": true,

@@ -364,7 +364,18 @@ static const ag_mem_api_t k_mem = {
 static bool has_console_focus(void)
 {
     const ag_pid_t me = ag_proc_self();
-    return me == AG_PID_KERNEL || ag_proc_focused();
+    /*
+     * A GUEST FROM THE WIRE HAS A KEYBOARD, AND IT IS THE FAR BOARD'S.
+     *
+     * It holds no session slot here on purpose, so by every test this file
+     * had it was unfocused - and an unfocused process is given no keys and
+     * made to sleep, which is right for a program somebody left in the
+     * background and wrong for this one.  Its user is sitting at the other
+     * end of the wire, typing; the keys arrive as NP_OP_IN and wait in a
+     * queue of its own.  Nothing of this board's keyboard reaches it.
+     */
+    return me == AG_PID_KERNEL || ag_proc_focused() ||
+           ag_console_wire_owned_by(me);
 }
 
 static void bg_stdout_write(const char *buf, size_t len)

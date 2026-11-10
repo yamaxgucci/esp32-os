@@ -88,6 +88,24 @@ enum {
      * the program lives; a far node that goes quiet still ends the wait.
      */
     NP_OP_ALIVE = 8,
+    /*
+     * A KEY, OR A FINGER, GOING THE OTHER WAY.
+     *
+     * Everything else here flows from the node that runs the program to the
+     * node that asked; this is the one message that flows back, and without
+     * it a program running on a neighbour cannot be used - only watched.
+     * That is how Fallout ended up being driven by arrows typed into a
+     * console while its picture was on the screen of another board, and it
+     * is what stops an amplifier on the board with the codec being played
+     * from the board with the screen and the radio.
+     *
+     * Payload is one event, written out field by field rather than as the
+     * struct: ag_event_t has padding, an enum whose width is the compiler's
+     * business, and a union with a 24-byte name in it, none of which should
+     * be on a wire between two boards that may not be built from the same
+     * commit.
+     */
+    NP_OP_IN = 9,
 };
 
 #define NP_ALIVE_MS      5000u
@@ -148,6 +166,84 @@ static volatile bool s_serving_run;
  * to anybody asking for a second - so one word is all the state this needs.
  */
 static volatile uint16_t s_run_from;
+
+/*
+ * One event on the wire: 16 bytes, little endian, no padding and no enum.
+ *
+ *   0  type      (AG_EV_*, one byte - there are fifteen of them)
+ *   1  buttons
+ *   2  mods
+ *   4  keycode
+ *   6  unicode
+ *   10 x
+ *   12 y
+ *   14 slot
+ *   15 reserved, zero
+ */
+#define NP_EV_WIRE 16u
+
+static void ev_pack(const ag_event_t *ev, uint8_t *out)
+{
+    memset(out, 0, NP_EV_WIRE);
+    out[0] = (uint8_t)ev->type;
+    switch (ev->type) {
+    case AG_EV_KEY_DOWN:
+    case AG_EV_KEY_UP:
+    case AG_EV_CHAR:
+        out[2] = (uint8_t)(ev->key.mods & 0xFFu);
+        out[3] = (uint8_t)(ev->key.mods >> 8);
+        out[4] = (uint8_t)(ev->key.keycode & 0xFFu);
+        out[5] = (uint8_t)(ev->key.keycode >> 8);
+        out[6] = (uint8_t)(ev->key.unicode & 0xFFu);
+        out[7] = (uint8_t)((ev->key.unicode >> 8) & 0xFFu);
+        out[8] = (uint8_t)((ev->key.unicode >> 16) & 0xFFu);
+        out[9] = (uint8_t)((ev->key.unicode >> 24) & 0xFFu);
+        break;
+    case AG_EV_POINTER_DOWN:
+    case AG_EV_POINTER_UP:
+    case AG_EV_POINTER_MOVE:
+    case AG_EV_WHEEL:
+        out[1] = ev->ptr.buttons;
+        out[10] = (uint8_t)((uint16_t)ev->ptr.x & 0xFFu);
+        out[11] = (uint8_t)((uint16_t)ev->ptr.x >> 8);
+        out[12] = (uint8_t)((uint16_t)ev->ptr.y & 0xFFu);
+        out[13] = (uint8_t)((uint16_t)ev->ptr.y >> 8);
+        out[14] = ev->ptr.slot;
+        break;
+    default:
+        break;
+    }
+}
+
+static bool ev_unpack(const uint8_t *in, uint32_t len, ag_event_t *ev)
+{
+    if (in == NULL || len < NP_EV_WIRE) {
+        return false;
+    }
+    memset(ev, 0, sizeof(*ev));
+    ev->type = (ag_event_type_t)in[0];
+    switch (ev->type) {
+    case AG_EV_KEY_DOWN:
+    case AG_EV_KEY_UP:
+    case AG_EV_CHAR:
+        ev->key.mods = (uint16_t)(in[2] | ((uint16_t)in[3] << 8));
+        ev->key.keycode = (uint16_t)(in[4] | ((uint16_t)in[5] << 8));
+        ev->key.unicode = (uint32_t)in[6] | ((uint32_t)in[7] << 8) |
+                          ((uint32_t)in[8] << 16) | ((uint32_t)in[9] << 24);
+        return true;
+    case AG_EV_POINTER_DOWN:
+    case AG_EV_POINTER_UP:
+    case AG_EV_POINTER_MOVE:
+    case AG_EV_WHEEL:
+        ev->ptr.buttons = in[1];
+        ev->ptr.x = (int16_t)(uint16_t)(in[10] | ((uint16_t)in[11] << 8));
+        ev->ptr.y = (int16_t)(uint16_t)(in[12] | ((uint16_t)in[13] << 8));
+        ev->ptr.slot = in[14];
+        return true;
+    default:
+        return false; /* nothing else belongs to somebody else's console */
+    }
+}
 
 /* Whose guest we are holding, for NP_OP_RETURN to send home.  Zero when none;
  * one at a time, because one run is served at a time. */
@@ -283,10 +379,17 @@ static uint32_t s_in_state_len;
 static ag_err_t serve_guest(ag_pid_t pid, int32_t *code)
 {
     s_guest_pid = pid;
+    /*
+     * Its keyboard is the far board's, for as long as it runs.  Named here
+     * rather than at either spawn site because both of them end up here, and
+     * a guest that outlived its claim on the keys would eat the board's own.
+     */
+    (void)ag_console_wire_owner(pid);
     ag_err_t e;
     while ((e = ag_proc_wait(pid, code, NP_ALIVE_MS)) == -AG_ETIMEDOUT) {
         (void)send_msg(s_run_from, NP_OP_ALIVE, 0, NULL, 0);
     }
+    (void)ag_console_wire_owner(0);
     /*
      * Cleared BEFORE the check, so that a request that arrived while the guest
      * was ending is not lost: an ask that lands after this line finds no guest
@@ -576,6 +679,38 @@ static void on_msg(uint8_t chan, const void *data, uint16_t n, void *ctx)
                 ag_console_write((const char *)(buf + NP_HDR), have);
             }
             break;
+        case NP_OP_IN: {
+            /*
+             * We are the host: somebody's key, for the program we are
+             * running for them.  Into this board's console, which is where
+             * that program is reading from - the same door the page driver
+             * and a USB keyboard use.
+             *
+             * Only while a guest is actually running here (s_serving_run,
+             * which is cleared on every way out of serve_run - s_run_from is
+             * not, it is just the last asker).  A key that arrived after the
+             * program ended would otherwise be typed into whatever is in
+             * front of this board's console next, which is somebody else's
+             * shell.
+             */
+            ag_event_t ev;
+            if (s_serving_run && have >= NP_EV_WIRE &&
+                ev_unpack(buf + NP_HDR, have, &ev)) {
+                /*
+                 * INTO THE GUEST'S OWN QUEUE, NOT THIS BOARD'S CONSOLE.
+                 *
+                 * The first attempt published it on the console, and the
+                 * keys went to the shell standing at this board's prompt:
+                 * `abc` typed on the CYD turned up as `abclog -n 25` here
+                 * (10 Nov 2026).  Of course it did - the guest runs with no
+                 * session slot, so it is not the one in front of anything.
+                 * ag_console_wire_owner names it by pid for as long as it
+                 * runs, and its reads come from here.
+                 */
+                (void)ag_console_post_to_wire(&ev);
+            }
+            break;
+        }
         case NP_OP_ALIVE:
             s_alive_us = ag_port_us();
             break;
@@ -762,6 +897,40 @@ ag_err_t ag_nodeproc_run_state(const char *cmdline, const void *state,
         if (now >= deadline && !alive) {
             s_awaiting = false;
             return -AG_ETIMEDOUT;
+        }
+        /*
+         * AND THIS BOARD'S KEYBOARD GOES THE OTHER WAY.
+         *
+         * Without this the far program can be watched and not used: its
+         * picture and its text arrive, and nothing anybody does here
+         * reaches it.  The keys are taken from this console - which on a
+         * board whose screen is a phone is the page's keyboard - and sent
+         * as they come.
+         *
+         * Not while handing a program over (want_started): there is no
+         * program here to type at, and the keys belong to the shell.
+         *
+         * Ctrl+C stays here on purpose.  It is how a person stops waiting
+         * for a neighbour that has stopped answering, and a board that
+         * forwarded it would have no way back.
+         */
+        if (!want_started) {
+            ag_event_t ev;
+            int        sent = 0;
+            while (sent < 8 && ag_console_read_event(&ev, 0)) {
+                uint8_t wire[NP_EV_WIRE];
+                if ((ev.type == AG_EV_CHAR || ev.type == AG_EV_KEY_DOWN) &&
+                    ev.key.unicode == 3u) {
+                    s_awaiting = false;
+                    return -AG_EINTR;
+                }
+                ev_pack(&ev, wire);
+                if (wire[0] == 0u) {
+                    continue; /* nothing that belongs on somebody's console */
+                }
+                (void)send_msg(dst, NP_OP_IN, 0, wire, (uint16_t)NP_EV_WIRE);
+                sent++;
+            }
         }
         ag_port_task_delay(ag_port_ms_to_ticks(5));
     }

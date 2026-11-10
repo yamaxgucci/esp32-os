@@ -96,6 +96,34 @@ ag_err_t ag_console_bind_task(int slot);
  */
 bool ag_console_post_to_slot(int slot, const ag_event_t *ev);
 
+/*
+ * A GUEST FROM THE WIRE HAS ITS OWN KEYBOARD, AND IT IS NOT THIS BOARD'S.
+ *
+ * A program another board asked us to run has no user here: its user is at
+ * the far end, and its keys arrive down the wire (NP_OP_IN).  It is started
+ * in the background with no session slot on purpose - a guest that took this
+ * board's keyboard would leave the board's own shell deaf for as long as it
+ * lived, and a migrated program never ends.
+ *
+ * So it reads a queue of its own, named by the process rather than by a slot
+ * or a task: nodeproc knows the guest by its pid and nothing else.  While one
+ * is named here, that process's reads come from this queue and from nowhere
+ * else - a key typed at THIS board goes to the shell, as it should.
+ *
+ * Called with 0 when the guest is gone; one guest is served at a time.
+ */
+ag_err_t ag_console_wire_owner(ag_pid_t pid);
+
+/*
+ * Hand the guest an event that came down the wire.  False when there is no
+ * guest, or its queue is full - in which case the far end will say it again.
+ */
+bool ag_console_post_to_wire(const ag_event_t *ev);
+
+/* True while this pid is the guest the wire is feeding: it has a keyboard of
+ * its own, even though it holds no session slot on this board. */
+bool ag_console_wire_owned_by(ag_pid_t pid);
+
 /* A slot's own screen, or NULL when it is sharing the visible one. */
 const ag_screen_t *ag_console_screen_of_slot(int slot);
 
