@@ -203,6 +203,17 @@ bool     ag_port_flash_mirrored(void);
  * rather than hiding it.  Set `[flash] hold = no` and every write goes
  * straight through, at the cost of the blocks.
  */
+/*
+ * Run `fn(arg)` on a task whose stack is in internal memory, for work that
+ * turns the cache off - mapping flash into the instruction window, above all.
+ * True when it was run there; false when the caller must run it itself,
+ * which is right whenever this stack is internal already.
+ *
+ * See the long note in flashop_hw.c: without this, a `drv load` from a shell
+ * whose stack is in PSRAM stops the processor dead.
+ */
+bool     ag_port_flash_run_internal(void (*fn)(void *), void *arg);
+
 void     ag_port_flash_hold(bool on);
 uint32_t ag_port_flash_dirty(void);
 uint32_t ag_port_flash_flush(void);

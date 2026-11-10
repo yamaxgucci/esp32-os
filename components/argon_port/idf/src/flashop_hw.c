@@ -63,6 +63,7 @@ typedef enum {
     OP_WRITE_RAW,
     OP_ERASE,
     OP_MMAP,
+    OP_CALL, /* anything else that must not run on a PSRAM stack */
 } op_t;
 
 typedef struct {
@@ -75,6 +76,8 @@ typedef struct {
     esp_partition_mmap_memory_t   memory;
     const void                  **out_ptr;
     esp_partition_mmap_handle_t  *out_handle;
+    void                        (*fn)(void *);
+    void                         *arg;
     esp_err_t                     result;
 } req_t;
 
@@ -112,6 +115,9 @@ static esp_err_t run(req_t *r)
     case OP_MMAP:
         return __real_esp_partition_mmap(r->part, r->off, r->size, r->memory,
                                          r->out_ptr, r->out_handle);
+    case OP_CALL:
+        r->fn(r->arg);
+        return ESP_OK;
     }
     return ESP_ERR_INVALID_ARG;
 }
@@ -167,6 +173,43 @@ static esp_err_t handed_over(req_t *r)
     const esp_err_t result = s_req.result;
     (void)xSemaphoreGive(s_lock);
     return result;
+}
+
+/*
+ * ANYTHING ELSE THAT TURNS THE CACHE OFF, RUN WHERE IT IS SAFE TO.
+ *
+ * 10 November 2026, and it cost an evening.  `drv load` from the prompt hung
+ * the A1S outright: no answer, no journal, nothing but a reset - while the
+ * same driver loaded at boot, and the same command on the CYD worked.
+ *
+ * The loader maps the appfs slot into the instruction window, and mapping
+ * rewrites the MMU with the cache off.  The A1S puts the shell's stack in
+ * PSRAM to leave SRAM for the valve curves ([memory] shell.stack), and PSRAM
+ * is reached THROUGH that cache: the first push after the cache goes off has
+ * nowhere to land, and the processor stops there.  At boot the loader runs on
+ * the main task, whose stack is internal, so the same code was fine; the CYD
+ * has no PSRAM at all, so it could not happen there.
+ *
+ * The partition calls above already hand themselves to this helper for the
+ * same reason.  Mapping did not, because it goes through esp_mmu_map rather
+ * than esp_partition_mmap and so misses the wrappers.  This is the door for
+ * it, and for anything else that has to run on an internal stack.
+ *
+ * Returns false when the caller must do it itself: on an internal stack
+ * already (the common case, and nothing is gained by a round trip), in an
+ * interrupt, before the scheduler, or when the helper could not be made.
+ */
+bool ag_port_flash_run_internal(void (*fn)(void *), void *arg)
+{
+    if (fn == NULL) {
+        return false;
+    }
+    if (stack_is_internal() || !helper()) {
+        return false;
+    }
+    req_t r = {.op = OP_CALL, .fn = fn, .arg = arg};
+    (void)handed_over(&r);
+    return true;
 }
 
 /*
