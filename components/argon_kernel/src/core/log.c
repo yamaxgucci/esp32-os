@@ -286,6 +286,41 @@ ag_err_t ag_log_init(void)
     return AG_OK;
 }
 
+/*
+ * THE LINE IS BUILT IN THE JOURNAL'S OWN MEMORY, NOT ON THE CALLER'S STACK.
+ *
+ * It used to be three arrays here - a 48-byte head, a 200-byte body and a
+ * 249-byte copy of the two together - which is half a kilobyte of stack
+ * charged to WHOEVER LOGS, plus vsnprintf's own frame on top.  Most callers
+ * can afford it.  The ones that cannot are exactly the ones that matter: the
+ * console task has three kilobytes and spends them rendering text through an
+ * SPI panel and polling the input drivers, and a touch driver that reports
+ * its tally from inside that poll (XPT2046, once every three seconds, but
+ * only in a window where somebody actually touched the glass) tipped it over
+ * the end:
+ *
+ *   ***ERROR*** A stack overflow in task ag_con has been detected.
+ *   rst:0xc (SW_CPU_RESET)   W (195) boot: reset: panic
+ *
+ * That is the CYD rebooting under Maxim's finger while the pedal played on,
+ * all afternoon of 11 Nov 2026 - "the UI crashed again, the sound is still
+ * there" - and it was never the pedal, the wire or the panel.
+ *
+ * So the buffer lives here, under the lock this function already holds for
+ * the whole of its work.  Half a kilobyte of .bss, paid once, instead of half
+ * a kilobyte of stack on the thinnest task that ever writes a line.
+ *
+ * Two of them, because the lock is recursive: something inside the console
+ * echo below may log, and a nested line must not rewrite the one being
+ * written out underneath it.  Deeper than that reuses the second, which is a
+ * garbled line in a case that is already a bug, rather than a crash.
+ */
+#define AG_LOG_HEAD_MAX 48u
+#define AG_LOG_LINE_BUF (AG_LOG_HEAD_MAX + AG_JOURNAL_LINE_MAX + 1u)
+
+static char     s_line[2][AG_LOG_LINE_BUF];
+static unsigned s_depth;
+
 void ag_vlog(ag_log_level_t level, const char *tag, const char *fmt,
              va_list ap)
 {
@@ -301,48 +336,39 @@ void ag_vlog(ag_log_level_t level, const char *tag, const char *fmt,
     /* One line, whoever else is logging at the same time. */
     log_lock();
 
+    char *const line = s_line[(s_depth == 0u) ? 0 : 1];
+    s_depth++;
+
     /* Same shape as ESP-IDF's own lines, so a mixed journal reads as one thing. */
-    char head[48];
-    const int hn = snprintf(head, sizeof(head), "%c (%u) %s: ", mark,
+    const int hn = snprintf(line, AG_LOG_HEAD_MAX, "%c (%u) %s: ", mark,
                             (unsigned)ms, (tag != NULL) ? tag : "argon");
-    if (hn > 0) {
-        ag_journal_write(&s_journal, head, (size_t)hn);
+    const size_t hlen = (hn > 0 && (size_t)hn < AG_LOG_HEAD_MAX)
+                            ? (size_t)hn
+                            : 0u;
+    if (hlen > 0u) {
+        ag_journal_write(&s_journal, line, hlen);
     }
 
-    char body[AG_JOURNAL_LINE_MAX];
-    const int bn = vsnprintf(body, sizeof(body), fmt, ap);
+    char *const body = line + hlen;
+    const int   bn = vsnprintf(body, AG_JOURNAL_LINE_MAX, fmt, ap);
+    size_t      blen = 0u;
     if (bn > 0) {
-        const size_t len = ((size_t)bn < sizeof(body)) ? (size_t)bn
-                                                      : sizeof(body) - 1;
-        ag_journal_write(&s_journal, body, len);
+        blen = ((size_t)bn < AG_JOURNAL_LINE_MAX) ? (size_t)bn
+                                                  : AG_JOURNAL_LINE_MAX - 1u;
+        ag_journal_write(&s_journal, body, blen);
         ag_journal_puts(&s_journal, "\n");
     }
 
     /*
      * Echo as a single write so a live prompt is broken once, not once per
-     * fragment of the line.
+     * fragment of the line.  Head and body are already next to each other.
      */
-    if (s_echo && ag_console_ready() && hn > 0) {
-        char line[sizeof(head) + AG_JOURNAL_LINE_MAX + 1];
-        size_t off = 0;
-        const size_t hlen = (size_t)hn;
-        if (hlen < sizeof(line)) {
-            memcpy(line, head, hlen);
-            off = hlen;
-        }
-        if (bn > 0) {
-            const size_t blen = ((size_t)bn < sizeof(body)) ? (size_t)bn
-                                                            : sizeof(body) - 1;
-            const size_t room = sizeof(line) - off - 1;
-            const size_t take = (blen < room) ? blen : room;
-            memcpy(line + off, body, take);
-            off += take;
-        }
-        if (off + 1 < sizeof(line)) {
-            line[off++] = '\n';
-        }
+    if (s_echo && ag_console_ready() && hlen > 0u) {
+        size_t off = hlen + blen;
+        line[off++] = '\n';
         ag_console_write_log(line, off);
     }
+    s_depth--;
     log_unlock();
 }
 

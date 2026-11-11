@@ -90,6 +90,18 @@ static uint16_t  s_h;
 static uint32_t  s_stride; /* bytes per row */
 static bool      s_ready;
 static bool      s_acquired;
+/*
+ * TRUE WHILE A NEIGHBOUR IS DRAWING ON THIS GLASS.
+ *
+ * Not the same thing as acquired: nothing on THIS board has taken the screen,
+ * the pixels arrive over a wire (noderdev's glass_lend).  But the console
+ * does not know that, so it went on blitting its text over a picture it had
+ * never heard of - and on the board in front of Maxim the pedal's panel was
+ * replaced by a console the moment anything printed a line (11 Nov 2026).
+ * The text keeps scrolling in memory and goes out of the serial port; it
+ * simply stops being painted over somebody else's picture.
+ */
+static bool      s_lent;
 /* whose screen was taken from it by force, to give back with its focus */
 static ag_pid_t  s_taken_from = AG_PID_KERNEL;
 static ag_pid_t  s_owner = AG_PID_KERNEL;
@@ -639,11 +651,34 @@ static void br_free(void)
     s_br_len = 0;
 }
 
+/*
+ * INTERNAL MEMORY FIRST FOR BOTH, AND EXTERNAL ONLY IF THERE IS NO CHOICE.
+ *
+ * These two - a four-kilobyte strip and an eight-kilobyte list - are not
+ * storage, they are the drawing's working set: every strip is cleared,
+ * written over by every primitive that touches it, and read out again, by a
+ * painter that runs continuously while anything on the screen moves.  In
+ * external RAM that is a stream through the cache the two cores share, and
+ * the other core pays for it.
+ *
+ * Measured on the pedal, 11 Nov 2026, with the per-sample clock (`gaps`):
+ * with the panel drawn, ONE SAMPLE A SECOND took 273-448 us where an
+ * ordinary one takes 20 - a core stopped dead, not arithmetic grown dearer -
+ * and that was the late block Maxim heard as a crackle.  The same amplifier
+ * with `noscreen` went sixty seconds without a single late block, and so did
+ * one with the wire flooded by `link ping` and no picture: not the wire, not
+ * the link tasks, not flash.  The drawing.
+ *
+ * Twelve kilobytes of internal memory is a real price on a small board,
+ * which is why it was the other way round.  It is the right price: a board
+ * with no internal memory to spare still draws, one strip slower, and a
+ * board that has it stops interrupting whatever else it is doing.
+ */
 static void *br_alloc(size_t bytes)
 {
-    void *p = ag_port_alloc(bytes, AG_MEM_SLOW | AG_MEM_BYTE);
+    void *p = ag_port_alloc(bytes, AG_MEM_FAST | AG_MEM_BYTE);
     if (p == NULL) {
-        p = ag_port_alloc(bytes, AG_MEM_FAST | AG_MEM_BYTE);
+        p = ag_port_alloc(bytes, AG_MEM_SLOW | AG_MEM_BYTE);
     }
     return p;
 }
@@ -2216,6 +2251,19 @@ bool ag_display_size(uint16_t *w, uint16_t *h)
 
 bool ag_display_acquired(void) { return s_acquired; }
 
+void ag_display_lend(bool lent)
+{
+    if (s_lent == lent) {
+        return;
+    }
+    s_lent = lent;
+    /* Coming back, the console has to be told to paint all of itself: what is
+       on the glass is a neighbour's picture, not the text we last drew. */
+    if (!lent) {
+        s_console_gen = 0;
+    }
+}
+
 ag_pid_t ag_display_owner(void) { return s_owner; }
 
 void ag_display_force_release(void)
@@ -2347,7 +2395,8 @@ void ag_display_console_dirty(void) { s_console_gen = 0; }
 
 void ag_display_render_console(const ag_screen_t *screen)
 {
-    if (!s_ready || s_acquired || s_front == NULL || screen == NULL) {
+    if (!s_ready || s_acquired || s_lent || s_front == NULL ||
+        screen == NULL) {
         return;
     }
 

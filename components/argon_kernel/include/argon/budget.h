@@ -88,7 +88,31 @@ bool ag_budget_watched(ag_port_task_t task);
 #define AG_BUDGET_FAIR_PRIO 5u
 #define AG_BUDGET_FAIR_LOW  4u
 #define AG_BUDGET_FAIR_HIGH 6u
-bool ag_budget_fair(ag_port_task_t task, const char *name);
+
+/*
+ * AND IT IS FAIRNESS AMONG PROGRAMS, NOT AMONG THREADS (11 Nov 2026).
+ *
+ * `owner` is the process the task belongs to.  Without it this counted
+ * tasks: a program whose second thread woke for one millisecond had "more
+ * than one fair task ran" and was judged a hog against itself, and the
+ * thread that woke for a millisecond was "light" and was put a step ABOVE
+ * the thread doing the work.
+ *
+ * The pedal is where that was heard.  STOMP wants 65 ms of every 100 on the
+ * application core and its reporter wants one, so every window in which the
+ * reporter happened to tick, the amplifier dropped to AG_BUDGET_FAIR_LOW and
+ * the reporter rose to AG_BUDGET_FAIR_HIGH - and the reporter then preempted
+ * the thread that owes the codec a block every 2902 us, right in the middle
+ * of one.  Measured on the board: `ps` says `STOMP used 64 ms of 50 (held
+ * down)` in exactly the windows where `stompreport used 1 ms`, and the late
+ * blocks in the click log are the ones whose longest stage got cut in half.
+ * Maxim heard it as crackle while a knob moved; it had nothing to do with
+ * knobs, and the knob only made the reporter busier.
+ *
+ * A process cannot be unfair to itself.  So the window is judged on what the
+ * PROCESS used, and only when some OTHER process's fair task also ran.
+ */
+bool ag_budget_fair(ag_port_task_t task, const char *name, uint32_t owner);
 
 /*
  * Apply what the tick decided: demote whoever overran, restore whoever has a

@@ -2094,6 +2094,128 @@ static ag_biq_chain_t *chain_at(ag_amp_t *a, int k)
  * listener turning a knob wants the state left exactly where it is, because
  * zeroing eight biquads under a ringing note is a click and a dropout.
  */
+/*
+ * WHAT A TURNED KNOB ACTUALLY CHANGES, and what it therefore has to rebuild.
+ *
+ * design() rebuilds the whole amplifier - every coupling capacitor, every
+ * cathode shelf, both voicing banks, the tone stack and the output network -
+ * and then, last, takes the invented gain back out between the stages
+ * (ag_amp_no_interstage_gain), which sweeps 241 frequencies through two
+ * filter chains per stage.  On the board that is SEVEN AND A HALF
+ * MILLISECONDS, measured, on the thread that owes the codec a block every
+ * 2902 us:
+ *
+ *   click: between blocks: input 62835 us in 42 (worst 7887);
+ *          knobs 73754 us in 10 (worst 7414)
+ *
+ * Ten marks passed by a finger is seventy-three milliseconds of a second in
+ * which no block of sound is made at all, and the converter came up 3840
+ * frames short of five seconds.  That is what Maxim heard as crackle while
+ * he moved a knob, and it was none of the three things looked at first - the
+ * drawing, the wire and the scheduler were each measured and cleared.
+ *
+ * But a knob does not change the whole amplifier.  The table in
+ * ag_amp_pot_apply says what each one writes:
+ *
+ *   DRIVE           cfg.drive -> a->gain[0], which no filter and no limiter
+ *                   reads: nothing to rebuild at all.
+ *   BASS/MID/TREBLE cfg.tone_bass/mid/treble, read in exactly one place in
+ *                   this file - ag_tone_design.  The stack sits after the
+ *                   valves, so the interstage limiter cannot care either.
+ *   GAIN            cfg.gain[1], which the limiter DOES read: a full rebuild,
+ *                   because the trim it applies is a multiplication that
+ *                   cannot be undone without starting from the config.
+ *   anything else   the rebuild as it always was.
+ *
+ * The one thing that must not happen on the cheap path is resetting
+ * a->vtrim[] out of the config: that number is the limiter's answer, applied
+ * at the end of design(), and putting back the config's value without
+ * running design() again leaves the amplifier louder between its stages than
+ * the circuit can be.  The host test that says a knob call with an unchanged
+ * config is bit-for-bit nothing catches exactly that, which is how this note
+ * came to be written.
+ */
+static int bands_differ(const ag_amp_band_t *x, const ag_amp_band_t *y, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        if (x[i].hz != y[i].hz || x[i].db != y[i].db || x[i].q != y[i].q) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Everything a rebuild depends on except the three tone-stack positions: every
+ * field design() reads, the four the valve arming reads, and the gains the
+ * interstage limiter reads.  A list rather than a memcmp, because a struct
+ * with padding in it compares unequal for reasons that have nothing to do
+ * with the sound.
+ */
+static int design_inputs_differ(const ag_amp_cfg_t *x, const ag_amp_cfg_t *y)
+{
+    int i;
+
+    if (x->fs != y->fs || x->os != y->os || x->model != y->model) {
+        return 1;
+    }
+    if (x->adaa != y->adaa || x->blocking != y->blocking ||
+        x->block_depth != y->block_depth) {
+        return 1;
+    }
+    if (x->top_hz != y->top_hz || x->top_db != y->top_db) {
+        return 1;
+    }
+    if (x->mid_hz != y->mid_hz || x->mid_db != y->mid_db ||
+        x->mid_q != y->mid_q) {
+        return 1;
+    }
+    if (x->out_top_hz != y->out_top_hz || x->out_top_db != y->out_top_db) {
+        return 1;
+    }
+    if (x->tone_shelf != y->tone_shelf || x->tone_stack != y->tone_stack) {
+        return 1;
+    }
+    if (x->interstage_db != y->interstage_db) {
+        return 1;
+    }
+    if (bands_differ(x->tone, y->tone, AG_AMP_VOICE_N)) {
+        return 1;
+    }
+    for (i = 0; i < AG_AMP_STAGES; i++) {
+        if (bands_differ(x->voice[i], y->voice[i], AG_AMP_VOICE_N)) {
+            return 1;
+        }
+        /* The limiter's inputs, and the trim it writes: a stage gain or a
+           valve made linear changes its verdict, and the verdict is a
+           multiplication into a->vtrim that only a rebuild can redo. */
+        if (x->vtrim[i] != y->vtrim[i] || x->linear[i] != y->linear[i]) {
+            return 1;
+        }
+        if (i > 0 && x->gain[i] != y->gain[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Just the stack, for a tone pot moved under a sounding note.  Leaves its
+   state alone, exactly as the full rebuild does (ag_tone_design). */
+static void design_stack_only(ag_amp_t *a)
+{
+    ag_tone_spec_t ts;
+    a->stack_on = 0;
+    if (!a->cfg.tone_stack) {
+        return;
+    }
+    if (ag_amp_tone_spec(a->cfg.model, &ts) == 0 &&
+        ag_tone_design(&a->stack, &ts, a->cfg.fs, a->cfg.tone_treble,
+                       a->cfg.tone_mid, a->cfg.tone_bass) == 0) {
+        a->stack_on = 1;
+    }
+}
+
 static int apply_cfg(ag_amp_t *a, const ag_amp_cfg_t *cfg, int keep)
 {
     int i;
@@ -2106,10 +2228,33 @@ static int apply_cfg(ag_amp_t *a, const ag_amp_cfg_t *cfg, int keep)
     if (cfg->fs != a->cfg.fs) {
         return -1;
     }
+    /*
+     * What moved, decided before the new config is taken.  A build or a
+     * re-voice asks for everything and gets it; a knob asks for what it
+     * actually changed.  See the note above design_inputs_differ.
+     */
+    const int rebuild = !keep || design_inputs_differ(&a->cfg, cfg);
+    const int stack_moved = a->cfg.tone_treble != cfg->tone_treble ||
+                            a->cfg.tone_mid != cfg->tone_mid ||
+                            a->cfg.tone_bass != cfg->tone_bass;
+
     a->cfg = *cfg;
     if (a->cfg.os != 1 && a->cfg.os != 2 && a->cfg.os != 4 &&
         a->cfg.os != 8) {
         a->cfg.os = 1;
+    }
+    if (!rebuild) {
+        /*
+         * A gain in front of the first valve, or a tone pot, or neither.
+         * gain[0] is the only cached number that can be refreshed without the
+         * limiter having a say - the limiter reads the stages above it - and
+         * a->vtrim is left exactly as design() last left it.
+         */
+        a->gain[0] = a->cfg.drive;
+        if (stack_moved) {
+            design_stack_only(a);
+        }
+        return 0;
     }
     /*
      * The gains are cached out of the config, so a re-voice has to refresh them

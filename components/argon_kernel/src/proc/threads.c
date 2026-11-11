@@ -262,7 +262,7 @@ static ag_thread_t thread_create_in(proc_t *p, void (*fn)(void *), void *arg,
     if ((unsigned)prio > AG_BUDGET_FAIR_PRIO) {
         (void)ag_budget_watch(task, label, (unsigned)prio, 0u);
     } else if ((unsigned)prio == AG_BUDGET_FAIR_PRIO) {
-        (void)ag_budget_fair(task, label);
+        (void)ag_budget_fair(task, label, (uint32_t)p->pid);
     }
 
     ag_proc_table_unlock();

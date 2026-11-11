@@ -192,6 +192,30 @@ static int          s_quiet; /* no periodic status; see `quiet` */
 
 static ag_gfxinfo_t s_info;  /* the display, held for as long as we run */
 static int          s_headless; /* no panel on this board: play, do not draw */
+static int          s_no_screen; /* `noscreen`: do not look for one either */
+/*
+ * `churn N`: mark the whole panel N times a second, with nobody touching it.
+ *
+ * A finger on a knob is a WHOLE repaint (on_tap -> dirty_all: the slider goes
+ * over its neighbours), and that is the load under which Maxim hears the
+ * crackle.  Measuring it meant asking him to turn a knob for twenty seconds
+ * while a counter ran, and twice the twenty seconds and the turning did not
+ * line up - the census came back from a panel nobody had touched.  This makes
+ * the load mine to switch on, so the measurement is repeatable and his hands
+ * are free.
+ */
+static int          s_churn;
+static uint32_t     s_churn_ms;
+/*
+ * `twiddle N`: move the selected knob N times a second, with nobody touching
+ * it.  The other half of what a finger does - a mark passed is a filter
+ * redesign (apply_knobs) and a line of text, both on the thread that owes the
+ * codec a block - and `churn` above is the first half.  Two switches rather
+ * than one because the whole point is to tell them apart.
+ */
+static int          s_twiddle;
+static uint32_t     s_twiddle_ms;
+static int          s_twiddle_dir = 1;
 
 /*
  * THE SAME AMPLIFIER, DRAWN AS TEXT
@@ -361,6 +385,19 @@ static uint32_t s_cost_band[4];
  * on.
  */
 static uint32_t s_over_sec, s_over_worst, s_blocks_sec;
+/*
+ * WHAT A FINGER COSTS, between the blocks.
+ *
+ * The crackle under a moving knob is not a block arriving late but blocks
+ * never built: with a knob moving, the codec came 3840 frames short of a
+ * five-second window and the second held 340 blocks instead of 345.  Three
+ * things were guessed at as the cost and two of the guesses were wrong, so
+ * what happens between two blocks is counted instead - the whole input
+ * drain, and the filter redesign inside it - and said by the reporter once a
+ * second, never from the audio thread.
+ */
+static uint32_t s_drain_us, s_drain_worst, s_drain_n;
+static uint32_t s_knob_us, s_knob_worst, s_knob_n;
 
 /*
  * THE REPORTER.
@@ -409,6 +446,23 @@ static void report_thread(void *arg)
         if (dear != 0u) {
             ag_log(AG_LOG_INFO, "click", "dear %u/s %u us", (unsigned)dear,
                    (unsigned)dear_us);
+        }
+        {
+            const uint32_t du = s_drain_us, dw = s_drain_worst, dn = s_drain_n;
+            const uint32_t ku = s_knob_us, kw = s_knob_worst, kn = s_knob_n;
+            s_drain_us = 0;
+            s_drain_worst = 0;
+            s_drain_n = 0;
+            s_knob_us = 0;
+            s_knob_worst = 0;
+            s_knob_n = 0;
+            if (du != 0u || ku != 0u) {
+                ag_log(AG_LOG_INFO, "click",
+                       "between blocks: input %u us in %u (worst %u); "
+                       "knobs %u us in %u (worst %u)",
+                       (unsigned)du, (unsigned)dn, (unsigned)dw,
+                       (unsigned)ku, (unsigned)kn, (unsigned)kw);
+            }
         }
         /*
          * And at most four of the blocks themselves, newest last.  Four
@@ -751,14 +805,49 @@ static void add(const char *name, int kind, int aux)
     s_n++;
 }
 
+/*
+ * THE CARD IS READ BETWEEN BLOCKS OF SOUND, NOT INSTEAD OF THEM.
+ *
+ * This walked the whole directory in one go, on the thread that hands the
+ * codec a block every 2902 us.  A:\ on the pedal's card holds 108 entries and
+ * each one is a FAT read over SPI, so opening the cabinet list stopped the
+ * amplifier dead for as long as it took - "when the settings open the sound
+ * disappears entirely until the window has loaded", which is exactly what it
+ * is and not a figure of speech.
+ *
+ * So the walk is a state rather than an act, like the panel's own repaint one
+ * band at a time: the list is opened here and advanced one entry per block in
+ * the loop below (fill_step).  The window is drawn while it fills and the
+ * guitar never stops.  A hundred entries is a third of a second of filling,
+ * which is quicker than it used to be at making the first row visible.
+ */
+static ag_handle_t s_dirh = -1;   /* open while the list is still filling */
+static int         s_filling;     /* and so is this, which the loop reads */
+static int         s_fill_shown;  /* entries the browser has been told about */
+
+static void fill_finish(void)
+{
+    if (s_dirh >= 0) {
+        (void)ag_closedir(s_dirh);
+        s_dirh = -1;
+    }
+    s_filling = 0;
+    s_bsel = 0;
+    s_btop = 0;
+    while (s_bsel < s_n && s_kind[s_bsel] == ENT_HEAD) {
+        s_bsel++;
+    }
+}
+
 static void fill_list(void)
 {
-    const char *ext = (s_browse == BROWSE_CAB) ? ".wav" : ".preset";
-    ag_dirent_t e;
-    ag_handle_t h;
-
+    if (s_dirh >= 0) {
+        (void)ag_closedir(s_dirh); /* a list opened over an unfinished one */
+        s_dirh = -1;
+    }
     s_n = 0;
     s_more = 0;
+    s_fill_shown = 0;
     if (s_browse == BROWSE_CAB) {
         /* Off is a position of this control and not a separate switch, so it
          * belongs in the list as well as on the button beside it. */
@@ -774,27 +863,44 @@ static void fill_list(void)
     if (!is_root(s_dir)) {
         add("..", ENT_UP, 0);
     }
-    h = ag_opendir(s_dir);
-    if (h < 0) {
+    s_dirh = ag_opendir(s_dir);
+    if (s_dirh < 0) {
+        s_dirh = -1;
         add("(cannot read this directory)", ENT_HEAD, 0);
+        fill_finish();
         return;
     }
-    while (ag_readdir(h, &e) == AG_OK) {
-        if (e.name[0] == '.' && e.name[1] == '\0') {
-            continue;
-        }
-        if ((e.st.attr & AG_A_DIR) != 0) {
-            add(e.name, ENT_DIR, 0);
-        } else if (ends_with(e.name, ext)) {
-            add(e.name, ENT_FILE, 0);
-        }
-    }
-    (void)ag_closedir(h);
-
+    s_filling = 1;
+    /* The selection is wherever the fixed rows above put it until the card
+       has been read; browse_enter and the drawing both cope with a list that
+       is still growing. */
     s_bsel = 0;
     s_btop = 0;
     while (s_bsel < s_n && s_kind[s_bsel] == ENT_HEAD) {
         s_bsel++;
+    }
+}
+
+/* One entry off the card, called once per block while a list is filling. */
+static void fill_step(void)
+{
+    const char *ext = (s_browse == BROWSE_CAB) ? ".wav" : ".preset";
+    ag_dirent_t e;
+
+    if (!s_filling || s_dirh < 0) {
+        return;
+    }
+    if (ag_readdir(s_dirh, &e) != AG_OK) {
+        fill_finish();
+        return;
+    }
+    if (e.name[0] == '.' && e.name[1] == '\0') {
+        return;
+    }
+    if ((e.st.attr & AG_A_DIR) != 0) {
+        add(e.name, ENT_DIR, 0);
+    } else if (ends_with(e.name, ext)) {
+        add(e.name, ENT_FILE, 0);
     }
 }
 
@@ -2121,9 +2227,13 @@ static void bench(void)
     (void)sw;
     (void)sh;
 
-    /* The worst frame there is: the chooser over a full screen. */
+    /* The worst frame there is: the chooser over a full screen.  Nothing is
+     * playing on the bench, so the card is read here and now. */
     s_browse = BROWSE_CAB;
     fill_list();
+    while (s_filling) {
+        fill_step();
+    }
     t0 = ag_micros();
     for (i = 0; i < n; i++) {
         paint();
@@ -2357,9 +2467,17 @@ static int amp_reserve(void)
  * them: a coefficient may change under a ringing note, a reset may not. */
 static void apply_knobs(void)
 {
+    const ag_time_t t0 = ag_micros();
+    uint32_t        took;
     ag_amp_pot_apply(&s_cfg, &s_fit, s_model);
     if (s_amp != NULL) {
         (void)ag_amp_set_knobs(s_amp, &s_cfg);
+    }
+    took = (uint32_t)(ag_micros() - t0);
+    s_knob_us += took;
+    s_knob_n++;
+    if (took > s_knob_worst) {
+        s_knob_worst = took;
     }
 }
 
@@ -2415,6 +2533,33 @@ static int cabinet_load(const int16_t *mono, uint32_t frames, uint32_t rate)
     (void)ag_ir_set_block(&s_ir, s_chunk);
     if (ag_ir_load(&s_ir, mono, frames, rate) != 0) {
         return -1;
+    }
+    /*
+     * WHERE THE CONVOLUTION'S WORKING MEMORY LANDED, said out loud.
+     *
+     * ag_ir asks for internal SRAM and takes the arena if it cannot have it,
+     * silently - and the difference is the whole cost of the stage: the note
+     * in ag_ir_load measured 2298 us a block against 1721 for the same
+     * cabinet, because in external memory every pass shares the bus with
+     * whatever is painting a panel.  A pedal whose cabinet quietly went
+     * outside is a pedal that crackles whenever the screen moves, and
+     * nothing said which it was.  On this chip internal data lives above
+     * 0x3FF00000 and the extended memory below it.
+     */
+    {
+        /*
+         * Whichever path this cabinet took - partitioned (H) or direct
+         * (h_dir) - say which memory its working set landed in.  The first
+         * version of this line only looked at H, and on the pedal H is NULL:
+         * a 22 ms cabinet is short enough for the direct path, which is the
+         * one that reads the most and was the one on the ordinary heap.
+         */
+        const void *hot = (s_ir.H != NULL) ? (const void *)s_ir.H
+                                           : (const void *)s_ir.h_dir;
+        ag_printf("stomp: cabinet %s, working memory %s (%p)\n",
+                  (s_ir.H != NULL) ? "partitioned" : "direct",
+                  ((uintptr_t)hot >= 0x3FF00000u) ? "internal" : "EXTENDED",
+                  hot);
     }
     ag_ir_set_bypass(&s_ir, !s_cab_on);
     return 0;
@@ -3420,6 +3565,15 @@ static void activate(void)
 }
 
 /* Enter in the chooser: descend, climb, or take what is under the cursor. */
+/* Shutting the window stops the walk: nobody is going to look at the rest. */
+static void browse_close(void)
+{
+    s_browse = BROWSE_OFF;
+    if (s_filling) {
+        fill_finish();
+    }
+}
+
 static void dirty_browser(void)
 {
     int x, y, w, h;
@@ -3475,7 +3629,7 @@ static void browse_enter(void)
         }
         break;
     }
-    s_browse = BROWSE_OFF;
+    browse_close();
     dirty_all();
 }
 
@@ -3510,7 +3664,7 @@ static void on_key(uint16_t k, int *quit)
         switch (k) {
         case AG_KEY_ESC:
         case AG_KEY_Q:
-            s_browse = BROWSE_OFF;
+            browse_close();
             break;
         case AG_KEY_ENTER:
             browse_enter();
@@ -3726,7 +3880,7 @@ static void on_tap(int px, int py)
         int bx, by, bw, bh;
         browser_box(&bx, &by, &bw, &bh, sw, sh);
         if (px < bx || px >= bx + bw || py < by || py >= by + bh) {
-            s_browse = BROWSE_OFF; /* a tap outside is the way out */
+            browse_close(); /* a tap outside is the way out */
             dirty_all();
             return;
         }
@@ -3965,6 +4119,13 @@ int ag_main(int argc, char **argv)
             /* The loudspeaker on the system core, a block behind.  Off by
              * default: that core is for effects. */
             s_cab_two_core = 1;
+        } else if (strcmp(argv[i], "churn") == 0 && i + 1 < argc) {
+            s_churn = atoi_small(argv[++i]);
+        } else if (strcmp(argv[i], "twiddle") == 0 && i + 1 < argc) {
+            s_twiddle = atoi_small(argv[++i]);
+        } else if (strcmp(argv[i], "noscreen") == 0) {
+            s_no_screen = 1;
+            s_text = 0;
         } else if (strcmp(argv[i], "notext") == 0) {
             /* No panel of any kind: play, and leave the console alone.  For a
              * run being measured, where the console is the instrument. */
@@ -4034,6 +4195,24 @@ int ag_main(int argc, char **argv)
     }
     set_model(s_model);
 
+    /*
+     * `noscreen`: play and draw nothing, whatever screens this board can
+     * reach.  A measurement switch, and one worth having a name.
+     *
+     * On the pedal the screen is a NEIGHBOUR'S, a wire away, so "is the
+     * picture what is costing the sound its deadline" cannot be asked by
+     * covering the glass - the question is whether the panel's rectangles
+     * and the link tasks that carry them are what cuts a block in half.  The
+     * only way to ask it is to run the same amplifier with the same settings
+     * and no picture at all, and before this there was no way to do that
+     * without unplugging the wire by hand.
+     */
+    if (s_no_screen) {
+        s_headless = 1;
+        s_info.width = 0;
+        s_info.height = 0;
+        ag_printf("stomp: noscreen - playing, drawing nothing\n");
+    } else
     /* Acquired once and kept: releasing between frames hands the panel back to
      * the console, which then writes its own lines over the amplifier. */
     if (ag_gfx_acquire(&s_info) != AG_OK) {
@@ -4249,7 +4428,48 @@ int ag_main(int argc, char **argv)
          * layer with nothing plugged into it will do - and the audio block below
          * is never reached at all, which is a silence with no error in it.
          */
-        int drained = 0;
+        /*
+         * EVENTS ARE DRAINED ON THE SOUND'S CLOCK, NOT THE FINGER'S.
+         *
+         * A finger resting on the glass of the other board is up to a hundred
+         * pointer reports a second coming down the wire, and this loop took
+         * them thirty-two at a time with a filter redesign (apply_knobs)
+         * inside each.  Thirty-two of those between two blocks is tens of
+         * milliseconds in which NO BLOCK IS MADE AT ALL and the converter
+         * runs dry - which is not a block arriving late, it is a block that
+         * never existed.  Measured on the board while Maxim turned a knob
+         * (11 Nov 2026), with the signal silent so nothing else could be
+         * blamed:
+         *
+         *   I (1162125) audio_hw: i2s: 107328 frames in 5000 ms = 21463 Hz
+         *   I (1163779) click: LATE 24 of 335
+         *
+         * 2944 frames short of the 110272 the codec asked for - 133 ms of
+         * sound that was never made - and 335 blocks in a second that holds
+         * 345.  Ten blocks of that second did not exist.  Neither the drawing
+         * nor the knob did that: two full repaints a second and a knob moved
+         * ten times a second, both switched on here with nobody touching
+         * anything (`churn`, `twiddle`), cost not one late block.  The burst
+         * did.
+         *
+         * Two rules, and the second is the one that matters:
+         *
+         *   - A drag's middle is nothing.  The knob can only be in one place,
+         *     so POINTER_MOVE is coalesced and only the last of a burst is
+         *     acted on; the ones before it are values that were never shown
+         *     and never heard.
+         *   - The drain is bounded by TIME, not by a count of events.  A
+         *     quarter of a block is the most that may go into input before
+         *     the codec is fed again.  What is left stays in the queue and is
+         *     read on the next turn, which for a finger is three milliseconds
+         *     away and invisible.
+         */
+        const ag_time_t drain_t0 = ag_micros();
+        const uint32_t  drain_us =
+            s_sound ? ((s_chunk * 1000000u) / RATE) / 4u : 0u;
+        int             drained = 0;
+        int             have_move = 0;
+        int             move_x = 0;
         while (drained++ < 32 && ag_poll_event(&ev, s_sound ? 0 : 100)) {
             switch (ev.type) {
             case AG_EV_QUIT:
@@ -4295,9 +4515,10 @@ int ag_main(int argc, char **argv)
              * what a slider is for.
              */
             case AG_EV_POINTER_MOVE:
+                /* Remembered, not acted on: see the note above the loop. */
                 if (s_drag && s_editing) {
-                    s_touch_ms = ag_millis();
-                    slider_set(slider_mark_at(ev.ptr.x, (int)s_info.width));
+                    have_move = 1;
+                    move_x = ev.ptr.x;
                 }
                 break;
             case AG_EV_POINTER_UP:
@@ -4308,6 +4529,33 @@ int ag_main(int argc, char **argv)
             }
             if (quit) {
                 break;
+            }
+            if (drain_us != 0u &&
+                (uint32_t)(ag_micros() - drain_t0) > drain_us) {
+                break; /* the rest of the queue keeps for a block */
+            }
+        }
+        /* The one position that mattered out of all of them. */
+        if (have_move && s_drag && s_editing) {
+            s_touch_ms = ag_millis();
+            slider_set(slider_mark_at(move_x, (int)s_info.width));
+        }
+        /*
+         * Counted even when the queue was empty, and that was a hole.
+         *
+         * The first version only measured a drain that returned something,
+         * so a poll that CAME BACK WITH NOTHING after a millisecond was
+         * invisible - and ag_poll_event takes the console's lock, which the
+         * console task holds while it pushes text out of a 115200 port.  An
+         * empty poll is the cheapest thing in this loop or it is the whole
+         * problem, and there is no way to tell those apart without timing it.
+         */
+        if (s_sound) {
+            const uint32_t spent = (uint32_t)(ag_micros() - drain_t0);
+            s_drain_us += spent;
+            s_drain_n++;
+            if (spent > s_drain_worst) {
+                s_drain_worst = spent;
             }
         }
         if (ag_interrupted()) {
@@ -4320,6 +4568,56 @@ int ag_main(int argc, char **argv)
             audio_block();
             if (s_take_done) {
                 quit = 1;
+            }
+            /*
+             * And one name off the card, if a list is open and still filling.
+             * Between blocks, never instead of one: see fill_step.  The
+             * window is redrawn a row at a time rather than per entry,
+             * because every redraw of it is a rectangle on the wire.
+             */
+            if (s_twiddle > 0) {
+                const uint32_t now_ms = ag_millis();
+                const uint32_t every = 1000u / (uint32_t)s_twiddle;
+                if (now_ms - s_twiddle_ms >= every) {
+                    const int id = ag_amp_pot_id(s_model, s_sel);
+                    s_twiddle_ms = now_ms;
+                    if (marks(s_cfg.pot[id]) >= 10) { s_twiddle_dir = -1; }
+                    if (marks(s_cfg.pot[id]) <= 0)  { s_twiddle_dir = 1; }
+                    nudge(s_twiddle_dir);
+                }
+            }
+            if (s_churn > 0 && !s_headless) {
+                const uint32_t now_ms = ag_millis();
+                const uint32_t every = 1000u / (uint32_t)s_churn;
+                if (now_ms - s_churn_ms >= every) {
+                    s_churn_ms = now_ms;
+                    /*
+                     * The slider in and out, which is what a tap on a knob
+                     * does - not a repaint of the same picture.  Marking the
+                     * panel dirty without changing it was the first version
+                     * of this and it measured clean, because the display
+                     * list it plays back is then the same list: the overlay
+                     * is what makes the list longer and the work larger.
+                     * Maxim: "tapped a knob, the slider draws; tapped again,
+                     * it hides; tapped the menu, the menu draws" - that is
+                     * the load, and this is it.
+                     */
+                    s_editing = !s_editing;
+                    s_touch_ms = ag_millis();
+                    dirty_all();
+                }
+            }
+            if (s_filling) {
+                const int before = s_n;
+                fill_step();
+                if (s_n != before && (s_n - s_fill_shown) >= 4) {
+                    s_fill_shown = s_n;
+                    dirty_browser();
+                }
+                if (!s_filling) {
+                    s_fill_shown = s_n;
+                    dirty_browser(); /* the last few, and the count in the frame */
+                }
             }
             {
                 /* The meter and the load are only worth four times a

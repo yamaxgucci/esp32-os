@@ -301,23 +301,198 @@ static ag_err_t send_msg(uint16_t dst, uint8_t op, int32_t code,
 }
 
 /*
- * Where the far program's output goes while it runs.  Called on the program's
- * own task, which is what makes half a line arrive as half a line.
+ * WHERE THE FAR PROGRAM'S OUTPUT GOES - AND WHY IT NO LONGER TAKES IT THERE.
+ *
+ * This used to put the bytes on the wire from here, and here is the PROGRAM'S
+ * OWN TASK: whichever thread of the guest called printf.  send_msg waits when
+ * the link's window is full - four hundred turns of five milliseconds, up to
+ * two seconds - so one line of text could stop the thread that wrote it for
+ * two seconds, and nothing about that is visible from the program's side.
+ *
+ * The pedal is where it was heard.  STOMP runs on the Audio Kit for the board
+ * with the glass; it hands the codec a block of sound every 2902 us from the
+ * same thread that prints, and its slider prints the knob and its new value
+ * on EVERY MARK a finger passes - which is exactly when the panel's full
+ * repaint is filling the wire.  A click in the guitar is one block that
+ * missed its time, and a printf waiting on a busy wire is how it missed it.
+ *
+ * So the guest's words go into a ring and the guest goes back to work.  The
+ * task already sitting here waiting for the guest to end (run_task, through
+ * serve_guest) empties the ring onto the wire; it has nothing else to do and
+ * no deadline of its own.  A ring that fills drops characters and says how
+ * many: text is a view of the work, the sound IS the work, and a view that
+ * stops the work is worth less than a gap in the view.
+ *
+ * The same discipline the sound path already has - nothing that merely
+ * reports may stand in front of what it reports on.
+ */
+#define NP_OUT_RING     2048u /* a power of two: the wrap is an AND */
+#define NP_OUT_SLICE_MS 10u   /* how often the waiting task looks at the ring */
+
+static uint8_t          *s_out_ring;
+static ag_port_mutex_t   s_out_lock; /* the guest may print from more than one
+                                        thread; the reader is run_task alone */
+static volatile uint32_t s_out_w, s_out_r; /* free-running; the difference is
+                                              what is held */
+static uint32_t          s_out_dropped;
+
+/*
+ * TAKEN ONCE AND KEPT, and the alternative killed the board twice.
+ *
+ * The first draft freed the ring and its lock when the run ended, which is
+ * tidy and is a race this file cannot win: `kill` stops a program wherever it
+ * is, including inside its own printf - that is, inside out_sink, holding
+ * this very lock - and ag_proc_wait comes back as soon as the process is
+ * gone.  Freeing the buffer under a writer that is still in it is a write to
+ * memory that belongs to somebody else now, and what it bought was an Audio
+ * Kit that went silent with no panic, no watchdog and not a word on the
+ * console, twice in an hour (11 Nov 2026).
+ *
+ * Two kilobytes held for the life of a node that has served one remote run.
+ * The display's drawing list is kept for the same reason and says so in
+ * br_take.
+ */
+static void out_ring_reset(void)
+{
+    if (s_out_lock == NULL) {
+        return;
+    }
+    (void)ag_port_mutex_take(s_out_lock, AG_PORT_FOREVER);
+    s_out_w = 0;
+    s_out_r = 0;
+    s_out_dropped = 0;
+    (void)ag_port_mutex_give(s_out_lock);
+}
+
+/*
+ * Slow memory for the ring where there is some: a few hundred bytes at a time,
+ * touched by a task with no deadline, and internal SRAM is what these boards
+ * run out of first.
+ */
+static bool out_ring_new(void)
+{
+    if (s_out_ring != NULL && s_out_lock != NULL) {
+        out_ring_reset();
+        return true; /* already there, and the right size */
+    }
+    s_out_ring = (uint8_t *)ag_port_alloc(NP_OUT_RING,
+                                          AG_MEM_SLOW | AG_MEM_BYTE);
+    if (s_out_ring == NULL) {
+        s_out_ring = (uint8_t *)ag_port_alloc(NP_OUT_RING,
+                                              AG_MEM_FAST | AG_MEM_BYTE);
+    }
+    if (s_out_ring == NULL) {
+        return false;
+    }
+    s_out_lock = ag_port_mutex_new();
+    if (s_out_lock == NULL) {
+        ag_port_free(s_out_ring);
+        s_out_ring = NULL;
+        return false;
+    }
+    out_ring_reset();
+    return true;
+}
+
+/*
+ * Called on the program's own task, which is what makes half a line arrive as
+ * half a line.  It copies and returns; it never waits for the wire.
  */
 static int32_t out_sink(void *ctx, const char *data, size_t len)
 {
+    size_t i;
     (void)ctx;
-    size_t left = len;
-    while (left > 0) {
-        const uint16_t chunk =
-            (uint16_t)((left > NP_MAX_PAYLOAD) ? NP_MAX_PAYLOAD : left);
-        if (send_msg(s_run_from, NP_OP_OUT, 0, data, chunk) != AG_OK) {
-            return (int32_t)(len - left); /* the link went: stop quietly */
-        }
-        data += chunk;
-        left -= chunk;
+    if (s_out_ring == NULL) {
+        return (int32_t)len; /* no room for a ring: the words go nowhere */
     }
+    (void)ag_port_mutex_take(s_out_lock, AG_PORT_FOREVER);
+    for (i = 0; i < len; i++) {
+        if ((uint32_t)(s_out_w - s_out_r) >= NP_OUT_RING) {
+            s_out_dropped += (uint32_t)(len - i);
+            break;
+        }
+        s_out_ring[s_out_w & (NP_OUT_RING - 1u)] = (uint8_t)data[i];
+        s_out_w++;
+    }
+    (void)ag_port_mutex_give(s_out_lock);
+    /*
+     * The whole length, always.  A short count means "the pipe is closed" to
+     * every caller above, and characters this board chose to drop are not the
+     * program's business - they are this file's, which says so in out_drain.
+     */
     return (int32_t)len;
+}
+
+/*
+ * The ring onto the wire.  On run_task, which has no deadline of its own:
+ * send_msg may wait here for as long as it likes.
+ *
+ * The bytes are copied out with the lock held and sent with it let go, so a
+ * guest printing while a message is in flight is not stopped by it.  That is
+ * safe because the writer only ever writes at w and w - r never exceeds the
+ * ring: the stretch being sent cannot be written over until r has moved past.
+ */
+static void out_drain(void)
+{
+    uint8_t buf[NP_MAX_PAYLOAD];
+    /*
+     * BOUNDED, and that bound is why the first attempt at this failed.
+     *
+     * Draining until the ring was empty put every message's wait end to end:
+     * send_msg will sit on a full window for up to two seconds, and nine
+     * messages' worth of text fits in the ring, so a busy start could hold
+     * this task for the better part of half a minute.  Nothing is wrong with
+     * that except what also lives here - the "it is still running" the far
+     * node waits for - and three of those missed is the far node deciding
+     * its program is gone.  The pedal said it in one line: `link run: -60`,
+     * with the panel half drawn and the glass dead to the touch, while
+     * STOMP was playing happily on the other board.
+     *
+     * Two messages is half a kilobyte a slice, forty-eight kilobytes a
+     * second: four times what the fastest wire here carries, and a worst case
+     * well inside one heartbeat even if both of them wait the full two
+     * seconds.
+     */
+    int left = 2;
+    if (s_out_ring == NULL) {
+        return;
+    }
+    while (left-- > 0) {
+        uint32_t have, i;
+        (void)ag_port_mutex_take(s_out_lock, AG_PORT_FOREVER);
+        have = (uint32_t)(s_out_w - s_out_r);
+        if (have > NP_MAX_PAYLOAD) {
+            have = NP_MAX_PAYLOAD;
+        }
+        for (i = 0; i < have; i++) {
+            buf[i] = s_out_ring[(s_out_r + i) & (NP_OUT_RING - 1u)];
+        }
+        (void)ag_port_mutex_give(s_out_lock);
+        if (have == 0u) {
+            break;
+        }
+        if (send_msg(s_run_from, NP_OP_OUT, 0, buf, (uint16_t)have) != AG_OK) {
+            /* The link went.  What is held is unsendable; throw it away rather
+               than sit on it for the rest of the run. */
+            (void)ag_port_mutex_take(s_out_lock, AG_PORT_FOREVER);
+            s_out_r = s_out_w;
+            (void)ag_port_mutex_give(s_out_lock);
+            break;
+        }
+        s_out_r += have;
+    }
+    /*
+     * And the gap is said out loud once it has stopped growing - from here,
+     * never from out_sink.  A journal line written on the guest's own thread
+     * is the very stall this file exists to remove.
+     */
+    if (s_out_dropped > 0u && (uint32_t)(s_out_w - s_out_r) == 0u) {
+        const uint32_t lost = s_out_dropped;
+        s_out_dropped = 0;
+        ag_log(AG_LOG_WARN, "node",
+               "guest output: %u characters dropped - the wire was behind",
+               (unsigned)lost);
+    }
 }
 
 /*
@@ -386,9 +561,27 @@ static ag_err_t serve_guest(ag_pid_t pid, int32_t *code)
      */
     (void)ag_console_wire_owner(pid);
     ag_err_t e;
-    while ((e = ag_proc_wait(pid, code, NP_ALIVE_MS)) == -AG_ETIMEDOUT) {
-        (void)send_msg(s_run_from, NP_OP_ALIVE, 0, NULL, 0);
+    /*
+     * Woken often, because this task carries the guest's output now (see
+     * out_drain) and a prompt that arrives a second after it was printed is a
+     * prompt nobody believes.  The neighbour is still told once every
+     * NP_ALIVE_MS that its program is running - that is a clock, not a sleep.
+     */
+    int64_t said_alive = ag_port_us();
+    while ((e = ag_proc_wait(pid, code, NP_OUT_SLICE_MS)) == -AG_ETIMEDOUT) {
+        /* Before and after: the drain is bounded but not instant, and the
+           heartbeat is what the far node decides on. */
+        if (ag_port_us() - said_alive >= (int64_t)NP_ALIVE_MS * 1000) {
+            said_alive = ag_port_us();
+            (void)send_msg(s_run_from, NP_OP_ALIVE, 0, NULL, 0);
+        }
+        out_drain();
+        if (ag_port_us() - said_alive >= (int64_t)NP_ALIVE_MS * 1000) {
+            said_alive = ag_port_us();
+            (void)send_msg(s_run_from, NP_OP_ALIVE, 0, NULL, 0);
+        }
     }
+    out_drain(); /* what it said on its way out, before the EXIT goes */
     (void)ag_console_wire_owner(0);
     /*
      * Cleared BEFORE the check, so that a request that arrived while the guest
@@ -408,6 +601,17 @@ static void run_task(void *arg)
 {
     (void)arg;
     char *argv[16];
+
+    /*
+     * The ring for whatever it says, before anything can say anything: the
+     * loader logs from the new task before the spawn below has even
+     * returned, and those lines are what tells the asking board why an image
+     * did not load.
+     */
+    if (!out_ring_new()) {
+        ag_log(AG_LOG_WARN, "node",
+               "no room for the guest's output ring: it will run unheard");
+    }
 
     /*
      * A path under the remote-drive mountpoint means "it is on YOUR card", so

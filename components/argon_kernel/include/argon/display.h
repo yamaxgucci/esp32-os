@@ -54,6 +54,14 @@ bool ag_display_text_cells(uint16_t *cols, uint16_t *rows);
 /* True while an application holds the framebuffer (text blit is suspended). */
 bool ag_display_acquired(void);
 
+/*
+ * The glass is a neighbour's for now, or is this board's again.  The console
+ * keeps its text and its serial output and stops painting it on the screen:
+ * a picture arriving over a wire has no pid here to acquire with, and without
+ * this the console blits over it.
+ */
+void ag_display_lend(bool lent);
+
 /* Pid that called acquire, or AG_PID_KERNEL when free. */
 ag_pid_t ag_display_owner(void);
 
