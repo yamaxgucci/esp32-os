@@ -310,35 +310,38 @@ static void drivers_held(bool held)
     }
 }
 
-/* The panel's own size, for a system that has no surface of its own to size. */
+/*
+ * The panel's own size, for a system that has no surface of its own to size.
+ *
+ * THE DRIVER IS ASKED WITH THE REGISTRY'S LOCK LET GO, like every other call
+ * out of this file (collect_drivers says why).  This one asked while holding
+ * it, and on a board whose only screen is a NEIGHBOUR'S the question goes out
+ * on the wire: the answer comes back on the link's reader, the reader's next
+ * frame is the neighbour's device list, registering that list wants the same
+ * lock - and the reader stops behind a lock held by the task waiting for the
+ * reader.  The wait ends as a timeout, `info` is taken for "this screen
+ * cannot say its size", acquire answers -ENODEV, and a program told it has no
+ * display draws its knobs as text.  That is exactly what the amplifier did on
+ * the Audio Kit with the CYD's glass one wire away (11 Nov 2026).
+ */
 static bool panel_size(uint16_t *w, uint16_t *h)
 {
-    bool found = false;
+    const ag_display_ops_t *ops[AG_DISPLAY_MAX];
+    const unsigned          n = collect_drivers(ops);
 
-    ag_dev_lock_hold();
-    for (uint32_t i = 0; !found; i++) {
-        ag_devinfo_t info;
-        if (ag_dev_info(i, AG_DEV_DISPLAY, &info) != AG_OK) {
-            break;
-        }
-        ag_device_t *dev = ag_dev_find(info.name);
-        if (dev == NULL || dev->class_ops == NULL) {
-            continue;
-        }
-        const ag_display_ops_t *ops = (const ag_display_ops_t *)dev->class_ops;
-        if (ops->info == NULL) {
+    for (unsigned k = 0; k < n; k++) {
+        if (!AG_HAS(ops[k], info) || ops[k]->info == NULL) {
             continue;
         }
         ag_gfxinfo_t gi;
-        if (ops->info(0, &gi) != AG_OK || gi.width == 0 || gi.height == 0) {
+        if (ops[k]->info(0, &gi) != AG_OK || gi.width == 0 || gi.height == 0) {
             continue;
         }
         *w = gi.width;
         *h = gi.height;
-        found = true;
+        return true;
     }
-    ag_dev_lock_release();
-    return found;
+    return false;
 }
 
 static void driver_present_rect(int32_t x, int32_t y, int32_t w, int32_t h)
