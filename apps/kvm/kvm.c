@@ -1715,11 +1715,26 @@ static void handle_update(kvm_t *k, ag_handle_t c, size_t n)
 
 static upd_t s_bupd;
 static bool  s_bupd_on;
+/* Which bridge started it: 'T' the network one, 'B' Bluetooth.  Each drops
+ * only its own - the Bluetooth side, with nobody connected, used to drop the
+ * network's update on every pass of the loop, silently (18 Nov 2026: "update:
+ * failed" 12 ms after it began, and the client waited for an answer). */
+static char  s_bupd_by;
+
+static void bridge_upd_drop(char by)
+{
+    if (s_bupd_on && s_bupd_by == by) {
+        char msg[160];
+        (void)upd_finish(&s_bupd, false, msg, sizeof(msg));
+        s_bupd_on = false;
+    }
+}
 
 /* "app|os|disk <size> <sha256>" from a bridge client who gave the password:
  * the same install as the relay's push.  The answer is a line for the client.
  * A dongle whose page is open (no password) takes none this way. */
-static const char *bridge_upd_begin(kvm_t *k, const uint8_t *p, size_t n)
+static const char *bridge_upd_begin(kvm_t *k, char by, const uint8_t *p,
+                                    size_t n)
 {
     char         hdr[96];
     const size_t hl = (n < sizeof(hdr) - 1u) ? n : sizeof(hdr) - 1u;
@@ -1735,15 +1750,16 @@ static const char *bridge_upd_begin(kvm_t *k, const uint8_t *p, size_t n)
     }
     const char *err = upd_begin(&s_bupd, hdr);
     s_bupd_on = (err == NULL);
+    s_bupd_by = by;
     return s_bupd_on ? "UPD GO\r\n" : err;
 }
 
 /* Bytes of an update; when it is whole, the answer line and whether to restart. */
-static bool bridge_upd_data(const uint8_t *p, size_t n, char *msg, size_t msgsz,
-                            bool *restart)
+static bool bridge_upd_data(char by, const uint8_t *p, size_t n, char *msg,
+                            size_t msgsz, bool *restart)
 {
     *restart = false;
-    if (!s_bupd_on) {
+    if (!s_bupd_on || s_bupd_by != by) {
         return false;
     }
     (void)upd_write(&s_bupd, p, n);
@@ -1790,11 +1806,7 @@ static void con_drop(kvm_t *k, const char *why)
     k->con_auth = false;
     k->con_n = 0;
     k->mout_n = 0;
-    if (s_bupd_on) {
-        char msg[160];
-        (void)upd_finish(&s_bupd, false, msg, sizeof(msg));
-        s_bupd_on = false;
-    }
+    bridge_upd_drop('T');
 }
 
 static bool con_service(kvm_t *k)
@@ -1861,12 +1873,12 @@ static bool con_service(kvm_t *k)
             break; /* the machine has not taken the last packet yet */
         }
         if (h[0] == 'U' && len > 0) {
-            const char *ans = bridge_upd_begin(k, h + 3, len);
+            const char *ans = bridge_upd_begin(k, 'T', h + 3, len);
             (void)send_all(k->con, ans, strlen(ans));
         } else if (h[0] == 'u' && len > 0) {
             char msg[160];
             bool restart = false;
-            if (bridge_upd_data(h + 3, len, msg, sizeof(msg), &restart)) {
+            if (bridge_upd_data('T', h + 3, len, msg, sizeof(msg), &restart)) {
                 (void)send_all(k->con, msg, strlen(msg));
                 if (restart) {
                     ag_delay(800); /* let the answer leave first */
@@ -1985,11 +1997,7 @@ static void kvm_autoexec(void)
 
 static void ble_upd_drop(void)
 {
-    if (s_bupd_on) {
-        char msg[160];
-        (void)upd_finish(&s_bupd, false, msg, sizeof(msg));
-        s_bupd_on = false;
-    }
+    bridge_upd_drop('B');
 }
 
 static bool ble_service(kvm_t *k)
@@ -2049,12 +2057,12 @@ static bool ble_service(kvm_t *k)
         }
         k->ble_rx += (uint32_t)n - 1u;
         if (pkt[0] == 'U') {
-            const char *ans = bridge_upd_begin(k, pkt + 1, (size_t)n - 1u);
+            const char *ans = bridge_upd_begin(k, 'B', pkt + 1, (size_t)n - 1u);
             (void)ble_note("R", 1, ans, (uint32_t)strlen(ans));
         } else if (pkt[0] == 'u') {
             char msg[160];
             bool restart = false;
-            if (bridge_upd_data(pkt + 1, (size_t)n - 1u, msg, sizeof(msg),
+            if (bridge_upd_data('B', pkt + 1, (size_t)n - 1u, msg, sizeof(msg),
                                 &restart)) {
                 (void)ble_note("R", 1, msg, (uint32_t)strlen(msg));
                 if (restart) {
