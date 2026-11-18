@@ -257,12 +257,15 @@ static bool               s_up;
  */
 static uint16_t *s_band;      /* two bands of LCD_W * CELL_H */
 static bool      s_band_out;  /* a write out of s_band may be on the wire */
+/* The two calls, taken once with AG_GET: past this image's ABI baseline. */
+static ag_err_t (*s_wstart)(int bus, int cs, const void *tx, size_t len);
+static ag_err_t (*s_wwait)(int bus);
 
 /* Whatever was queued out of s_band has gone. */
 static void settle(void)
 {
     if (s_band_out) {
-        (void)io->spi_write_wait(LCD_BUS);
+        (void)s_wwait(LCD_BUS);
         s_band_out = false;
     }
 }
@@ -676,7 +679,7 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
             }
             settle(); /* the other band is ours again */
             const size_t len = (size_t)n * ow * sizeof(uint16_t);
-            if (io->spi_write_start(LCD_BUS, LCD_CS, band, len) == AG_OK) {
+            if (s_wstart(LCD_BUS, LCD_CS, band, len) == AG_OK) {
                 s_band_out = true;
             } else {
                 data(band, len);
@@ -906,7 +909,9 @@ ag_err_t ag_driver_init(void)
         return -AG_EBUSY;
     }
     s_up = true;
-    if (AG_HAS(io, spi_write_start) && AG_HAS(io, spi_write_wait)) {
+    s_wstart = AG_GET(io, spi_write_start);
+    s_wwait = AG_GET(io, spi_write_wait);
+    if (s_wstart != NULL && s_wwait != NULL) {
         s_band = (uint16_t *)ag_malloc_caps((size_t)2 * LCD_W * CELL_H * sizeof(uint16_t),
                                             AG_MEM_FAST | AG_MEM_DMA);
     }

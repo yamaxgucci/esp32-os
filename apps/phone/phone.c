@@ -2269,7 +2269,7 @@ static void pump_ble(void)
         return; /* an older kernel, or a build with no BLE peripheral */
     }
 
-    if (!ble->radio_on()) {
+    if (!ag_ble_radio_on()) {
         if (s.ble_adv) {
             s.ble_adv = false;
             ag_log(AG_LOG_INFO, "phone", "bluetooth is off; not advertising");

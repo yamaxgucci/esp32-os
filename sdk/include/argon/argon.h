@@ -10,6 +10,24 @@
 #ifndef ARGON_ARGON_H
 #define ARGON_ARGON_H
 
+/*
+ * The oldest ABI minor the image runs on, which is what its header says and
+ * what the loader checks it against (a kernel refuses a newer minor, loads any
+ * older one).  By default the baseline (AG_ABI_BASELINE in abi.h, 0.63), NOT
+ * the SDK's own minor: a rebuild must not by itself shut out every board that
+ * is a version behind.  Anything appended after the baseline is reached
+ * through AG_HAS/AG_GET - the wrappers below all do - and naming it directly
+ * is a compile error that says which minor to raise this to.  A program that
+ * cannot work without such a call says so here, before this header:
+ *
+ *     #define AG_APP_ABI_MINOR 77u   // MD: needs fs->media
+ *
+ * and firmware older than that refuses it by version instead of running it.
+ */
+#ifndef AG_APP_ABI_MINOR
+#define AG_APP_ABI_MINOR AG_ABI_BASELINE
+#endif
+
 #include <argon/abi.h>
 
 #ifdef __cplusplus
@@ -74,19 +92,7 @@ extern "C" {
  * The stack is clamped to 2..64 KB and comes out of internal SRAM for as long as
  * the process lives; the arena comes from extended memory.
  */
-/*
- * The oldest ABI minor the image runs on, which is what its header says and
- * what the loader checks it against (a kernel refuses a newer minor).  The
- * tables only ever grow at the end, so an image that calls nothing past an
- * older minor - or asks AG_HAS first, as every wrapper here does for its own
- * addition - may say so, and older firmware loads it.  Define it before this
- * header is included:
- *
- *     #define AG_APP_ABI_MINOR 77u   // MD: nothing past fs->media
- */
-#ifndef AG_APP_ABI_MINOR
-#define AG_APP_ABI_MINOR AG_ABI_MINOR
-#endif
+/* AG_APP_ABI_MINOR: see the top of this header. */
 
 #define AG_APP_SIZED(app_name, app_version, app_author, app_flags,           \
                      app_stack, app_heap)                                    \
@@ -224,7 +230,8 @@ static inline bool ag_module_task(void (*fn)(void *), void *arg,
  */
 static inline bool ag_audio_live(void)
 {
-    return AG_HAS(g_ag_api->sys, audio_live) && g_ag_api->sys->audio_live();
+    bool (*live)(void) = AG_GET(g_ag_api->sys, audio_live);
+    return live != NULL && live();
 }
 
 /* ---- memory ------------------------------------------------------------- */
@@ -380,10 +387,8 @@ static inline ag_err_t ag_map(const char *p, const void **out, uint64_t *len)
 /* The card let go (false) or mounted again (true); -AG_ENOSYS before 0.77. */
 static inline ag_err_t ag_media(bool present)
 {
-    if (!AG_HAS(g_ag_api->fs, media)) {
-        return -AG_ENOSYS;
-    }
-    return g_ag_api->fs->media(present);
+    ag_err_t (*media)(bool) = AG_GET(g_ag_api->fs, media);
+    return media != NULL ? media(present) : -AG_ENOSYS;
 }
 
 static inline ag_err_t ag_unmap(const void *p)
@@ -557,10 +562,9 @@ static inline ag_err_t ag_i2c_steps(int bus, uint8_t addr,
                                     const ag_i2c_step_t *steps, size_t n,
                                     uint32_t timeout_ms)
 {
-    if (!AG_HAS(g_ag_api->io, i2c_steps)) {
-        return -AG_ENOSYS;
-    }
-    return g_ag_api->io->i2c_steps(bus, addr, steps, n, timeout_ms);
+    ag_err_t (*fn)(int, uint8_t, const ag_i2c_step_t *, size_t, uint32_t) =
+        AG_GET(g_ag_api->io, i2c_steps);
+    return fn != NULL ? fn(bus, addr, steps, n, timeout_ms) : -AG_ENOSYS;
 }
 
 /* cs < 0 leaves the chip select to the caller.  At most 1024 bytes at a time. */
@@ -600,10 +604,8 @@ static inline int32_t ag_exec(const char *path, int argc, const char **argv)
  * abi.h); -AG_ENOSYS before 0.79. */
 static inline ag_err_t ag_then(const char *cmdline)
 {
-    if (!AG_HAS(g_ag_api->proc, then)) {
-        return -AG_ENOSYS;
-    }
-    return g_ag_api->proc->then(cmdline);
+    ag_err_t (*then)(const char *) = AG_GET(g_ag_api->proc, then);
+    return then != NULL ? then(cmdline) : -AG_ENOSYS;
 }
 static inline ag_pid_t ag_spawn(const char *path, int argc, const char **argv,
                                 uint32_t flags)
@@ -1060,30 +1062,24 @@ static inline ag_err_t ag_ble_adv_notify(const void *data, uint32_t len)
  * is waiting.  -AG_ENOSYS on an older kernel or without the peripheral. */
 static inline int32_t ag_ble_adv_recv(uint8_t *out, uint32_t max)
 {
-    if (!AG_HAS(g_ag_api->ble, adv_recv)) {
-        return -AG_ENOSYS;
-    }
-    return g_ag_api->ble->adv_recv(out, max);
+    int32_t (*fn)(uint8_t *, uint32_t) = AG_GET(g_ag_api->ble, adv_recv);
+    return fn != NULL ? fn(out, max) : -AG_ENOSYS;
 }
 
 /* Bytes one ag_ble_adv_notify carries to the client there now (ABI 0.64); 0
  * with nobody connected and subscribed, or on a kernel that cannot say. */
 static inline uint32_t ag_ble_adv_mtu(void)
 {
-    if (!AG_HAS(g_ag_api->ble, adv_mtu)) {
-        return 0u;
-    }
-    return g_ag_api->ble->adv_mtu();
+    uint32_t (*fn)(void) = AG_GET(g_ag_api->ble, adv_mtu);
+    return fn != NULL ? fn() : 0u;
 }
 
 /* Whether the system has the Bluetooth radio up (ABI 0.64).  False on a kernel
  * that cannot say - a driver then leaves the radio alone, which is right. */
 static inline bool ag_ble_radio_on(void)
 {
-    if (!AG_HAS(g_ag_api->ble, radio_on)) {
-        return false;
-    }
-    return g_ag_api->ble->radio_on();
+    bool (*fn)(void) = AG_GET(g_ag_api->ble, radio_on);
+    return fn != NULL && fn();
 }
 
 /* ---- BLE general: observer + GATT client (ABI 0.38) --------------------- */
@@ -1352,60 +1348,61 @@ static inline ag_err_t ag_net_resolve(const char *host, uint32_t *addr_out)
 static inline ag_handle_t ag_tls_connect(const char *host, uint16_t port,
                                          uint32_t timeout_ms)
 {
-    if (!AG_HAS(g_ag_api->net, tls_connect)) {
-        return (ag_handle_t)(-AG_ENOSYS);
-    }
-    return g_ag_api->net->tls_connect(host, port, timeout_ms);
+    ag_handle_t (*fn)(const char *, uint16_t, uint32_t) =
+        AG_GET(g_ag_api->net, tls_connect);
+    return fn != NULL ? fn(host, port, timeout_ms) : (ag_handle_t)(-AG_ENOSYS);
 }
 
 /* ABI 0.75: restart the board (does not return when the system has it). */
 static inline void ag_reboot(void)
 {
-    if (AG_HAS(g_ag_api->sys, reboot)) {
-        g_ag_api->sys->reboot();
+    void (*fn)(void) = AG_GET(g_ag_api->sys, reboot);
+    if (fn != NULL) {
+        fn();
     }
 }
 
 /* ABI 0.75: a system image fed piece by piece into the spare app slot. */
 static inline void *ag_ota_begin(uint32_t size)
 {
-    return AG_HAS(g_ag_api->sys, ota_begin) ? g_ag_api->sys->ota_begin(size)
-                                            : NULL;
+    void *(*fn)(uint32_t) = AG_GET(g_ag_api->sys, ota_begin);
+    return fn != NULL ? fn(size) : NULL;
 }
 static inline ag_err_t ag_ota_write(void *h, const void *buf, size_t len)
 {
-    return AG_HAS(g_ag_api->sys, ota_write)
-               ? g_ag_api->sys->ota_write(h, buf, len)
-               : -AG_ENOSYS;
+    ag_err_t (*fn)(void *, const void *, size_t) =
+        AG_GET(g_ag_api->sys, ota_write);
+    return fn != NULL ? fn(h, buf, len) : -AG_ENOSYS;
 }
 static inline ag_err_t ag_ota_end(void *h, bool activate)
 {
-    return AG_HAS(g_ag_api->sys, ota_end) ? g_ag_api->sys->ota_end(h, activate)
-                                          : -AG_ENOSYS;
+    ag_err_t (*fn)(void *, bool) = AG_GET(g_ag_api->sys, ota_end);
+    return fn != NULL ? fn(h, activate) : -AG_ENOSYS;
 }
 static inline void ag_ota_abort(void *h)
 {
-    if (AG_HAS(g_ag_api->sys, ota_abort)) {
-        g_ag_api->sys->ota_abort(h);
+    void (*fn)(void *) = AG_GET(g_ag_api->sys, ota_abort);
+    if (fn != NULL) {
+        fn(h);
     }
 }
 
 /* ABI 0.76: rewrite the "usbdisk" partition from an image fed piece by piece. */
 static inline void *ag_disk_begin(uint32_t size)
 {
-    return AG_HAS(g_ag_api->sys, disk_begin) ? g_ag_api->sys->disk_begin(size)
-                                             : NULL;
+    void *(*fn)(uint32_t) = AG_GET(g_ag_api->sys, disk_begin);
+    return fn != NULL ? fn(size) : NULL;
 }
 static inline ag_err_t ag_disk_write(void *h, const void *buf, size_t len)
 {
-    return AG_HAS(g_ag_api->sys, disk_write)
-               ? g_ag_api->sys->disk_write(h, buf, len)
-               : -AG_ENOSYS;
+    ag_err_t (*fn)(void *, const void *, size_t) =
+        AG_GET(g_ag_api->sys, disk_write);
+    return fn != NULL ? fn(h, buf, len) : -AG_ENOSYS;
 }
 static inline ag_err_t ag_disk_end(void *h)
 {
-    return AG_HAS(g_ag_api->sys, disk_end) ? g_ag_api->sys->disk_end(h)
-                                           : -AG_ENOSYS;
+    ag_err_t (*fn)(void *) = AG_GET(g_ag_api->sys, disk_end);
+    return fn != NULL ? fn(h) : -AG_ENOSYS;
 }
 
 /* ---- power helpers (ABI 0.35+) ------------------------------------------ */
@@ -1826,24 +1823,28 @@ static inline ag_err_t ag_usbd_status(ag_usbd_status_t *out)
  * A build with CONFIG_ARGON_ENABLE_CRYPTO=n has no table at all, so probe with
  * ag_crypto_ready() and say so rather than computing with nothing.
  */
+static inline const ag_crypto_api_t *ag__crypto(void)
+{
+    return AG_GET(g_ag_api, crypto);
+}
 static inline bool ag_crypto_ready(void)
 {
-    return g_ag_api->crypto != NULL &&
-           AG_HAS(g_ag_api->crypto, ed25519_verify);
+    const ag_crypto_api_t *c = ag__crypto();
+    return c != NULL && AG_HAS(c, ed25519_verify);
 }
 
 static inline void ag_sha256_init(ag_sha256_t *c)
 {
-    g_ag_api->crypto->sha256_init(c);
+    ag__crypto()->sha256_init(c);
 }
 static inline void ag_sha256_update(ag_sha256_t *c, const void *data,
                                     size_t len)
 {
-    g_ag_api->crypto->sha256_update(c, data, len);
+    ag__crypto()->sha256_update(c, data, len);
 }
 static inline void ag_sha256_final(ag_sha256_t *c, uint8_t out[32])
 {
-    g_ag_api->crypto->sha256_final(c, out);
+    ag__crypto()->sha256_final(c, out);
 }
 static inline void ag_sha256(const void *data, size_t len, uint8_t out[32])
 {
@@ -1855,16 +1856,16 @@ static inline void ag_sha256(const void *data, size_t len, uint8_t out[32])
 
 static inline void ag_sha512_init(ag_sha512_t *c)
 {
-    g_ag_api->crypto->sha512_init(c);
+    ag__crypto()->sha512_init(c);
 }
 static inline void ag_sha512_update(ag_sha512_t *c, const void *data,
                                     size_t len)
 {
-    g_ag_api->crypto->sha512_update(c, data, len);
+    ag__crypto()->sha512_update(c, data, len);
 }
 static inline void ag_sha512_final(ag_sha512_t *c, uint8_t out[64])
 {
-    g_ag_api->crypto->sha512_final(c, out);
+    ag__crypto()->sha512_final(c, out);
 }
 static inline void ag_sha512(const void *data, size_t len, uint8_t out[64])
 {
@@ -1878,7 +1879,7 @@ static inline void ag_sha512(const void *data, size_t len, uint8_t out[64])
 static inline bool ag_ed25519_verify(const uint8_t sig[64], const void *msg,
                                      size_t len, const uint8_t pub[32])
 {
-    return g_ag_api->crypto->ed25519_verify(sig, msg, len, pub);
+    return ag__crypto()->ed25519_verify(sig, msg, len, pub);
 }
 
 /* ---- settings of this application (ABI 0.71) ----------------------------- */
@@ -1899,40 +1900,33 @@ static inline bool ag_ed25519_verify(const uint8_t sig[64], const void *msg,
  */
 static inline bool ag_settings_ready(void)
 {
-    return g_ag_api->cfg != NULL && AG_HAS(g_ag_api->cfg, app_set);
+    return AG_HAS(g_ag_api->cfg, app_get) && AG_HAS(g_ag_api->cfg, app_set);
 }
 
 static inline ag_err_t ag_setting_get(const char *key, char *buf, size_t len)
 {
-    if (!ag_settings_ready()) {
-        return -AG_ENOTSUP;
-    }
-    return g_ag_api->cfg->app_get(key, buf, len);
+    ag_err_t (*fn)(const char *, char *, size_t) =
+        AG_GET(g_ag_api->cfg, app_get);
+    return fn != NULL ? fn(key, buf, len) : -AG_ENOTSUP;
 }
 
 static inline int32_t ag_setting_get_int(const char *key, int32_t def)
 {
-    if (!ag_settings_ready() || g_ag_api->cfg->app_get_int == NULL) {
-        return def;
-    }
-    return g_ag_api->cfg->app_get_int(key, def);
+    int32_t (*fn)(const char *, int32_t) = AG_GET(g_ag_api->cfg, app_get_int);
+    return fn != NULL ? fn(key, def) : def;
 }
 
 static inline ag_err_t ag_setting_set(const char *key, const char *value)
 {
-    if (!ag_settings_ready()) {
-        return -AG_ENOTSUP;
-    }
-    return g_ag_api->cfg->app_set(key, value);
+    ag_err_t (*fn)(const char *, const char *) = AG_GET(g_ag_api->cfg, app_set);
+    return fn != NULL ? fn(key, value) : -AG_ENOTSUP;
 }
 
 /* Where those settings are, for a message a person can act on. */
 static inline ag_err_t ag_settings_path(char *buf, size_t len)
 {
-    if (!ag_settings_ready() || g_ag_api->cfg->app_path == NULL) {
-        return -AG_ENOTSUP;
-    }
-    return g_ag_api->cfg->app_path(buf, len);
+    ag_err_t (*fn)(char *, size_t) = AG_GET(g_ag_api->cfg, app_path);
+    return fn != NULL ? fn(buf, len) : -AG_ENOTSUP;
 }
 
 #ifdef __cplusplus

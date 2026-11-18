@@ -194,7 +194,7 @@ C:\> errorlevel
 | `file not found` | нет такого файла; проверьте диск и путь |
 | `not an ArgonOS application` | не тот формат: нет `AXE1` в начале или заголовок противоречит сам себе |
 | `built for a different processor` | образ собран для другой архитектуры (`--arch`) |
-| `built for a different version of this system` | ABI major не совпал, или minor образа новее, чем у системы |
+| `built for a different version of this system` | ABI major не совпал, или minor образа новее, чем у системы. По умолчанию образ помечен 0.63 и грузится на любой прошивке от 0.63; номер выше бывает, только если программа сама задала `AG_APP_ABI_MINOR` ([02-api-reference](02-api-reference.md#какой-номер-у-образа-с-18112026)) |
 | `not enough memory to load it` | часть кода не влезла в арену либо не нашлось памяти под данные; журнал печатает точные числа |
 | `too many applications are loaded` | больше четырёх процессов одновременно (`AG_PROC_MAX`) |
 | `too many arguments` | аргументы вместе не влезли в 256 байт. Слов больше 16 не отказ, а молчаливое отбрасывание лишних — предел один и тот же и в шелле, и в `proc->spawn` |

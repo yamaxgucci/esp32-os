@@ -110,12 +110,15 @@ static bool               s_up;
  */
 static bool s_async;
 static bool s_out;
+/* The two calls, taken once with AG_GET: past this image's ABI baseline. */
+static ag_err_t (*s_wstart)(int bus, int cs, const void *tx, size_t len);
+static ag_err_t (*s_wwait)(int bus);
 
 /* s_row is ours again: whatever was queued out of it has gone. */
 static void settle(void)
 {
     if (s_out) {
-        (void)io->spi_write_wait(LCD_BUS);
+        (void)s_wwait(LCD_BUS);
         s_out = false;
     }
 }
@@ -181,7 +184,7 @@ static void data(const void *buf, size_t len)
         p + len <= (const uint8_t *)s_row + sizeof(s_row) &&
         ((uintptr_t)p & 3u) == 0u) {
         settle();
-        if (io->spi_write_start(LCD_BUS, LCD_CS, p, len) == AG_OK) {
+        if (s_wstart(LCD_BUS, LCD_CS, p, len) == AG_OK) {
             s_out = true;
             return;
         }
@@ -563,7 +566,7 @@ static void send_half(unsigned half, size_t bytes)
     const uint16_t *px = &s_row[half * HALF_PX];
     dc(1);
     settle();
-    const ag_err_t err = io->spi_write_start(LCD_BUS, LCD_CS, px, bytes);
+    const ag_err_t err = s_wstart(LCD_BUS, LCD_CS, px, bytes);
     if (err == AG_OK) {
         s_out = true;
         return;
@@ -865,7 +868,9 @@ ag_err_t ag_driver_init(void)
 
     /* before the first wipe: through spi_xfer it would make the port's
      * staging buffer, and that is then held for good */
-    s_async = AG_HAS(io, spi_write_start) && AG_HAS(io, spi_write_wait);
+    s_wstart = AG_GET(io, spi_write_start);
+    s_wwait = AG_GET(io, spi_write_wait);
+    s_async = s_wstart != NULL && s_wwait != NULL;
     if (!panel_init()) {
         /* The usual cause is a pin somebody else holds; say which. */
         return -AG_EBUSY;
