@@ -10,7 +10,9 @@
  *   - every sub-table starts with `size`, so callers can feature-probe;
  *   - new functions are appended to the END of a sub-table  -> minor + 1;
  *   - new sub-tables are appended to the END of ag_api_t     -> minor + 1;
- *   - anything else (signature change, removal, reorder)     -> major + 1.
+ *   - anything else (signature change, removal, reorder)     -> major + 1;
+ *   - an appended member is marked AG_SINCE_<minor> (see AG_ABI_BASELINE):
+ *     applications are stamped with the baseline, not the newest minor.
  *
  * This header is Apache-2.0 (see LICENSING.md).  Using only this ABI does not
  * make an application a derivative of the GPL kernel.
@@ -593,14 +595,114 @@ enum ag_errno {
 /* ------------------------------------------------------------------------ */
 
 /*
+ * Which firmware an application runs on, and what it may call without asking.
+ *
+ * An image's header carries the OLDEST minor it runs on (AG_APP_ABI_MINOR, see
+ * argon.h), and a kernel loads any image whose minor is not newer than its own.
+ * Until 18 Nov 2026 that stamp defaulted to the SDK's current minor, so every
+ * rebuild claimed the newest firmware there was: a program that called nothing
+ * past 0.9 was refused by a board one minor behind, and from the board's side
+ * that looked like "old programs stop running on new firmware" - the program
+ * was old, its stamp was not.
+ *
+ * Now the stamp defaults to AG_ABI_BASELINE, and every table member appended
+ * after the baseline carries the minor that brought it (AG_SINCE_nn).  Naming
+ * such a member directly from an image stamped older is a compile ERROR,
+ * because on firmware that predates it the read goes past the end of the table
+ * and calls whatever is there.  Two ways out, both deliberate:
+ *   - ask first: AG_HAS(tbl, fn), or AG_GET(tbl, fn) for the pointer itself
+ *     (NULL when absent).  Both read the table's own size and are safe on
+ *     every firmware;
+ *   - or say the program needs it: `#define AG_APP_ABI_MINOR 77u` before
+ *     argon.h, and firmware older than that refuses it by version.
+ *
+ * The baseline is 0.63 because that is the first number with one meaning:
+ * below it main and the cluster line numbered on their own, and 0.53-0.62
+ * are refused outright (ag_axe_validate).  0.70 was spent twice with different
+ * members, so what came in either 0.70 is marked 0.71, the first number that
+ * has both.
+ *
+ * Appending a member: mark it AG_SINCE_<new minor>, adding that minor's line
+ * below if it has none.  Only api tables an application CALLS are marked; ops
+ * tables a driver fills in (ag_display_ops_t and the rest) are not, because
+ * filling in a slot an older kernel never reads is harmless.  The kernel does
+ * not define AG_APP_ABI_MINOR and sees no marks at all.
+ */
+#define AG_ABI_BASELINE 63u
+
+#if defined(AG_APP_ABI_MINOR) && defined(__GNUC__)
+#define AG__LATE(n)                                                         \
+    __attribute__((deprecated("appended in ABI 0." #n                       \
+                              ": ask with AG_HAS/AG_GET, or #define "       \
+                              "AG_APP_ABI_MINOR " #n "u before argon.h")))
+/* An error and not a warning: the warning is what a build log hides. */
+#pragma GCC diagnostic error "-Wdeprecated-declarations"
+#define AG__QUIET(expr)                                                     \
+    (__extension__({                                                        \
+        _Pragma("GCC diagnostic push")                                      \
+        _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"")     \
+        __typeof__(expr) ag__quiet_v = (expr);                              \
+        _Pragma("GCC diagnostic pop")                                       \
+        ag__quiet_v;                                                        \
+    }))
+#else
+#define AG__LATE(n)
+#define AG__QUIET(expr) (expr)
+#endif
+
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 64
+#define AG_SINCE_64 AG__LATE(64)
+#else
+#define AG_SINCE_64
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 71
+#define AG_SINCE_71 AG__LATE(71)
+#else
+#define AG_SINCE_71
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 73
+#define AG_SINCE_73 AG__LATE(73)
+#else
+#define AG_SINCE_73
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 76
+#define AG_SINCE_76 AG__LATE(76)
+#else
+#define AG_SINCE_76
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 77
+#define AG_SINCE_77 AG__LATE(77)
+#else
+#define AG_SINCE_77
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 78
+#define AG_SINCE_78 AG__LATE(78)
+#else
+#define AG_SINCE_78
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 79
+#define AG_SINCE_79 AG__LATE(79)
+#else
+#define AG_SINCE_79
+#endif
+
+/*
  * True when `tbl` exists, is new enough to contain `fn`, and `fn` is non-NULL.
  * Usage:  if (AG_HAS(ag_api()->fs, rename)) { ... }
+ *
+ * AG_GET is the same question answered with the pointer: the member, or NULL
+ * when this firmware does not have it.  For a member past the image's own
+ * minor it is the way to call it:
+ *     ag_err_t (*media)(bool) = AG_GET(g_ag_api->fs, media);
+ *     if (media != NULL) media(false);
  */
-#define AG_HAS(tbl, fn)                                                     \
+#define AG__HAS(tbl, fn)                                                    \
     ((tbl) != NULL &&                                                       \
      (tbl)->size >= (uint32_t)(__builtin_offsetof(__typeof__(*(tbl)), fn) + \
                                sizeof((tbl)->fn)) &&                        \
      (tbl)->fn != NULL)
+#define AG_HAS(tbl, fn) AG__QUIET(AG__HAS(tbl, fn))
+#define AG_GET(tbl, fn) AG__QUIET(AG__HAS(tbl, fn) ? (tbl)->fn : NULL)
 
 /* ------------------------------------------------------------------------ */
 /* sys - identity, logging, lifetime                                        */
@@ -718,14 +820,14 @@ typedef struct ag_sys_api {
      * logger answers it by keeping the line until later.  The system's own
      * refusal, when it is switched on, is `[flash] strict`.
      */
-    bool (*audio_live)(void);
+    bool (*audio_live)(void) AG_SINCE_71;
 
     /*
      * ABI 0.75: restart the board.  Does not return.  For an application that
      * has just installed an update of itself or of the system and has nobody at
      * a console to type `reboot` for it.
      */
-    void (*reboot)(void);
+    void (*reboot)(void) AG_SINCE_76;
 
     /*
      * ABI 0.75: install a system image fed piece by piece, into the spare app
@@ -737,10 +839,10 @@ typedef struct ag_sys_api {
      * validates the image and, with `activate`, makes it the one that boots.
      * -AG_ENOSYS in a build without OTA.
      */
-    void *(*ota_begin)(uint32_t size);
-    ag_err_t (*ota_write)(void *h, const void *buf, size_t len);
-    ag_err_t (*ota_end)(void *h, bool activate);
-    void (*ota_abort)(void *h);
+    void *(*ota_begin)(uint32_t size) AG_SINCE_76;
+    ag_err_t (*ota_write)(void *h, const void *buf, size_t len) AG_SINCE_76;
+    ag_err_t (*ota_end)(void *h, bool activate) AG_SINCE_76;
+    void (*ota_abort)(void *h) AG_SINCE_76;
 
     /*
      * ABI 0.76: rewrite the "usbdisk" partition - the FAT volume a KVM dongle
@@ -749,9 +851,9 @@ typedef struct ag_sys_api {
      * begin erases it (size must fit) and NULL means there is none.  The host
      * sees the new contents after the board restarts and re-enumerates.
      */
-    void *(*disk_begin)(uint32_t size);
-    ag_err_t (*disk_write)(void *h, const void *buf, size_t len);
-    ag_err_t (*disk_end)(void *h);
+    void *(*disk_begin)(uint32_t size) AG_SINCE_76;
+    ag_err_t (*disk_write)(void *h, const void *buf, size_t len) AG_SINCE_76;
+    ag_err_t (*disk_end)(void *h) AG_SINCE_76;
 } ag_sys_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -893,7 +995,7 @@ typedef struct ag_fs_api {
      * whose machine does not fit beside the card's 44 KB.  -AG_ENODEV with no
      * card.
      */
-    ag_err_t (*media)(bool present);
+    ag_err_t (*media)(bool present) AG_SINCE_77;
 } ag_fs_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -2557,8 +2659,8 @@ typedef struct ag_io_api {
      * pin between writes (a panel's D/C line) waits at every toggle, and
      * should skip the toggles that change nothing.
      */
-    ag_err_t (*spi_write_start)(int bus, int cs, const void *tx, size_t len);
-    ag_err_t (*spi_write_wait)(int bus);
+    ag_err_t (*spi_write_start)(int bus, int cs, const void *tx, size_t len) AG_SINCE_73;
+    ag_err_t (*spi_write_wait)(int bus) AG_SINCE_73;
 
     /*
      * ABI 0.78: n steps to one chip, each written and read under a repeated
@@ -2573,7 +2675,7 @@ typedef struct ag_io_api {
      * bytes in one step are several edges ~22 us apart at 400 kHz.
      */
     ag_err_t (*i2c_steps)(int bus, uint8_t addr, const ag_i2c_step_t *steps,
-                          size_t n, uint32_t timeout_ms);
+                          size_t n, uint32_t timeout_ms) AG_SINCE_78;
 } ag_io_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -2866,7 +2968,7 @@ typedef struct ag_proc_api {
      * memory while it runs: the file manager on a board without PSRAM, whose
      * 44 KB left the Mega Drive short of its video memory.
      */
-    ag_err_t (*then)(const char *cmdline);
+    ag_err_t (*then)(const char *cmdline) AG_SINCE_79;
 } ag_proc_api_t;
 
 #define AG_THEN_MAX  2u
@@ -2908,10 +3010,10 @@ typedef struct ag_cfg_api {
      * and a write is a whole-file rewrite through a temporary - because the
      * calls are rare by nature.
      */
-    ag_err_t (*app_get)(const char *key, char *buf, size_t len);
-    int32_t (*app_get_int)(const char *key, int32_t def);
-    ag_err_t (*app_set)(const char *key, const char *value);
-    ag_err_t (*app_path)(char *buf, size_t len);
+    ag_err_t (*app_get)(const char *key, char *buf, size_t len) AG_SINCE_71;
+    int32_t (*app_get_int)(const char *key, int32_t def) AG_SINCE_71;
+    ag_err_t (*app_set)(const char *key, const char *value) AG_SINCE_71;
+    ag_err_t (*app_path)(char *buf, size_t len) AG_SINCE_71;
 } ag_cfg_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -3041,7 +3143,7 @@ typedef struct ag_net_api {
     ag_err_t (*http_request)(const char *method, const char *url,
                              const char *headers, const void *body,
                              uint32_t body_len, const char *dest,
-                             uint16_t *status);
+                             uint16_t *status) AG_SINCE_71;
 
     /*
      * ABI 0.74: a TLS client socket.  Connect to host:port, verify the peer
@@ -3054,7 +3156,7 @@ typedef struct ag_net_api {
      * or a certificate that does not check out.
      */
     ag_handle_t (*tls_connect)(const char *host, uint16_t port,
-                               uint32_t timeout_ms);
+                               uint32_t timeout_ms) AG_SINCE_76;
 } ag_net_api_t;
 
 /*
@@ -3352,9 +3454,9 @@ typedef struct ag_ble_api {
      * over BLE asks it rather than calling adv_start, which raises the radio:
      * the radio is the system's to raise (`bt on`, `[bt] on`), as Wi-Fi is.
      */
-    int32_t  (*adv_recv)(uint8_t *out, uint32_t max);
-    uint32_t (*adv_mtu)(void);
-    bool     (*radio_on)(void);
+    int32_t  (*adv_recv)(uint8_t *out, uint32_t max) AG_SINCE_64;
+    uint32_t (*adv_mtu)(void) AG_SINCE_64;
+    bool     (*radio_on)(void) AG_SINCE_64;
 } ag_ble_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -4250,7 +4352,7 @@ typedef struct ag_api {
 
     /* ABI 0.71+: the maths a signature needs, in the kernel rather than in
      * every image that checks one.  NULL unless CONFIG_ARGON_ENABLE_CRYPTO. */
-    const ag_crypto_api_t *crypto;
+    const ag_crypto_api_t *crypto AG_SINCE_71;
 } ag_api_t;
 /* ------------------------------------------------------------------------ */
 /* Executable image header                                                  */
