@@ -17,6 +17,7 @@
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <argon/port/execmem.h>
+#include <argon/port/flash.h>
 
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
@@ -57,8 +58,43 @@ static size_t align_up(size_t v, size_t a)
     return (v + a - 1u) & ~(a - 1u);
 }
 
+static ag_err_t execmem_map_here(size_t bytes, void **exec, void **writable,
+                                 ag_port_map_t *out);
+
+typedef struct {
+    size_t         bytes;
+    void         **exec;
+    void         **writable;
+    ag_port_map_t *out;
+    ag_err_t       result;
+} map_req_t;
+
+static void map_call(void *arg)
+{
+    map_req_t *r = (map_req_t *)arg;
+    r->result = execmem_map_here(r->bytes, r->exec, r->writable, r->out);
+}
+
+/*
+ * On an internal stack (18 Nov 2026).  esp_mmu_map rewrites the MMU with the
+ * cache off, and the first program to load makes this arena - from its own
+ * task, whose stack is in PSRAM when internal SRAM was short.  With the cache
+ * off that stack cannot be reached: on the KVM dongle and the S3-CAM the load
+ * stopped right here ("loading" for good, the console with it), found with
+ * markers printed straight to the UART.  Same door as mapping flash.
+ */
 ag_err_t ag_port_execmem_map(size_t bytes, void **exec, void **writable,
                              ag_port_map_t *out)
+{
+    map_req_t r = {bytes, exec, writable, out, -AG_EIO};
+    if (!ag_port_flash_run_internal(map_call, &r)) {
+        map_call(&r);
+    }
+    return r.result;
+}
+
+static ag_err_t execmem_map_here(size_t bytes, void **exec, void **writable,
+                                 ag_port_map_t *out)
 {
     if (exec == NULL || writable == NULL || out == NULL || bytes == 0) {
         return -AG_EINVAL;
@@ -108,10 +144,18 @@ ag_err_t ag_port_execmem_map(size_t bytes, void **exec, void **writable,
     return AG_OK;
 }
 
+static void unmap_call(void *arg)
+{
+    (void)esp_mmu_unmap(arg);
+}
+
 void ag_port_execmem_unmap(ag_port_map_t h)
 {
     if (h != 0) {
-        (void)esp_mmu_unmap((void *)(uintptr_t)h);
+        /* MMU work, so on an internal stack - see ag_port_execmem_map. */
+        if (!ag_port_flash_run_internal(unmap_call, (void *)(uintptr_t)h)) {
+            unmap_call((void *)(uintptr_t)h);
+        }
     }
     if (s_writable_base != NULL) {
         heap_caps_free(s_writable_base);
@@ -154,11 +198,38 @@ void ag_port_execmem_unmap(ag_port_map_t h) { (void)h; }
 static portMUX_TYPE s_icache_lock = portMUX_INITIALIZER_UNLOCKED;
 #endif
 
+typedef struct {
+    void  *writable;
+    size_t bytes;
+} sync_req_t;
+
+static void execmem_sync_here(void *arg);
+
+/*
+ * Run where the stack is internal (18 Nov 2026).  The write-back below holds
+ * the cache's way to PSRAM while it works, and a caller whose own stack is in
+ * PSRAM - a program's task, loading itself, when internal SRAM was short -
+ * then waits on its next push for something only it can finish: on the KVM
+ * dongle the task spun at 100% inside ag_loader_load and never ran.  Same door
+ * as mapping (ag_port_flash_run_internal), which calls straight through when
+ * the stack is internal already.
+ */
 void ag_port_execmem_sync(void *writable, size_t bytes)
 {
     if (writable == NULL || bytes == 0) {
         return;
     }
+    sync_req_t r = {writable, bytes};
+    if (!ag_port_flash_run_internal(execmem_sync_here, &r)) {
+        execmem_sync_here(&r);
+    }
+}
+
+static void execmem_sync_here(void *arg)
+{
+    const sync_req_t *r = (const sync_req_t *)arg;
+    void *const       writable = r->writable;
+    const size_t      bytes = r->bytes;
 #if !SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
     if (!esp_ptr_external_ram(writable)) {
         return;

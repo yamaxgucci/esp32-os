@@ -694,6 +694,8 @@ static ag_err_t place_xip(const ag_axe_header_t *header, ag_loaded_app_t *out)
 
 static ag_err_t read_at(ag_handle_t h, uint64_t at, void *dst, size_t bytes);
 
+static void *reloc_table_alloc(size_t bytes);
+
 static ag_err_t xip_load_chunked(ag_handle_t h, const ag_axe_header_t *header,
                                  ag_loaded_app_t *out)
 {
@@ -750,8 +752,7 @@ static ag_err_t xip_load_chunked(ag_handle_t h, const ag_axe_header_t *header,
     ag_axe_ireloc_t *irel = NULL;
     if (inum > 0) {
         const size_t ibytes = (size_t)inum * sizeof(ag_axe_ireloc_t);
-        irel = (ag_axe_ireloc_t *)ag_port_alloc(ibytes,
-                                                AG_MEM_FAST | AG_MEM_BYTE);
+        irel = (ag_axe_ireloc_t *)reloc_table_alloc(ibytes);
         if (irel == NULL) {
             ag_port_free(rel);
             return -AG_ENOMEM;
@@ -1532,6 +1533,19 @@ static ag_err_t split_load_chunked(ag_handle_t h, const ag_axe_header_t *header,
     return AG_OK;
 }
 
+/*
+ * The relocation tables: read once by the loader, in its own task with the
+ * cache on, and freed when the image is placed - data like any other, so PSRAM
+ * first where there is any.  Internal SRAM only was what refused KVM.AXE's
+ * 976-byte table on the dongle with both radios up (18 Nov 2026: 3 KB free,
+ * 1 KB in one piece), and the load failed with -ENOMEM.
+ */
+static void *reloc_table_alloc(size_t bytes)
+{
+    void *p = ag_port_alloc(bytes, AG_MEM_SLOW | AG_MEM_BYTE);
+    return (p != NULL) ? p : ag_port_alloc(bytes, AG_MEM_FAST | AG_MEM_BYTE);
+}
+
 static ag_err_t load_streamed(ag_handle_t h, const ag_axe_header_t *header,
                               ag_loaded_app_t *out)
 {
@@ -1599,7 +1613,7 @@ static ag_err_t load_streamed(ag_handle_t h, const ag_axe_header_t *header,
     uint32_t *rel = NULL;
     if (err == AG_OK && header->reloc_count > 0) {
         const size_t bytes = (size_t)header->reloc_count * sizeof(uint32_t);
-        rel = (uint32_t *)ag_port_alloc(bytes, AG_MEM_FAST | AG_MEM_BYTE);
+        rel = (uint32_t *)reloc_table_alloc(bytes);
         if (rel == NULL) {
             err = -AG_ENOMEM;
         } else {
@@ -1611,8 +1625,7 @@ static ag_err_t load_streamed(ag_handle_t h, const ag_axe_header_t *header,
     ag_axe_ireloc_t *irel = NULL;
     if (err == AG_OK && inum > 0) {
         const size_t ibytes = (size_t)inum * sizeof(ag_axe_ireloc_t);
-        irel = (ag_axe_ireloc_t *)ag_port_alloc(ibytes,
-                                                AG_MEM_FAST | AG_MEM_BYTE);
+        irel = (ag_axe_ireloc_t *)reloc_table_alloc(ibytes);
         if (irel == NULL) {
             err = -AG_ENOMEM;
         } else {
@@ -1624,8 +1637,7 @@ static ag_err_t load_streamed(ag_handle_t h, const ag_axe_header_t *header,
     ag_axe_creloc_t   *crel = NULL;
     if (err == AG_OK && cnum > 0) {
         const size_t cbytes = (size_t)cnum * sizeof(ag_axe_creloc_t);
-        crel = (ag_axe_creloc_t *)ag_port_alloc(cbytes,
-                                                AG_MEM_FAST | AG_MEM_BYTE);
+        crel = (ag_axe_creloc_t *)reloc_table_alloc(cbytes);
         if (crel == NULL) {
             err = -AG_ENOMEM;
         } else {

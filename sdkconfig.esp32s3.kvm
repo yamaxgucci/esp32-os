@@ -92,3 +92,18 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # Over-the-air system update: the KVM relay pushes an image into the spare slot
 # (partitions_kvm.csv has two), so a dongle in place never needs a button press.
 CONFIG_ARGON_NET_OTA=y
+
+
+# A dongle has no screen anyone reads and no button anyone presses: when it
+# fails it must come back by itself.  A panic reboots instead of halting (the
+# default printed the report and stopped for good - every such stop on
+# 18 Nov 2026 cost an unplug), and a core that stops yielding for 10 s is a
+# panic too.
+# CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT is not set
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y

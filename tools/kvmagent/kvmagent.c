@@ -1549,6 +1549,23 @@ int main(int argc, char **argv)
                         break;
                     }
                     const uint8_t type = msg[off + 2];
+                    if (g_trace) {
+                        printf("board: frame 0x%02x, %u bytes", type, (unsigned)len);
+                        if (type == AG_VID_CFG_STATE && len >= 1) {
+                            /* state, then "ip\0id\0busy" and the board's
+                             * own radio report, NULs shown as '|' */
+                            char     t[128];
+                            uint32_t i = 0;
+                            for (; i + 1 < len && i < sizeof(t) - 1; i++) {
+                                const char c =
+                                    (char)msg[off + AG_VID_HDR + 1 + i];
+                                t[i] = (c >= ' ' && c < 127) ? c : '|';
+                            }
+                            t[i] = '\0';
+                            printf(" (state %u: %s)", msg[off + AG_VID_HDR], t);
+                        }
+                        printf("\n");
+                    }
                     if (type == AG_VID_WANT) {
                         /*
                          * A phone that has just connected asks for this, and it

@@ -17,6 +17,19 @@ CONFIG_SPIRAM_SPEED_80M=y
 # per-process arenas and the executable app-text arena.
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 
+# The radios' buffers decide where they live when they are made, not here per
+# board: PSRAM first while there is any, internal SRAM otherwise.  Wi-Fi and
+# lwIP do it themselves with this; the NimBLE host's pools do it through
+# components/argon_port/idf/src/btmem_hw.c.  Internal SRAM is what runs out -
+# on the KVM dongle Bluetooth could not start beside Wi-Fi (18 Nov 2026,
+# BLE_INIT "hci inits failed", 20 KB internal free).  The controller's own
+# memory is internal by the chip's rules either way.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# With the line above IDF's default block-ack window jumps from 6 to 16, and it
+# must stay within twice the static receive buffers - which boards trim to 4
+# (sdkconfig.esp32s3.board).  6 is what every board ran with before.
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+
 # Deliberately NOT enabled: these copy the kernel's own code and constants into
 # PSRAM at boot, which costs boot time and PSRAM and buys nothing here - both
 # flash and PSRAM are reached through the same cache.  They are also unrelated

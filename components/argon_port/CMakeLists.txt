@@ -98,6 +98,20 @@ if(NOT CMAKE_SCRIPT_MODE_FILE AND ARGON_PORT STREQUAL "idf")
     endforeach()
 endif()
 
+# THE BLUETOOTH HOST'S MEMORY: PSRAM first, internal SRAM when there is none or
+# it is full, decided at each allocation (idf/src/btmem_hw.c) - the rule Wi-Fi
+# follows with CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, instead of ESP-IDF's
+# build-time either-or.
+if(NOT CMAKE_SCRIPT_MODE_FILE AND ARGON_PORT STREQUAL "idf" AND
+   CONFIG_BT_NIMBLE_ENABLED)
+    # -u as well: nothing else in btmem_hw.c is called, and an archive member no
+    # one names before libbt is reached is never pulled into the link.
+    foreach(fn nimble_mem_malloc nimble_mem_calloc)
+        idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=${fn}" APPEND)
+        idf_build_set_property(LINK_OPTIONS "-Wl,-u,__wrap_${fn}" APPEND)
+    endforeach()
+endif()
+
 # SMALL BLOCKS APART: every allocation and free in the image goes through these
 # five, and idf/src/smallzone_hw.c serves the small ones from a heap of their
 # own.  Calls inside heap_caps_base.c itself are not rewritten - the realloc

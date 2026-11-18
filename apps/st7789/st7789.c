@@ -45,7 +45,20 @@
 
 #include "font8x8.h"
 
-AG_DRV("ST7789", "0.2", "argon");
+/*
+ * The T-Dongle-S3's panel is an ST7735S, not an ST7789 - a near relative on the
+ * same DCS wire (0x2a/0x2b/0x2c windows, 0x11/0x29/0x36/0x3a), so the whole of
+ * this file below the constants and panel_init() serves it unchanged.  It gets
+ * its own driver name so `dev` names the controller that is actually on the
+ * glass.
+ */
+#if defined(ST7735_BOARD_DONGLE)
+#define LCD_NAME "ST7735"
+#else
+#define LCD_NAME "ST7789"
+#endif
+
+AG_DRV(LCD_NAME, "0.2", "argon");
 
 /*
  * Two boards, one panel controller, and the constants are the whole of the
@@ -180,6 +193,51 @@ AG_DRV("ST7789", "0.2", "argon");
 #define LCD_X_OFF 0
 #define LCD_Y_OFF 0
 
+#elif defined(ST7735_BOARD_DONGLE)
+
+/*
+ * The dongle's 0.96 inch 80x160 colour panel - an ST7735S, driven landscape as
+ * 160x80.  The whole board is a USB stick: its only socket is the native OTG,
+ * so the KVM firmware takes it for the device port and there is no console -
+ * this little screen is the only way to read the dongle's address without the
+ * phone, which is exactly why it is worth lighting.
+ *
+ * Every constant here is lifted verbatim from the configuration that was already
+ * proven on this exact board (the DeepSeek esp32-kvm firmware, firmware/main/
+ * display.c): the panel is on SPI2 (clock 10, data 11 - set in BOARD.CFG), chip
+ * select 12, DC 13, a real reset on 14.  NOT the pins a generic T-Dongle-S3
+ * datasheet gives (5/3/4/2/1) - this board is wired its own way, and a wrong
+ * guess there is a black screen with a lit backlight, which is exactly what the
+ * datasheet pins produced.  Measured, not guessed.
+ *
+ * No backlight pin: on this board the light is hardwired on, and the working
+ * firmware drives no GPIO for it.  LCD_BL = -1 tells the code below to leave it
+ * alone (the same way LCD_RST = -1 means "no reset line").
+ */
+#define LCD_BUS      2
+#define LCD_CS      12
+#define LCD_DC      13
+#define LCD_RST     14
+#define LCD_BL      (-1)
+
+/*
+ * Landscape (rotation 3, connector on the left), BGR order, from display.c:
+ * MADCTL = MX | MV | BGR = 0x40 | 0x20 | 0x08.  The init below sets this after
+ * a first pass at 0xC8, exactly as the proven firmware does.
+ */
+#define LCD_MADCTL 0x68
+
+#define LCD_W      160
+#define LCD_H       80
+
+/*
+ * The greentab 160x80 offset, landscape: column 1, row 26 (display.c
+ * LCD_COLSTART/LCD_ROWSTART).  Added to every window the same way that firmware
+ * adds it.
+ */
+#define LCD_X_OFF  1
+#define LCD_Y_OFF 26
+
 #else /* the Waveshare ESP32-C6-LCD-1.47 */
 
 /*
@@ -234,6 +292,27 @@ AG_DRV("ST7789", "0.2", "argon");
 #define LCD_Y_OFF 34
 
 #endif /* board variants */
+
+/*
+ * Which level lights the backlight.  Every panel here drives it from a plain
+ * output through a transistor that pulls the same way - a high turns it on -
+ * except the T-Dongle-S3, where GPIO 38 is active low (LilyGo wire it through
+ * a PNP; their own LEDC config marks it inverted).  Writing 1 there turns the
+ * light OFF, which is a dark panel that has in every other way come up right.
+ */
+#define LCD_BL_ON  1
+#define LCD_BL_OFF 0
+
+/*
+ * Some boards drive no backlight GPIO at all (the dongle's is hardwired on);
+ * LCD_BL = -1 means "there is none", and every write to it becomes nothing,
+ * the same convention LCD_RST uses for a missing reset line.
+ */
+#if LCD_BL >= 0
+#define LCD_BL_SET(v) io->gpio_write(LCD_BL, (v))
+#else
+#define LCD_BL_SET(v) ((void)0)
+#endif
 
 #define CELL_W AG_FONT8X8_W
 #define CELL_H AG_FONT8X8_H
@@ -772,7 +851,7 @@ static ag_err_t lcd_ioctl(ag_device_t *dev, uint32_t code, void *arg,
 
     const uint8_t percent = *(const uint8_t *)arg;
     if (percent == 0u) {
-        io->gpio_write(LCD_BL, 0);
+        LCD_BL_SET(LCD_BL_OFF);
         cmd(0x28); /* display off */
         cmd(0x10); /* sleep in    */
         return AG_OK;
@@ -782,7 +861,7 @@ static ag_err_t lcd_ioctl(ag_device_t *dev, uint32_t code, void *arg,
     ag_api()->time->delay_ms(120);
     clear_panel();
     cmd(0x29); /* display on */
-    io->gpio_write(LCD_BL, 1);
+    LCD_BL_SET(LCD_BL_ON);
     return AG_OK;
 }
 
@@ -799,6 +878,7 @@ static bool panel_init(void)
      * recommended set rather than anything discovered here.  The three lines
      * that are not optional are marked.
      */
+#if !defined(ST7735_BOARD_DONGLE)
     static const uint8_t porctrl[] = {0x0c, 0x0c, 0x00, 0x33, 0x33};
     static const uint8_t gctrl[]   = {0x35};
     static const uint8_t vcoms[]   = {0x19};
@@ -814,13 +894,46 @@ static bool panel_init(void)
     static const uint8_t nvgamctrl[] = {0xd0, 0x04, 0x0c, 0x11, 0x13, 0x2c,
                                         0x3f, 0x44, 0x51, 0x2f, 0x1f, 0x1f,
                                         0x20, 0x23};
+#endif /* !ST7735_BOARD_DONGLE */
     static const uint8_t madctl[]  = {LCD_MADCTL};
+#if defined(ST7735_BOARD_DONGLE)
+    static const uint8_t pixfmt[]  = {0x05}; /* ST7735: 0x05 is 16 bits, not 0x55 */
+#else
     static const uint8_t pixfmt[]  = {0x55}; /* 16 bits, and this one matters */
+#endif
+#if defined(ST7735_BOARD_DONGLE)
+    /*
+     * The ST7735R power/frame-rate/gamma set, copied byte for byte from the
+     * firmware already proven on this board (DeepSeek esp32-kvm display.c).  The
+     * generic "green tab" defaults showed as noise there; these are the ones
+     * that came up clean, so they are not to be "simplified".
+     */
+    static const uint8_t frmctr12[] = {0x01, 0x2c, 0x2d};             /* B1 and B2 */
+    static const uint8_t frmctr3[]  = {0x01, 0x2c, 0x2d, 0x01, 0x2c, 0x2d};
+    static const uint8_t invctr[]   = {0x07};
+    static const uint8_t pwctr1[]   = {0xa2, 0x02, 0x84};
+    static const uint8_t pwctr2[]   = {0xc5};
+    static const uint8_t pwctr3[]   = {0x0a, 0x00};
+    static const uint8_t pwctr4[]   = {0x8a, 0x2a};
+    static const uint8_t pwctr5[]   = {0x8a, 0xee};
+    static const uint8_t vmctr1[]   = {0x0e};
+    static const uint8_t caset_i[]  = {0x00, 0x02, 0x00, 0x81};
+    static const uint8_t raset_i[]  = {0x00, 0x01, 0x00, 0xa0};
+    static const uint8_t madctl0[]  = {0xc8}; /* first pass: MY|MX|BGR */
+    static const uint8_t gmp[] = {0x02, 0x1c, 0x07, 0x12, 0x37, 0x32, 0x29, 0x2d,
+                                  0x29, 0x25, 0x2b, 0x39, 0x00, 0x01, 0x03, 0x10};
+    static const uint8_t gmn[] = {0x03, 0x1d, 0x07, 0x06, 0x2e, 0x2c, 0x29, 0x2d,
+                                  0x2e, 0x2e, 0x37, 0x3f, 0x00, 0x00, 0x02, 0x10};
+#endif
 
-    if (io->gpio_config(LCD_DC, AG_GPIO_OUT) != AG_OK ||
-        io->gpio_config(LCD_BL, AG_GPIO_OUT) != AG_OK) {
+    if (io->gpio_config(LCD_DC, AG_GPIO_OUT) != AG_OK) {
         return false;
     }
+#if LCD_BL >= 0
+    if (io->gpio_config(LCD_BL, AG_GPIO_OUT) != AG_OK) {
+        return false;
+    }
+#endif
 #if LCD_RST >= 0
     if (io->gpio_config(LCD_RST, AG_GPIO_OUT) != AG_OK) {
         return false;
@@ -828,7 +941,7 @@ static bool panel_init(void)
 #endif
 
     /* Dark until there is something of ours to show. */
-    io->gpio_write(LCD_BL, 0);
+    LCD_BL_SET(LCD_BL_OFF);
 
     /*
      * A real reset line, which the ILI9341 board did not have.  Worth using:
@@ -857,6 +970,38 @@ static bool panel_init(void)
     cmd(0x11); /* sleep out - nothing below this takes effect without it */
     ag_api()->time->delay_ms(120);
 
+#if defined(ST7735_BOARD_DONGLE)
+    /*
+     * The ST7735R bring-up, in the exact order the proven firmware uses: frame
+     * rate, then the power and VCOM registers (these are what a black panel with
+     * a lit backlight is missing - the charge pumps stay off on the controller's
+     * defaults), then a first MADCTL/COLMOD pass, the window, INVON, the final
+     * rotation MADCTL, and the gamma tables.  Do not reorder or drop these.
+     */
+    cmd_data(0xb1, frmctr12, sizeof(frmctr12));
+    cmd_data(0xb2, frmctr12, sizeof(frmctr12));
+    cmd_data(0xb3, frmctr3, sizeof(frmctr3));
+    cmd_data(0xb4, invctr, sizeof(invctr));
+    cmd_data(0xc0, pwctr1, sizeof(pwctr1));
+    cmd_data(0xc1, pwctr2, sizeof(pwctr2));
+    cmd_data(0xc2, pwctr3, sizeof(pwctr3));
+    cmd_data(0xc3, pwctr4, sizeof(pwctr4));
+    cmd_data(0xc4, pwctr5, sizeof(pwctr5));
+    cmd_data(0xc5, vmctr1, sizeof(vmctr1));
+    cmd(0x20); /* INVOFF - the proven sequence turns it off here, on below */
+    cmd_data(0x36, madctl0, sizeof(madctl0)); /* first pass: MY|MX|BGR */
+    cmd_data(0x3a, pixfmt, sizeof(pixfmt));   /* COLMOD 0x05 */
+    cmd_data(0x2a, caset_i, sizeof(caset_i));
+    cmd_data(0x2b, raset_i, sizeof(raset_i));
+    cmd(0x21); /* INVON - this panel is inverted */
+    cmd_data(0x36, madctl, sizeof(madctl));   /* final rotation: 0x68 */
+    cmd_data(0xe0, gmp, sizeof(gmp));
+    cmd_data(0xe1, gmn, sizeof(gmn));
+    cmd(0x13); /* NORON */
+    ag_api()->time->delay_ms(10);
+    cmd(0x29); /* display on */
+    ag_api()->time->delay_ms(100);
+#else
     cmd_data(0x36, madctl, sizeof(madctl));
     cmd_data(0x3a, pixfmt, sizeof(pixfmt));
 
@@ -883,6 +1028,7 @@ static bool panel_init(void)
 
     cmd(0x29); /* display on */
     ag_api()->time->delay_ms(20);
+#endif
 
     /*
      * Black, everywhere, before the backlight comes on: whatever the panel was
@@ -893,7 +1039,7 @@ static bool panel_init(void)
      */
     clear_panel();
 
-    io->gpio_write(LCD_BL, 1);
+    LCD_BL_SET(LCD_BL_ON);
     return true;
 }
 
@@ -912,13 +1058,13 @@ ag_err_t ag_driver_init(void)
     s_wstart = AG_GET(io, spi_write_start);
     s_wwait = AG_GET(io, spi_write_wait);
     if (s_wstart != NULL && s_wwait != NULL) {
-        s_band = (uint16_t *)ag_malloc_caps((size_t)2 * LCD_W * CELL_H * sizeof(uint16_t),
+        s_band =(uint16_t *)ag_malloc_caps((size_t)2 * LCD_W * CELL_H * sizeof(uint16_t),
                                             AG_MEM_FAST | AG_MEM_DMA);
     }
 
     const ag_dev_add_t desc = {
         .name = "lcd0",
-        .driver = "ST7789",
+        .driver = LCD_NAME,
         .cls = AG_DEV_DISPLAY,
         .ops = &k_dev_ops,
         .class_ops = &k_display_ops,
@@ -926,12 +1072,12 @@ ag_err_t ag_driver_init(void)
     };
     const ag_err_t err = ag_dev_add(&desc);
     if (err != AG_OK) {
-        io->gpio_write(LCD_BL, 0);
+        LCD_BL_SET(LCD_BL_OFF);
         s_up = false;
         return err;
     }
 
-    ag_printf("ST7789: %dx%d, %dx%d cells, backlight %d\n", LCD_W, LCD_H, COLS,
-              ROWS, LCD_BL);
+    ag_printf(LCD_NAME ": %dx%d, %dx%d cells, backlight %d\n", LCD_W, LCD_H,
+              COLS, ROWS, LCD_BL);
     return AG_OK;
 }

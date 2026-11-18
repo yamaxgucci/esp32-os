@@ -29,6 +29,12 @@
  *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
  */
+/* Dongles in the field run the OS they were sold with and take KVM.AXE over
+ * the air alone, so this image must load on the oldest of them: 0.76 is what
+ * the update path (sys->ota, sys->disk) needs, and everything newer is asked
+ * for with AG_HAS.  Built at the header's own minor, a new KVM.AXE refused to
+ * load on a 0.76 dongle and took it off the relay (18 Nov 2026). */
+#define AG_APP_ABI_MINOR 76u
 #include <argon/argon.h>
 #include <argon/libc.h>
 
@@ -40,7 +46,9 @@
 #include "ag_kvmws.h"
 #include "kvm_page.h"
 
-AG_APP("KVM", "1.0", "argon", AG_AXE_NEEDS_NET);
+/* 10 KB of stack: measured, it uses 6.3 KB of 16 (mem /t, 18 Nov 2026), and on
+ * the dongle every kilobyte of internal SRAM is one the radios need. */
+AG_APP_SIZED("KVM", "1.0", "argon", AG_AXE_NEEDS_NET, 10240u, 0u);
 
 #define KVM_PORT 80u
 
@@ -134,6 +142,39 @@ typedef struct {
     ag_handle_t relay;           /* the parked outbound socket, or -1          */
     uint32_t    relay_next_dial; /* backoff: do not redial before this         */
     uint32_t    relay_born;      /* when the parked socket was dialled         */
+    char        relay_diag[200]; /* the last dial and how it ended, for /kvmlog */
+    uint32_t    relay_dials;
+
+    /* The console bridge (CON_PORT): the machine's serial port, which is the
+     * vendor pipe seen by Linux's generic usbserial as /dev/ttyUSB0, joined to
+     * one TCP client - and that client may also type on the keyboard. */
+    ag_handle_t clfd;            /* the listener                               */
+    ag_handle_t con;             /* the client, or -1                          */
+    bool        con_auth;        /* it has given the web password              */
+    uint8_t     con_in[600];     /* its bytes not yet parsed                   */
+    size_t      con_n;
+
+    /* The same bridge over Bluetooth LE, for when there is no network at all:
+     * the board's peripheral service 0xFFF0, writes to 0xFFF2, notifications
+     * from 0xFFF1.  See ble_service. */
+    bool        ble_on;          /* advertising was started                    */
+    bool        ble_auth;        /* the connected client gave the password     */
+    uint32_t    ble_rx;          /* payload bytes taken from the client        */
+    uint32_t    ble_acked;       /* ble_rx as last reported to it              */
+    uint8_t     ble_out[248];    /* machine output read but not yet notified   */
+    uint32_t    ble_out_n;
+
+    /* An agent has spoken on the pipe (every agent says HELLO when it
+     * connects).  Until then the pipe may be a serial login on a machine with
+     * no agent at all, and the board's own frames would be typed into it. */
+    bool        agent;
+
+    /* Bridge bytes for the machine that its port has not taken yet.  While
+     * any wait here, neither bridge takes more from its client - TCP's window
+     * and the Bluetooth credits hold the sender - so a slow tty loses nothing
+     * (video_out gives up after 200 ms, which is right for pictures only). */
+    uint8_t     mout[600];
+    uint32_t    mout_n;
 } kvm_t;
 
 /* The phone went away, for whatever reason; declared here because the picture
@@ -350,8 +391,8 @@ static void handle_line(kvm_t *k, const char *line, size_t len)
  */
 static bool pump_video(kvm_t *k)
 {
-    if (k->vid < 0) {
-        return false;
+    if (k->vid < 0 || (k->con >= 0 && k->con_auth) || k->ble_auth) {
+        return false; /* the bridge owns the pipe while it is open */
     }
 
     bool moved = false;
@@ -370,6 +411,7 @@ static bool pump_video(kvm_t *k)
         ag_vid_msg_t msg;
         while (ag_vid_rx_next(&k->vrx, &msg)) {
             moved = true;
+            k->agent = true;
             if (msg.type == AG_VID_CONFIG) {
                 /* Not a picture: the agent is configuring the dongle.  Handle
                  * it here and never forward it on to the phone. */
@@ -681,7 +723,7 @@ static void send_cfg_state(kvm_t *k)
     if (k->vid < 0) {
         return;
     }
-    uint8_t  buf[AG_VID_HDR + 1 + 16 + 48 + 1];
+    uint8_t  buf[AG_VID_HDR + 1 + 16 + 48 + 1 + 64];
     uint32_t addr = 0;
     char     ip[16] = "0.0.0.0";
     const bool ready = ag_net_is_ready();
@@ -700,12 +742,26 @@ static void send_cfg_state(kvm_t *k)
     const size_t   iplen = strlen(ip) + 1;
     const char    *id = k->use_relay ? k->eff_id : "";
     const size_t   idlen = strlen(id) + 1;
-    const uint32_t plen = 1u + (uint32_t)iplen + (uint32_t)idlen + 1u;
+    /* Then, for a person reading the agent's trace when the dongle will not
+     * join: the radio's own account - its state, attempts, last reason. */
+    char        why[64] = "";
+    ag_wifi_status_t ws;
+    if (ag_wifi_status(&ws) == AG_OK) {
+        ag_meminfo_t mi;
+        ag_meminfo(&mi);
+        (void)snprintf(why, sizeof(why), "wifi %u try %u reason %d bt %u sram %uK",
+                       (unsigned)ws.state, (unsigned)ws.attempts,
+                       (int)ws.last_reason, (unsigned)ag_ble_radio_on(),
+                       (unsigned)(mi.fast_free / 1024u));
+    }
+    const size_t   whylen = strlen(why) + 1;
+    const uint32_t plen = 1u + (uint32_t)iplen + (uint32_t)idlen + 1u + (uint32_t)whylen;
     (void)ag_vid_header(buf, AG_VID_CFG_STATE, 0, plen);
     buf[AG_VID_HDR] = state;
     memcpy(buf + AG_VID_HDR + 1, ip, iplen);
     memcpy(buf + AG_VID_HDR + 1 + iplen, id, idlen);
     buf[AG_VID_HDR + 1 + iplen + idlen] = k->id_busy ? '1' : '0';
+    memcpy(buf + AG_VID_HDR + 1 + iplen + idlen + 1, why, whylen);
     /* One non-blocking write, no retry: this runs on a timer whether or not an
      * agent is draining the pipe, and the keyboard must not wait behind it.  A
      * dropped state message is picked up by the next tick 700 ms later.  The
@@ -789,7 +845,7 @@ static void marquee_paint(void)
             win[n] = s_marq[(s_marq_off + n) % s_marq_len];
         }
     }
-    win[n] = ' ';
+    win[n] = '\0';
     ag_gfx_fill_rect(0, s_marq_y, s_pw, 16, 0x001018);
     ag_gfx_text(s_marq_run ? 0 : 4, s_marq_y, win, 0x40FF80, AG_GFX_TRANS);
     ag_gfx_flush(0, (uint16_t)s_marq_y, s_pw, 16);
@@ -1189,7 +1245,12 @@ static void relay_ensure(kvm_t *k)
     }
     const ag_handle_t c =
         ag_tls_connect(k->relay_host, k->relay_port, 8000u);
+    k->relay_dials++;
     if (c < 0) {
+        (void)snprintf(k->relay_diag, sizeof(k->relay_diag),
+                       "dial %u at %u ms: TLS to %s:%u failed (%d)",
+                       (unsigned)k->relay_dials, (unsigned)now, k->relay_host,
+                       (unsigned)k->relay_port, (int)c);
         return;
     }
     (void)ag_net_set_nonblock(c, true);
@@ -1199,7 +1260,16 @@ static void relay_ensure(kvm_t *k)
     char      hello[200];
     const int hn = snprintf(hello, sizeof(hello), "AGKVM1 %s %s %s %s\n",
                             k->relay_secret, id, pwhex, k->node);
-    if (hn <= 0 || !send_all(c, hello, (size_t)hn)) {
+    const bool sent = hn > 0 && send_all(c, hello, (size_t)hn);
+    /* The shape of what went, never the secret itself. */
+    (void)snprintf(k->relay_diag, sizeof(k->relay_diag),
+                   "dial %u at %u ms: TLS up, hello %d bytes (secret %u, id %u, "
+                   "pw %u, node %u) %s",
+                   (unsigned)k->relay_dials, (unsigned)now, hn,
+                   (unsigned)strlen(k->relay_secret), (unsigned)strlen(id),
+                   (unsigned)strlen(pwhex), (unsigned)strlen(k->node),
+                   sent ? "sent" : "NOT sent");
+    if (!sent) {
         (void)ag_net_close(c);
         return;
     }
@@ -1219,6 +1289,10 @@ static size_t read_relay_request(kvm_t *k)
         return REQ_NOTREADY;
     }
     if (r <= 0) {
+        const size_t dl = strlen(k->relay_diag);
+        (void)snprintf(k->relay_diag + dl, sizeof(k->relay_diag) - dl,
+                       "; closed after %u ms (%d)",
+                       (unsigned)(ag_millis() - k->relay_born), (int)r);
         return 0;
     }
     size_t n = (size_t)r;
@@ -1283,6 +1357,76 @@ static void serve_404(ag_handle_t c)
     static const char msg[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n"
                               "Connection: close\r\n\r\n";
     (void)send_all(c, msg, sizeof(msg) - 1u);
+}
+
+/*
+ * The system journal, for whoever looks after the dongle.
+ * The system journal of this boot, saved by AUTOEXEC.BAT right after it
+ * started this program (see k_autoexec): the radios coming up or failing to.
+ * The dongle has no console anyone can reach, so this is how it is read:
+ * GET /kvmlog with the page's password in an X-KVM-Pass header (or through
+ * the relay, which checked it).
+ */
+static void serve_log(kvm_t *k, ag_handle_t c, size_t n, bool preauth)
+{
+    size_t      plen = 0;
+    const char *pw = hdr_value(k->req, n, "x-kvm-pass:", &plen);
+    const bool  ok = preauth || k->webpass[0] == 0 ||
+                    (pw != NULL && plen == strlen(k->webpass) &&
+                     memcmp(pw, k->webpass, plen) == 0);
+    if (!ok) {
+        static const char no[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n"
+                                 "Connection: close\r\n\r\n";
+        (void)send_all(c, no, sizeof(no) - 1u);
+        return;
+    }
+    static const char head[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; "
+                               "charset=utf-8\r\nConnection: close\r\n\r\n";
+    if (!send_all(c, head, sizeof(head) - 1u)) {
+        return;
+    }
+    {
+        ag_meminfo_t mi;
+        ag_meminfo(&mi);
+        ag_ble_adv_status_t bs;
+        const bool bok = ag_ble_adv_status(&bs) == AG_OK;
+        static char live[512];
+        const int   ln = snprintf(
+            live, sizeof(live),
+            "==== now, %u ms after start ====\n"
+            "internal free %u, process arena free %u of %u\n"
+            "bluetooth: radio %s, advertising %s, client %s\n"
+            "relay: %s\n",
+            (unsigned)ag_millis(), (unsigned)mi.fast_free,
+            (unsigned)mi.arena_free, (unsigned)mi.arena_total,
+            ag_ble_radio_on() ? "on" : "off",
+            (bok && bs.advertising) ? "yes" : "no",
+            (bok && bs.connected) ? "connected" : "none",
+            k->relay_diag[0] ? k->relay_diag : "(not dialled)");
+        if (ln > 0) {
+            (void)send_all(c, live, (size_t)ln);
+        }
+    }
+    static const char *const files[] = {"c:\\KVMLOG1.TXT",
+                                        "c:\\KVMMEM.TXT",
+                                        "c:\\KVMDIED.TXT"};
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        const ag_handle_t h = ag_open(files[i], AG_O_RDONLY);
+        if (h < 0) {
+            continue;
+        }
+        char line[64];
+        const int ln = snprintf(line, sizeof(line), "==== %s ====\n", files[i]);
+        (void)send_all(c, line, (size_t)ln);
+        static char buf[1024];
+        int32_t     r;
+        while ((r = ag_read(h, buf, sizeof(buf))) > 0) {
+            if (!send_all(c, buf, (size_t)r)) {
+                break;
+            }
+        }
+        (void)ag_close(h);
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1351,6 +1495,8 @@ static bool handle_http(kvm_t *k, ag_handle_t c, size_t n, bool preauth)
     } else if (strncmp(k->req, "GET / ", 6) == 0 ||
                strncmp(k->req, "GET /index.html ", 16) == 0) {
         serve_page(c);
+    } else if (strncmp(k->req, "GET /kvmlog ", 12) == 0) {
+        serve_log(k, c, n, preauth);
     } else {
         serve_404(c);
     }
@@ -1378,135 +1524,111 @@ static void upd_reply(ag_handle_t c, const char *msg)
     (void)send_all(c, msg, strlen(msg));
 }
 
-static void handle_update(kvm_t *k, ag_handle_t c, size_t n)
+/*
+ * One install, whatever carries the bytes - the relay's TLS connection or the
+ * Bluetooth bridge.  upd_begin parses "<app|os|disk> <size> <sha256 hex>" and
+ * opens the target, upd_write hashes and stores, upd_finish checks the hash,
+ * puts the result in place and words the answer.
+ */
+typedef struct {
+    char        kind[8];
+    char        want[65];
+    uint32_t    size;
+    uint32_t    got;
+    bool        is_os, is_app, is_disk;
+    bool        ok;
+    ag_handle_t f;
+    void       *ota;
+    sha256_t    s;
+} upd_t;
+
+static const char *upd_begin(upd_t *u, const char *p)
 {
-    char *end = strstr(k->req, "\r\n\r\n");
-    if (end == NULL) {
-        upd_reply(c, "UPD BAD header\r\n");
-        return;
-    }
-    *end = '\0';
-    const char *p = k->req + 10; /* past "AGKVM-UPD " */
-    char        kind[8] = {0};
-    char        want[65] = {0};
-    uint32_t    size = 0;
-    size_t      i = 0;
-    while (*p != '\0' && *p != ' ' && i < sizeof(kind) - 1) {
-        kind[i++] = *p++;
+    memset(u, 0, sizeof(*u));
+    u->f = -1;
+    size_t i = 0;
+    while (*p != '\0' && *p != ' ' && i < sizeof(u->kind) - 1) {
+        u->kind[i++] = *p++;
     }
     while (*p == ' ') {
         p++;
     }
     while (*p >= '0' && *p <= '9') {
-        size = size * 10u + (uint32_t)(*p - '0');
+        u->size = u->size * 10u + (uint32_t)(*p - '0');
         p++;
     }
     while (*p == ' ') {
         p++;
     }
     i = 0;
-    while (*p != '\0' && *p != ' ' && i < 64) {
-        want[i++] = *p++;
+    while (*p != '\0' && *p != ' ' && *p != '\r' && *p != '\n' && i < 64) {
+        u->want[i++] = *p++;
     }
-
-    if (!k->allow_update) {
-        upd_reply(c, "UPD DENIED (no 'update' line in KVMRLY.TXT)\r\n");
-        return;
+    u->is_os = strcmp(u->kind, "os") == 0;
+    u->is_app = strcmp(u->kind, "app") == 0;
+    u->is_disk = strcmp(u->kind, "disk") == 0; /* the agent's flash drive */
+    if ((!u->is_os && !u->is_app && !u->is_disk) || u->size == 0 ||
+        strlen(u->want) != 64) {
+        return "UPD BAD request\r\n";
     }
-    const bool is_os = strcmp(kind, "os") == 0;
-    const bool is_app = strcmp(kind, "app") == 0;
-    const bool is_disk = strcmp(kind, "disk") == 0; /* the agent's flash drive */
-    if ((!is_os && !is_app && !is_disk) || size == 0 || strlen(want) != 64) {
-        upd_reply(c, "UPD BAD request\r\n");
-        return;
-    }
-
-    ag_handle_t f = -1;
-    void       *ota = NULL;
-    if (is_disk) {
-        ota = ag_disk_begin(size);
-        if (ota == NULL) {
-            upd_reply(c, "UPD FAIL no usbdisk partition (or image too big)\r\n");
-            return;
+    if (u->is_disk) {
+        u->ota = ag_disk_begin(u->size);
+        if (u->ota == NULL) {
+            return "UPD FAIL no usbdisk partition (or image too big)\r\n";
         }
-    } else if (is_app) {
-        f = ag_open("c:\\KVM.NEW", AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
-        if (f < 0) {
-            upd_reply(c, "UPD FAIL cannot open c:\\KVM.NEW\r\n");
-            return;
+    } else if (u->is_app) {
+        u->f = ag_open("c:\\KVM.NEW", AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
+        if (u->f < 0) {
+            return "UPD FAIL cannot open c:\\KVM.NEW\r\n";
         }
     } else {
-        ota = ag_ota_begin(size);
-        if (ota == NULL) {
-            upd_reply(c, "UPD FAIL no spare app slot (or image too big)\r\n");
-            return;
+        u->ota = ag_ota_begin(u->size);
+        if (u->ota == NULL) {
+            return "UPD FAIL no spare app slot (or image too big)\r\n";
         }
     }
-    ag_printf("update: %s, %u bytes from the relay\n", kind, (unsigned)size);
+    sha256_init(&u->s);
+    u->ok = true;
+    ag_printf("update: %s, %u bytes\n", u->kind, (unsigned)u->size);
+    return NULL;
+}
 
-    sha256_t s;
-    sha256_init(&s);
-    static uint8_t buf[2048];
-    const char    *body = end + 4;
-    const uint8_t *chunk = (const uint8_t *)body;
-    size_t         clen = n - (size_t)(body - k->req);
-    uint32_t       got = 0;
-    bool           ok = true;
-    uint32_t       last = ag_millis();
-    for (;;) {
-        if (clen > 0) {
-            if (clen > size - got) {
-                clen = size - got;
-            }
-            sha256_update(&s, chunk, clen);
-            if (is_disk) {
-                if (ag_disk_write(ota, chunk, clen) != AG_OK) {
-                    ok = false;
-                    break;
-                }
-            } else if (is_app) {
-                if (ag_write(f, chunk, clen) != (int32_t)clen) {
-                    ok = false;
-                    break;
-                }
-            } else if (ag_ota_write(ota, chunk, clen) != AG_OK) {
-                ok = false;
-                break;
-            }
-            got += (uint32_t)clen;
-            last = ag_millis();
-        }
-        if (got >= size) {
-            break;
-        }
-        const int32_t r = ag_net_recv(c, buf, sizeof(buf));
-        if (r > 0) {
-            chunk = buf;
-            clen = (size_t)r;
-            continue;
-        }
-        clen = 0;
-        if (r == -AG_EAGAIN &&
-            (int32_t)(ag_millis() - last) < (int32_t)UPD_IDLE_MS) {
-            ag_delay(2);
-            continue;
-        }
-        ok = false; /* the link died, or the relay went quiet */
-        break;
+/* Takes at most what is still owed; returns false once anything failed. */
+static bool upd_write(upd_t *u, const void *data, size_t len)
+{
+    if (!u->ok) {
+        return false;
     }
+    if (len > u->size - u->got) {
+        len = u->size - u->got;
+    }
+    if (len == 0) {
+        return true;
+    }
+    sha256_update(&u->s, data, len);
+    if (u->is_disk) {
+        u->ok = ag_disk_write(u->ota, data, len) == AG_OK;
+    } else if (u->is_app) {
+        u->ok = ag_write(u->f, data, len) == (int32_t)len;
+    } else {
+        u->ok = ag_ota_write(u->ota, data, len) == AG_OK;
+    }
+    u->got += (uint32_t)len;
+    return u->ok;
+}
 
+/* ok=false when the carrier died first.  Returns whether it was installed. */
+static bool upd_finish(upd_t *u, bool ok, char *msg, size_t msgsz)
+{
     char hex[65];
-    sha256_final_hex(&s, hex);
-    if (ok && strcmp(hex, want) != 0) {
-        ok = false;
-    }
-
-    if (is_disk) {
+    sha256_final_hex(&u->s, hex);
+    ok = ok && u->ok && u->got == u->size && strcmp(hex, u->want) == 0;
+    if (u->is_disk) {
         /* Erased and part-written when it failed; the next push rewrites it. */
-        const bool whole = (ag_disk_end(ota) == AG_OK);
+        const bool whole = (ag_disk_end(u->ota) == AG_OK);
         ok = ok && whole;
-    } else if (is_app) {
-        (void)ag_close(f);
+    } else if (u->is_app) {
+        (void)ag_close(u->f);
         if (ok) {
             (void)ag_unlink("c:\\KVM.OLD");
             (void)ag_rename("c:\\KVM.AXE", "c:\\KVM.OLD");
@@ -1518,20 +1640,468 @@ static void handle_update(kvm_t *k, ag_handle_t c, size_t n)
             (void)ag_unlink("c:\\KVM.NEW");
         }
     } else if (ok) {
-        ok = (ag_ota_end(ota, true) == AG_OK);
+        ok = (ag_ota_end(u->ota, true) == AG_OK);
     } else {
-        ag_ota_abort(ota);
+        ag_ota_abort(u->ota);
+    }
+    (void)snprintf(msg, msgsz, "UPD %s %s %u/%u sha %s\r\n", ok ? "OK" : "FAIL",
+                   u->kind, (unsigned)u->got, (unsigned)u->size, hex);
+    ag_printf("update: %s\n", ok ? "installed, restarting" : "failed");
+    return ok;
+}
+
+static void handle_update(kvm_t *k, ag_handle_t c, size_t n)
+{
+    char *end = strstr(k->req, "\r\n\r\n");
+    if (end == NULL) {
+        upd_reply(c, "UPD BAD header\r\n");
+        return;
+    }
+    *end = '\0';
+    if (!k->allow_update) {
+        upd_reply(c, "UPD DENIED (no 'update' line in KVMRLY.TXT)\r\n");
+        return;
+    }
+    static upd_t u;
+    const char  *err = upd_begin(&u, k->req + 10); /* past "AGKVM-UPD " */
+    if (err != NULL) {
+        upd_reply(c, err);
+        return;
+    }
+
+    static uint8_t buf[2048];
+    const char    *body = end + 4;
+    bool           ok = upd_write(&u, body, n - (size_t)(body - k->req));
+    uint32_t       last = ag_millis();
+    while (ok && u.got < u.size) {
+        const int32_t r = ag_net_recv(c, buf, sizeof(buf));
+        if (r > 0) {
+            ok = upd_write(&u, buf, (size_t)r);
+            last = ag_millis();
+            continue;
+        }
+        if (r == -AG_EAGAIN &&
+            (int32_t)(ag_millis() - last) < (int32_t)UPD_IDLE_MS) {
+            ag_delay(2);
+            continue;
+        }
+        ok = false; /* the link died, or the relay went quiet */
     }
 
     char msg[160];
-    (void)snprintf(msg, sizeof(msg), "UPD %s %s %u/%u sha %s\r\n",
-                   ok ? "OK" : "FAIL", kind, (unsigned)got, (unsigned)size, hex);
+    ok = upd_finish(&u, ok, msg, sizeof(msg));
     upd_reply(c, msg);
-    ag_printf("update: %s\n", ok ? "installed, restarting" : "failed");
     if (ok) {
         ag_delay(500); /* let the answer leave before the radio goes down */
         ag_reboot();
     }
+}
+
+
+/*
+ * The console bridge, for a machine with no network: plug the dongle in, type
+ * (with --type) a command that gives the vendor pipe to Linux's generic serial
+ * driver and starts a login on it -
+ *
+ *   modprobe usbserial vendor=0x303a product=0x4021
+ *   setsid agetty -L 115200 ttyUSB0 vt100 &
+ *
+ * - and a text console runs both ways between tools/kvmcon.py and the machine.
+ * Client to board: the web password and '\n' first, then packets
+ * [kind][len lo][len hi][bytes]: 'S' bytes for the serial port, 'K' text to
+ * type on the keyboard.  Board to client: what the machine wrote, as it is.
+ */
+#define CON_PORT 2323
+
+static upd_t s_bupd;
+static bool  s_bupd_on;
+
+/* "app|os|disk <size> <sha256>" from a bridge client who gave the password:
+ * the same install as the relay's push.  The answer is a line for the client.
+ * A dongle whose page is open (no password) takes none this way. */
+static const char *bridge_upd_begin(kvm_t *k, const uint8_t *p, size_t n)
+{
+    char         hdr[96];
+    const size_t hl = (n < sizeof(hdr) - 1u) ? n : sizeof(hdr) - 1u;
+    memcpy(hdr, p, hl);
+    hdr[hl] = 0;
+    if (s_bupd_on) {
+        char msg[160];
+        (void)upd_finish(&s_bupd, false, msg, sizeof(msg));
+        s_bupd_on = false;
+    }
+    if (k->webpass[0] == 0) {
+        return "UPD DENIED (the page has no password)\r\n";
+    }
+    const char *err = upd_begin(&s_bupd, hdr);
+    s_bupd_on = (err == NULL);
+    return s_bupd_on ? "UPD GO\r\n" : err;
+}
+
+/* Bytes of an update; when it is whole, the answer line and whether to restart. */
+static bool bridge_upd_data(const uint8_t *p, size_t n, char *msg, size_t msgsz,
+                            bool *restart)
+{
+    *restart = false;
+    if (!s_bupd_on) {
+        return false;
+    }
+    (void)upd_write(&s_bupd, p, n);
+    if (s_bupd.got < s_bupd.size && s_bupd.ok) {
+        return false;
+    }
+    *restart = upd_finish(&s_bupd, true, msg, msgsz);
+    s_bupd_on = false;
+    return true;
+}
+
+/* Push what is waiting into the machine's port; true when nothing is left. */
+static bool machine_flush(kvm_t *k)
+{
+    while (k->mout_n > 0) {
+        const int32_t w = ag_dev_write(k->vid, k->mout, k->mout_n);
+        if (w <= 0) {
+            return false;
+        }
+        memmove(k->mout, k->mout + w, k->mout_n - (uint32_t)w);
+        k->mout_n -= (uint32_t)w;
+    }
+    return true;
+}
+
+/* Hand bytes to the machine; only called with nothing waiting. */
+static void machine_send(kvm_t *k, const uint8_t *data, uint32_t len)
+{
+    if (k->vid < 0 || len > sizeof(k->mout)) {
+        return;
+    }
+    memcpy(k->mout, data, len);
+    k->mout_n = len;
+    (void)machine_flush(k);
+}
+
+static void con_drop(kvm_t *k, const char *why)
+{
+    if (k->con >= 0) {
+        (void)ag_net_close(k->con);
+        k->con = -1;
+        ag_printf("console bridge closed (%s)\n", why);
+    }
+    k->con_auth = false;
+    k->con_n = 0;
+    k->mout_n = 0;
+    if (s_bupd_on) {
+        char msg[160];
+        (void)upd_finish(&s_bupd, false, msg, sizeof(msg));
+        s_bupd_on = false;
+    }
+}
+
+static bool con_service(kvm_t *k)
+{
+    bool moved = false;
+    if (k->clfd >= 0) {
+        const ag_handle_t c = ag_tcp_accept(k->clfd, 0u);
+        if (c >= 0) {
+            con_drop(k, "replaced");
+            (void)ag_net_set_nonblock(c, true);
+            k->con = c;
+            k->con_auth = (k->webpass[0] == 0);
+            ag_printf("console bridge: client connected\n");
+            moved = true;
+        }
+    }
+    if (k->con < 0) {
+        return moved;
+    }
+    const int32_t r = (k->con_n < sizeof(k->con_in))
+                          ? ag_net_recv(k->con, k->con_in + k->con_n,
+                                        sizeof(k->con_in) - k->con_n)
+                          : -AG_EAGAIN; /* full: the window holds the client */
+    if (r > 0) {
+        k->con_n += (size_t)r;
+        moved = true;
+    } else if (r != -AG_EAGAIN) {
+        con_drop(k, "client gone");
+        return true;
+    }
+    if (!k->con_auth) {
+        uint8_t *nl = memchr(k->con_in, '\n', k->con_n);
+        if (nl == NULL) {
+            if (k->con_n == sizeof(k->con_in)) {
+                con_drop(k, "no password");
+            }
+            return moved;
+        }
+        const size_t pl = (size_t)(nl - k->con_in);
+        const bool   ok = pl == strlen(k->webpass) &&
+                        memcmp(k->con_in, k->webpass, pl) == 0;
+        (void)send_all(k->con, ok ? "OK\n" : "DENIED\n", ok ? 3 : 7);
+        if (!ok) {
+            con_drop(k, "wrong password");
+            return true;
+        }
+        k->con_auth = true;
+        k->con_n -= pl + 1;
+        memmove(k->con_in, nl + 1, k->con_n);
+    }
+    /* Whole packets out of what the client sent. */
+    size_t off = 0;
+    while (k->con_n - off >= 3) {
+        const uint8_t *h = k->con_in + off;
+        const size_t   len = (size_t)h[1] | ((size_t)h[2] << 8);
+        if (len > sizeof(k->con_in) - 3) {
+            con_drop(k, "bad packet");
+            return true;
+        }
+        if (k->con_n - off < 3 + len) {
+            break;
+        }
+        if (!machine_flush(k)) {
+            break; /* the machine has not taken the last packet yet */
+        }
+        if (h[0] == 'U' && len > 0) {
+            const char *ans = bridge_upd_begin(k, h + 3, len);
+            (void)send_all(k->con, ans, strlen(ans));
+        } else if (h[0] == 'u' && len > 0) {
+            char msg[160];
+            bool restart = false;
+            if (bridge_upd_data(h + 3, len, msg, sizeof(msg), &restart)) {
+                (void)send_all(k->con, msg, strlen(msg));
+                if (restart) {
+                    ag_delay(800); /* let the answer leave first */
+                    ag_reboot();
+                }
+            }
+        } else if (h[0] == 'S' && len > 0) {
+            machine_send(k, h + 3, (uint32_t)len);
+        } else if (h[0] == 'K' && len > 0) {
+            type_text(k, (const char *)h + 3, len);
+        }
+        off += 3 + len;
+    }
+    if (off > 0) {
+        memmove(k->con_in, k->con_in + off, k->con_n - off);
+        k->con_n -= off;
+    }
+    /* What the machine wrote, straight to the client. */
+    if (k->vid >= 0) {
+        uint8_t       buf[512];
+        const int32_t n = ag_dev_read(k->vid, buf, sizeof(buf));
+        if (n > 0) {
+            if (!send_all(k->con, buf, (size_t)n)) {
+                con_drop(k, "client stalled");
+            }
+            moved = true;
+        }
+    }
+    return moved;
+}
+
+/*
+ * The console bridge over BLE.  Each write the client makes is one packet,
+ * [kind][bytes]: 'P' the web password (answered by notification "O" or "N"),
+ * then 'S' bytes for the serial port and 'K' text to type.  Each notification
+ * to the client is [kind][bytes]: 'D' what the machine wrote, 'A' and a
+ * little-endian u32 - the payload bytes taken so far.  The kernel queues only
+ * a kilobyte of writes, so the client keeps at most 512 payload bytes beyond
+ * the last 'A' in flight; that is the whole flow control.
+ */
+static bool ble_note(const void *a, uint32_t an, const void *b, uint32_t bn)
+{
+    uint8_t pkt[256];
+    if (an + bn > sizeof(pkt)) {
+        return false;
+    }
+    memcpy(pkt, a, an);
+    if (bn > 0) {
+        memcpy(pkt + an, b, bn);
+    }
+    return ag_ble_adv_notify(pkt, an + bn) == AG_OK;
+}
+
+/*
+ * The dongle's AUTOEXEC.BAT belongs to this program, and a new KVM.AXE that
+ * arrives over the air alone brings its own: at start it compares the file
+ * with the text below, and if they differ writes it and restarts once.
+ *
+ *  - The radios are the system's to raise: bringing Bluetooth up from an
+ *    application task is not safe on this chip (it hung the dongle on 18 Nov
+ *    2026).  Wi-Fi first, so it takes its internal memory before Bluetooth.
+ *  - `run` does not wait for the program (it gets a slot of its own and the
+ *    batch goes on), so the line after it saves the journal of the boot - the
+ *    radios coming up, or failing to - and where the memory went (`mem`,
+ *    `mem /t`, `mem /i`), both of which this program serves at /kvmlog.
+ *    Never a second `run` for a restart: that is a second KVM.AXE beside the
+ *    first, both on one USB pipe and one port (18 Nov 2026, four of them).
+ */
+#define KVM_AUTOEXEC "c:\\AUTOEXEC.BAT"
+
+static const char k_autoexec[] =
+    "rem Boot straight into the KVM dongle.  Written by KVM.AXE itself.\r\n"
+    "wifi on\r\n"
+    "bt on\r\n"
+    "run c:\\kvm.axe\r\n"
+    "log > c:\\KVMLOG1.TXT\r\n"
+    "mem > c:\\KVMMEM.TXT\r\n"
+    "mem /t >> c:\\KVMMEM.TXT\r\n"
+    "mem /i >> c:\\KVMMEM.TXT\r\n";
+
+static bool autoexec_is_ours(void)
+{
+    static char       buf[sizeof(k_autoexec) + 16];
+    int32_t           n = 0;
+    const ag_handle_t h = ag_open(KVM_AUTOEXEC, AG_O_RDONLY);
+    if (h >= 0) {
+        n = ag_read(h, buf, sizeof(buf) - 1);
+        (void)ag_close(h);
+    }
+    return n == (int32_t)(sizeof(k_autoexec) - 1) &&
+           memcmp(buf, k_autoexec, (size_t)n) == 0;
+}
+
+static void kvm_autoexec(void)
+{
+    if (autoexec_is_ours()) {
+        return;
+    }
+    const ag_handle_t w =
+        ag_open(KVM_AUTOEXEC, AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
+    if (w < 0) {
+        ag_printf("AUTOEXEC.BAT: cannot write it, going on with the old one\n");
+        return;
+    }
+    (void)ag_write(w, k_autoexec, sizeof(k_autoexec) - 1);
+    (void)ag_close(w);
+    if (!autoexec_is_ours()) {
+        ag_printf("AUTOEXEC.BAT: written but reads back different, not restarting\n");
+        return; /* a restart would only come back here: no loop */
+    }
+    ag_printf("AUTOEXEC.BAT: brought up to date, restarting into it\n");
+    ag_delay(300);
+    ag_reboot();
+}
+
+
+static void ble_upd_drop(void)
+{
+    if (s_bupd_on) {
+        char msg[160];
+        (void)upd_finish(&s_bupd, false, msg, sizeof(msg));
+        s_bupd_on = false;
+    }
+}
+
+static bool ble_service(kvm_t *k)
+{
+    if (!k->ble_on) {
+        k->ble_on = true; /* looked once */
+        if (!ag_ble_radio_on()) {
+            ag_printf("bluetooth bridge: off (the system has no radio up)\n");
+            return false;
+        }
+        char name[24];
+        (void)snprintf(name, sizeof(name), "ARGON-KVM %.6s", k->eff_id);
+        if (k->eff_id[0] == 0) {
+            (void)snprintf(name, sizeof(name), "ARGON-KVM");
+        }
+        const ag_err_t e = ag_ble_adv_start(name); /* radio is up: no bring-up */
+        ag_printf("bluetooth bridge: %s (%d)\n", e == AG_OK ? name : "off", (int)e);
+        return false;
+    }
+    ag_ble_adv_status_t st;
+    if (ag_ble_adv_status(&st) != AG_OK) {
+        return false;
+    }
+    if (!st.connected) {
+        if (k->ble_auth) {
+            ag_printf("bluetooth bridge: client gone\n");
+        }
+        if (k->ble_auth) {
+            k->mout_n = 0;
+        }
+        k->ble_auth = false;
+        ble_upd_drop();
+        k->ble_rx = k->ble_acked = 0;
+        k->ble_out_n = 0;
+        uint8_t junk[256];
+        while (ag_ble_adv_recv(junk, sizeof(junk)) > 0) {
+        }
+        return false;
+    }
+    bool    moved = false;
+    uint8_t pkt[256];
+    int32_t n;
+    while (machine_flush(k) && (n = ag_ble_adv_recv(pkt, sizeof(pkt))) > 0) {
+        moved = true;
+        if (pkt[0] == 'P') {
+            const size_t pl = (size_t)n - 1u;
+            k->ble_auth = pl == strlen(k->webpass) &&
+                          memcmp(pkt + 1, k->webpass, pl) == 0;
+            k->ble_rx = k->ble_acked = 0;
+            (void)ble_note(k->ble_auth ? "O" : "N", 1, NULL, 0);
+            ag_printf("bluetooth bridge: %s\n",
+                      k->ble_auth ? "client in" : "wrong password");
+            continue;
+        }
+        if (!k->ble_auth || n < 2) {
+            continue;
+        }
+        k->ble_rx += (uint32_t)n - 1u;
+        if (pkt[0] == 'U') {
+            const char *ans = bridge_upd_begin(k, pkt + 1, (size_t)n - 1u);
+            (void)ble_note("R", 1, ans, (uint32_t)strlen(ans));
+        } else if (pkt[0] == 'u') {
+            char msg[160];
+            bool restart = false;
+            if (bridge_upd_data(pkt + 1, (size_t)n - 1u, msg, sizeof(msg),
+                                &restart)) {
+                (void)ble_note("R", 1, msg, (uint32_t)strlen(msg));
+                if (restart) {
+                    ag_delay(800); /* let the answer leave first */
+                    ag_reboot();
+                }
+            }
+        } else if (pkt[0] == 'S') {
+            machine_send(k, pkt + 1, (uint32_t)n - 1u);
+        } else if (pkt[0] == 'K') {
+            type_text(k, (const char *)pkt + 1, (size_t)n - 1u);
+        }
+    }
+    if (!k->ble_auth) {
+        return moved;
+    }
+    if (k->ble_rx != k->ble_acked) {
+        uint8_t a[5] = {'A', (uint8_t)k->ble_rx, (uint8_t)(k->ble_rx >> 8),
+                        (uint8_t)(k->ble_rx >> 16), (uint8_t)(k->ble_rx >> 24)};
+        if (ble_note(a, 5, NULL, 0)) {
+            k->ble_acked = k->ble_rx;
+        }
+    }
+    /* What the machine wrote: one notification at a time, kept until sent. */
+    uint32_t room = ag_ble_adv_mtu();
+    if (room < 2u) {
+        return moved; /* not subscribed yet */
+    }
+    room -= 1u;
+    if (room > sizeof(k->ble_out)) {
+        room = sizeof(k->ble_out);
+    }
+    if (k->ble_out_n == 0 && k->vid >= 0 && !(k->con >= 0 && k->con_auth)) {
+        const int32_t r = ag_dev_read(k->vid, k->ble_out, room);
+        if (r > 0) {
+            k->ble_out_n = (uint32_t)r;
+        }
+    }
+    if (k->ble_out_n > 0) {
+        const uint32_t m = k->ble_out_n < room ? k->ble_out_n : room;
+        if (ble_note("D", 1, k->ble_out, m)) {
+            memmove(k->ble_out, k->ble_out + m, k->ble_out_n - m);
+            k->ble_out_n -= m;
+            moved = true;
+        }
+    }
+    return moved;
 }
 
 /* Returns true when it read something, so the main loop knows not to sleep. */
@@ -1658,6 +2228,8 @@ int ag_main(int argc, char **argv)
     k.lfd = -1;
     k.ws = -1;
     k.relay = -1;
+    k.con = -1;
+    k.clfd = -1;
     ag_kvm_reset(&k.st);
 
     k.dev = ag_dev_open("usbhid0");
@@ -1708,6 +2280,16 @@ int ag_main(int argc, char **argv)
     kvm_read_cfg(&k);
     kvm_read_relay(&k);
     kvm_eff_id(&k);
+#ifndef KVM_DIAG_NO_AUTOEXEC
+    kvm_autoexec();
+#endif
+    /* If this program ends - a fault the kernel caught, most likely, since
+     * nobody stops a dongle by hand - its slot saves the journal of how, which
+     * /kvmlog serves next time, and starts it again (ABI 0.79; an older kernel
+     * says -ENOSYS and the dongle stays down as before). */
+    if (ag_then("log > c:\\KVMDIED.TXT") == AG_OK) {
+        (void)ag_then("run c:\\kvm.axe");
+    }
     kvm_node_token(&k);
     kvm_join(&k);
 
@@ -1719,6 +2301,9 @@ int ag_main(int argc, char **argv)
         (void)ag_dev_close(k.dev);
         return 1;
     }
+    /* After the radio is up: a listen before it waits on a stack that is not
+     * running yet (it hung the dongle at start, 18 Nov 2026). */
+    k.clfd = ag_tcp_listen(CON_PORT);
 
     {
         uint32_t addr = 0;
@@ -1810,6 +2395,8 @@ int ag_main(int argc, char **argv)
         }
 
         busy |= ws_service(&k);
+        busy |= con_service(&k);
+        busy |= ble_service(&k);
         busy |= pump_video(&k);
 
         if ((int32_t)(ag_millis() - next_status) >= 0) {
@@ -1824,7 +2411,9 @@ int ag_main(int argc, char **argv)
          * dongle can read. */
         if ((int32_t)(ag_millis() - next_cfg) >= 0) {
             next_cfg = ag_millis() + 700u;
-            send_cfg_state(&k);
+            if (k.agent && !(k.con >= 0 && k.con_auth) && !k.ble_auth) {
+                send_cfg_state(&k);
+            }
             kvm_screen(&k);
         }
         if ((int32_t)(ag_millis() - next_marq) >= 0) {

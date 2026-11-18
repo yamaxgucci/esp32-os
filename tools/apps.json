@@ -374,6 +374,14 @@
       "include": ["apps/common"],
       "src": ["apps/st7789/st7789.c"]
     },
+    {
+      "out": "ST7735TD.SYS", "group": "board",
+      "_note": "The LilyGo T-Dongle-S3's 0.96 inch 80x160 panel, an ST7735S - the same file, a near-relative controller.  -DST7735_BOARD_DONGLE selects its constants (SPI2, chip select 4, DC 2, reset 1, backlight 38, landscape 160x80, greentab offset X1/Y26) and the shorter ST7735 bring-up (COLMOD 0x05 not 0x55; controller-default power and gamma), and names the driver ST7735.  A fourth image because the T-Dongle is a USB stick with no camera and no card - these pins belong to nothing else here - and because ST7789S3.SYS loaded on it would drive the wrong pins with an init the panel does not take.",
+      "arch": "xtensa", "gcc": "xtensa-esp32s3-elf-gcc",
+      "cflags": "-Os -ffunction-sections -fdata-sections -DST7735_BOARD_DONGLE",
+      "include": ["apps/common"],
+      "src": ["apps/st7789/st7789.c"]
+    },
     { "out": "XPT2046.SYS", "group": "board", "src": ["apps/xpt2046/xpt2046.c"] },
     { "out": "CST816.SYS", "group": "board", "src": ["apps/cst816/cst816.c"] },
     {

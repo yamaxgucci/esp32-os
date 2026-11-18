@@ -28,12 +28,14 @@
 #include <argon/shell.h>
 #include <argon/vfs.h>
 
+#include <argon/port/bt.h>
 #include <argon/port/config.h>
 #include <argon/port/fault.h>
 #include <argon/port/mem.h>
 #include <argon/port/sync.h>
 #include <argon/port/task.h>
 #include <argon/port/time.h>
+#include <argon/port/wifi.h>
 
 #include "core/sysconfig.h"
 #include <argon/cfg.h>
@@ -977,7 +979,8 @@ bool ag_proc_task_create(ag_port_task_fn fn, const char *name,
                             AG_MEM_FAST | AG_MEM_BYTE, out)) {
         return true;
     }
-    if (ag_port_task_create(fn, name, stack_bytes, arg, prio, core,
+    if (ag_port_task_psram_stack_ready() &&
+        ag_port_task_create(fn, name, stack_bytes, arg, prio, core,
                             AG_MEM_SLOW | AG_MEM_BYTE, out)) {
         ag_log(AG_LOG_INFO, "proc",
                "%s: task stack in PSRAM (%u bytes; internal SRAM was short)",
@@ -1035,6 +1038,36 @@ static bool app_internal_room(size_t bytes)
     return ag_port_mem_free(AG_MEM_FAST) >= bytes + ag_proc_kept_internal();
 }
 
+/*
+ * A radio that is up takes internal memory as it works - the Bluetooth
+ * controller for each advert and connection, Wi-Fi and TLS for each link - and
+ * that memory cannot come from PSRAM.  A program's stack is there for the
+ * program's whole life, so while a radio is up it goes to PSRAM when there is
+ * PSRAM to go to.  Measured on the KVM dongle (18 Nov 2026): its 16 KB stack
+ * taken internally at start left 7 KB, and the Bluetooth controller could not
+ * advertise ("BLE_INIT: Malloc failed") nor TLS reach the relay; the same
+ * program on an earlier kernel had its stack in PSRAM by luck of timing.
+ *
+ * NOT IN USE (18 Nov 2026): measured afterwards, the radios' shortage was the
+ * console's and the first prompt's stacks, not the program's (they now go to
+ * PSRAM by [memory]), and a program whose stack was put in PSRAM this way spun
+ * at 100% inside ag_loader_load on this kernel - an open fault, not understood
+ * yet.  Kept, unused, until that is.
+ */
+static bool __attribute__((unused)) radio_up(void)
+{
+    bool up = false;
+#if AG_PORT_HAS_BT
+    ag_port_bt_status_t bs;
+    up = up || (ag_port_bt_status(&bs) == AG_OK && bs.state != AG_BT_OFF);
+#endif
+#if AG_PORT_HAS_WIFI
+    ag_port_wifi_status_t ws;
+    up = up || (ag_port_wifi_status(&ws) == AG_OK && ws.state != AG_WIFI_OFF);
+#endif
+    return up;
+}
+
 bool ag_proc_task_create_app(ag_port_task_fn fn, const char *name,
                              uint32_t stack_bytes, void *arg, unsigned prio,
                              int core, ag_port_task_t *out)
@@ -1048,21 +1081,25 @@ bool ag_proc_task_create_app(ag_port_task_fn fn, const char *name,
     const unsigned  n = ag_place_order("app.stack", kinds);
     ag_port_task_t  local = NULL;
     ag_port_task_t *t = (out != NULL) ? out : &local;
+    const bool      radios = false; /* radio_up(): see the note on it */
     for (unsigned k = 0; k < n; k++) {
-        if (kinds[k] == AG_PLACE_IRAM && app_internal_room(stack_bytes) &&
+        if (kinds[k] == AG_PLACE_IRAM && !radios &&
+            app_internal_room(stack_bytes) &&
             ag_port_task_create(fn, name, stack_bytes, arg, prio, core,
                                 AG_MEM_FAST | AG_MEM_BYTE, t)) {
             ag_place_adopt("app.stack", (void *)*t);
             return true;
         }
-        if (kinds[k] == AG_PLACE_PSRAM &&
+        if (kinds[k] == AG_PLACE_PSRAM && ag_port_task_psram_stack_ready() &&
             ag_port_task_create(fn, name, stack_bytes, arg, prio, core,
                                 AG_MEM_SLOW | AG_MEM_BYTE, t)) {
             ag_place_adopt("app.stack", (void *)*t);
             if (k > 0) {
                 ag_log(AG_LOG_INFO, "proc",
-                       "%s: task stack in PSRAM (%u bytes; internal SRAM is "
-                       "kept for devices, %u bytes)",
+                       radios ? "%s: task stack in PSRAM (%u bytes; a radio is "
+                                "up and needs internal SRAM)"
+                              : "%s: task stack in PSRAM (%u bytes; internal "
+                                "SRAM is kept for devices, %u bytes)",
                        name != NULL ? name : "?", (unsigned)stack_bytes,
                        (unsigned)ag_proc_kept_internal());
             }
@@ -1086,7 +1123,8 @@ bool ag_proc_task_create_slow(ag_port_task_fn fn, const char *name,
                               int core, ag_port_task_t *out)
 {
 #if AG_PORT_TASK_STACK_CAPS
-    if (ag_port_task_create(fn, name, stack_bytes, arg, prio, core,
+    if (ag_port_task_psram_stack_ready() &&
+        ag_port_task_create(fn, name, stack_bytes, arg, prio, core,
                             AG_MEM_SLOW | AG_MEM_BYTE, out)) {
         return true;
     }
@@ -2642,6 +2680,14 @@ ag_err_t ag_proc_init(void)
     if (s_lock != NULL) {
         return AG_OK;
     }
+#if AG_PORT_TASK_STACK_CAPS
+    /* Now, while internal memory is plentiful - not when the first PSRAM
+     * stack is wanted, by which time the radios may have taken it (see
+     * ag_port_task_psram_stack_ready). */
+    if (ag_port_mem_free(AG_MEM_SLOW) > 0u) {
+        (void)ag_port_task_psram_stack_ready();
+    }
+#endif
 
     s_lock = ag_port_mutex_new_recursive();
     if (s_lock == NULL) {
