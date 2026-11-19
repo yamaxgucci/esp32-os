@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>KVM по Bluetooth</title>
+<!--
+  The KVM dongle's console over Bluetooth LE from a phone: the same protocol as
+  tools/kvmcon.py's BleBridge.  Service 0xFFF0; writes to 0xFFF2 are a kind byte
+  and data (P password, S serial bytes, K keystrokes); notifications on 0xFFF1
+  are D+output, A+u32 bytes taken (little endian), O/N for the password.
+  The board takes at most WINDOW bytes beyond the last ack.
+  Web Bluetooth needs HTTPS and Chrome (Android, desktop) or Bluefy (iPhone).
+-->
+<style>
+:root { --bg:#0d1117; --fg:#d8dee9; --dim:#7d8590; --acc:#3fb950; --err:#f85149; --btn:#21262d; --line:#30363d; }
+* { box-sizing:border-box; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:15px/1.35 system-ui, sans-serif; }
+body { display:flex; flex-direction:column; padding:8px 16px calc(8px + env(safe-area-inset-bottom)); gap:8px; }
+header { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+h1 { font-size:16px; margin:0; flex:1; }
+#st { font-size:13px; color:var(--dim); }
+#st.ok { color:var(--acc); } #st.err { color:var(--err); }
+input, button, select { font:inherit; color:var(--fg); background:var(--btn); border:1px solid var(--line); border-radius:8px; padding:9px 11px; }
+button { cursor:pointer; } button:disabled { opacity:.4; }
+#term { flex:1; min-height:0; overflow:auto; margin:0; padding:8px; background:#010409; border:1px solid var(--line); border-radius:8px;
+        font:13px/1.3 ui-monospace, Menlo, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
+.row { display:flex; gap:6px; }
+.row input { flex:1; min-width:0; }
+.keys { display:flex; gap:6px; flex-wrap:wrap; }
+.keys button { padding:7px 10px; font-size:13px; }
+#login { display:flex; gap:6px; flex-wrap:wrap; }
+#login input { flex:1; min-width:140px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>KVM по Bluetooth</h1>
+  <span id="st">не подключено</span>
+</header>
+<div id="login">
+  <input id="pw" type="password" placeholder="пароль донгла" autocomplete="current-password">
+  <button id="conn">Подключиться</button>
+  <button id="disc" disabled>Отключить</button>
+</div>
+<pre id="term"></pre>
+<div class="row">
+  <select id="mode" title="куда идёт текст">
+    <option value="S">консоль</option>
+    <option value="K">клавиатура</option>
+  </select>
+  <input id="line" placeholder="команда, Enter — отправить" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <button id="send" disabled>⏎</button>
+</div>
+<div class="keys">
+  <button data-k="\x03">Ctrl+C</button>
+  <button data-k="\x04">Ctrl+D</button>
+  <button data-k="\t">Tab</button>
+  <button data-k="\x1b[A">↑</button>
+  <button data-k="\x1b[B">↓</button>
+  <button data-k="\x1b">Esc</button>
+  <button data-k="\r">Enter</button>
+  <button id="boot" title="набрать на клавиатуре машины команды, которые ставят вход на её последовательный порт">Поднять консоль</button>
+  <button id="clr">Очистить</button>
+</div>
+<script>
+"use strict";
+const SVC = 0xfff0, RD = 0xfff1, WR = 0xfff2, WINDOW = 512;
+const BOOTSTRAP = "modprobe usbserial vendor=0x303a product=0x4021; sleep 2; " +
+  "systemd-run --unit=kvm-serial --property=Restart=always " +
+  "/sbin/agetty -a root -L 115200 ttyUSB0 vt100 || " +
+  "setsid agetty -a root -L 115200 ttyUSB0 vt100 &\n";
+const $ = id => document.getElementById(id);
+const term = $("term"), st = $("st");
+const enc = new TextEncoder(), dec = new TextDecoder();
+let dev = null, wr = null, rd = null, chunk = 180;
+let sent = 0, acked = 0, ackWait = null, answer = null, queue = Promise.resolve();
+
+function status(t, cls) { st.textContent = t; st.className = cls || ""; }
+function enable(on) {
+  $("conn").disabled = on; $("disc").disabled = !on; $("send").disabled = !on;
+  document.querySelectorAll(".keys button[data-k], #boot").forEach(b => b.disabled = !on);
+}
+enable(false);
+
+// Output: a minimal terminal - colours and cursor moves dropped, \r and \b kept.
+let cur = "", pendCR = "";
+function show(text) {
+  text = text.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\x1b[()][A-Z0-9]/g, "").replace(/\x07/g, "");
+  const atEnd = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
+  let done = term.textContent.slice(0, term.textContent.length - cur.length);
+  text = pendCR + text; pendCR = "";
+  if (text.endsWith("\r")) { pendCR = "\r"; text = text.slice(0, -1); } // \r\n may arrive split
+  text = text.replace(/\r+\n/g, "\n");
+  for (const ch of text) {
+    if (ch === "\n") { done += cur + "\n"; cur = ""; }
+    else if (ch === "\r") cur = "";          // a lone \r: the line is redrawn
+    else if (ch === "\b") cur = cur.slice(0, -1);
+    else cur += ch;
+  }
+  done += cur;
+  if (done.length > 200000) done = done.slice(-150000);
+  term.textContent = done;
+  if (atEnd) term.scrollTop = term.scrollHeight;
+}
+
+function note(ev) {
+  const v = new Uint8Array(ev.target.value.buffer.slice(ev.target.value.byteOffset, ev.target.value.byteOffset + ev.target.value.byteLength));
+  if (!v.length) return;
+  const k = String.fromCharCode(v[0]);
+  if (k === "D") show(dec.decode(v.subarray(1), {stream: true}));
+  else if (k === "A" && v.length >= 5) {
+    acked = (v[1] | v[2] << 8 | v[3] << 16 | v[4] << 24) >>> 0;
+    if (ackWait) { const w = ackWait; ackWait = null; w(); }
+  } else if ((k === "O" || k === "N") && answer) { const a = answer; answer = null; a(k); }
+}
+
+async function write(kind, bytes, withResponse) {
+  const p = new Uint8Array(bytes.length + 1);
+  p[0] = kind.charCodeAt(0); p.set(bytes, 1);
+  if (withResponse) return wr.writeValueWithResponse(p);
+  try { await wr.writeValueWithoutResponse(p); }
+  catch (e) {
+    if (chunk > 20) { chunk = 20; throw "retry"; } // a link without a big MTU
+    throw e;
+  }
+}
+
+// Every send goes through one queue, in order, a window's worth at a time.
+function send(kind, text) {
+  const data = typeof text === "string" ? enc.encode(text) : text;
+  queue = queue.then(async () => {
+    for (let i = 0; i < data.length;) {
+      const c = data.subarray(i, i + chunk);
+      while (sent + c.length - acked > WINDOW) {
+        const ok = await new Promise(r => { ackWait = () => r(true); setTimeout(() => r(false), 10000); });
+        if (!ok && sent + c.length - acked > WINDOW) throw new Error("донгл перестал принимать данные");
+      }
+      try { await write(kind, c, false); }
+      catch (e) { if (e === "retry") continue; throw e; }
+      sent += c.length; i += c.length;
+    }
+  }).catch(e => { status("ошибка: " + (e.message || e), "err"); });
+  return queue;
+}
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    status("этот браузер не умеет Bluetooth: на Android — Chrome, на iPhone — Bluefy", "err");
+    return;
+  }
+  try {
+    status("выберите ARGON-KVM…");
+    dev = await navigator.bluetooth.requestDevice({filters: [{namePrefix: "ARGON-KVM"}], optionalServices: [SVC]});
+    dev.addEventListener("gattserverdisconnected", () => { enable(false); status("отключено", "err"); });
+    status("подключаюсь к " + dev.name + "…");
+    const gatt = await dev.gatt.connect();
+    const svc = await gatt.getPrimaryService(SVC);
+    rd = await svc.getCharacteristic(RD);
+    wr = await svc.getCharacteristic(WR);
+    sent = 0; acked = 0; chunk = 180; queue = Promise.resolve();
+    rd.addEventListener("characteristicvaluechanged", note);
+    await rd.startNotifications();
+    const got = new Promise(r => { answer = r; setTimeout(() => r(null), 5000); });
+    await write("P", enc.encode($("pw").value), true);
+    const a = await got;
+    if (a !== "O") {
+      status(a === "N" ? "неверный пароль" : "донгл не ответил", "err");
+      gatt.disconnect(); return;
+    }
+    enable(true);
+    status("подключено: " + dev.name, "ok");
+    send("S", "\n");
+    $("line").focus();
+  } catch (e) {
+    status("ошибка: " + (e.message || e), "err");
+    if (dev && dev.gatt.connected) dev.gatt.disconnect();
+  }
+}
+
+function sendLine() {
+  const mode = $("mode").value, t = $("line").value;
+  send(mode, t + "\n");
+  $("line").value = "";
+}
+
+$("conn").onclick = connect;
+$("disc").onclick = () => { if (dev && dev.gatt.connected) dev.gatt.disconnect(); };
+$("send").onclick = sendLine;
+$("line").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendLine(); } });
+$("pw").addEventListener("keydown", e => { if (e.key === "Enter") connect(); });
+document.querySelectorAll(".keys button[data-k]").forEach(b => {
+  const k = JSON.parse('"' + b.dataset.k.replace(/\\x([0-9a-f]{2})/gi, "\\u00$1") + '"');
+  b.onclick = () => send($("mode").value, k);
+});
+$("boot").onclick = () => {
+  if (confirm("Набрать на клавиатуре машины команды запуска консоли? На её экране должен быть открыт вход под root.")) send("K", BOOTSTRAP);
+};
+$("clr").onclick = () => { term.textContent = ""; cur = ""; };
+</script>
+</body>
+</html>
