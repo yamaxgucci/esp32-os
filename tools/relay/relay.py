@@ -271,6 +271,15 @@ async def board_conn(reader, writer):
             fut.set_result((reader, writer))
             log("board '%s' from %s -> waiting phone" % (bid, peer))
             return
+    # A board keeps one connection parked and dials a new one only when it has
+    # given up on the old - so the older ones are dead, but nothing reads a
+    # parked socket, so their end is never seen (pool=89 on 19 Nov 2026).
+    while b.parked:
+        _, old = b.parked.popleft()
+        try:
+            old.close()
+        except Exception:
+            pass
     b.parked.append((reader, writer))
     log("board '%s' parked from %s (pool=%d)" % (bid, peer, len(b.parked)))
 
