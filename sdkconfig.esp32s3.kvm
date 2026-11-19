@@ -110,3 +110,10 @@ CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
 # emulator), and KVM.AXE does while a bridge streams an update - watching its
 # idle task restarted the board in the middle of its own OS update.
 # CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1 is not set
+
+# The dongle's pipe from the machine, read with the CPU instead of the USB
+# controller's buffer DMA: with DMA, a machine's output came across with old
+# bytes in place of new ones - the right length, 3-7 lines in 4000 wrong, over
+# either bridge (19 Nov 2026, measured on the Proxmox server).
+# CONFIG_TINYUSB_MODE_DMA is not set
+CONFIG_TINYUSB_MODE_SLAVE=y
