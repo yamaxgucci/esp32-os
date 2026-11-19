@@ -151,7 +151,7 @@ static bool helper(void)
         s_go = xSemaphoreCreateBinary();
         s_done = xSemaphoreCreateBinary();
         if (s_go == NULL || s_done == NULL ||
-            xTaskCreatePinnedToCore(worker, "flashop", 3072, NULL,
+            xTaskCreatePinnedToCore(worker, "flashop", 4096, NULL,
                                     configMAX_PRIORITIES - 3, &s_task,
                                     tskNO_AFFINITY) != pdPASS) {
             s_failed = true;

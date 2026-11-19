@@ -25,6 +25,16 @@ CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 # BLE_INIT "hci inits failed", 20 KB internal free).  The controller's own
 # memory is internal by the chip's rules either way.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# mDNS's task and its records: PSRAM too.  Its 4 KB stack had 3 KB never
+# touched, and on the KVM dongle with both radios up internal SRAM was short
+# by about that much for Bluetooth to send (18 Nov 2026: 44 bytes of a
+# machine's output went out, then the controller had no buffer).
+# CONFIG_MDNS_TASK_CREATE_FROM_INTERNAL is not set
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+# CONFIG_MDNS_MEMORY_ALLOC_INTERNAL is not set
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+# The esp_timer task used 450 bytes of its 3584 (mem /t).
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
 # With the line above IDF's default block-ack window jumps from 6 to 16, and it
 # must stay within twice the static receive buffers - which boards trim to 4
 # (sdkconfig.esp32s3.board).  6 is what every board ran with before.

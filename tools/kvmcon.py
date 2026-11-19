@@ -27,6 +27,10 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 PORT = 2323
 ANSI = re.compile(r"\[[0-9;?]*[a-zA-Z]")
 BOOTSTRAP = ("modprobe usbserial vendor=0x303a product=0x4021; sleep 2; "
+             # a unit that comes back by itself where there is systemd (the
+             # login dies whenever the dongle restarts), plain setsid elsewhere
+             "systemd-run --unit=kvm-serial --property=Restart=always "
+             "/sbin/agetty -a root -L 115200 ttyUSB0 vt100 || "
              "setsid agetty -a root -L 115200 ttyUSB0 vt100 &\n")
 
 
@@ -40,6 +44,9 @@ def password():
 class Bridge:
     def __init__(self, host):
         self.s = socket.create_connection((host, PORT), timeout=10)
+        # Small packets, each waiting for the last one's ACK (Nagle against
+        # lwIP's delayed ACK) made an update crawl at ~2 KB/s.
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.s.sendall(password().encode() + b"\n")
         ans = self._line()
         if ans != b"OK":
@@ -60,9 +67,11 @@ class Bridge:
         # the bytes (TCP's window), so a send may wait - not the 0.2 s reads do.
         self.s.settimeout(60)
         try:
-            for i in range(0, len(data), 500):
-                chunk = data[i:i + 500]
-                self.s.sendall(kind + bytes([len(chunk) & 0xFF, len(chunk) >> 8]) + chunk)
+            framed = b"".join(
+                kind + bytes([len(c) & 0xFF, len(c) >> 8]) + c
+                for c in (data[i:i + 500] for i in range(0, len(data), 500)))
+            for i in range(0, len(framed), 16384):
+                self.s.sendall(framed[i:i + 16384])
         finally:
             self.s.settimeout(0.2)
 
@@ -138,17 +147,25 @@ class BleBridge:
         async def find():
             if target and len(target) == 17 and target.count(":") == 5:
                 return target
-            devs = await BleakScanner.discover(timeout=8.0)
-            for d in devs:
-                n = d.name or ""
-                if (target and target in n) or (not target and n.startswith("ARGON-KVM")):
-                    print("found %s (%s)" % (n, d.address))
-                    return d
+            # A few scans: right after a client leaves, the dongle takes a
+            # moment to advertise again, and one 8 s scan could miss it.
+            for _ in range(3):
+                devs = await BleakScanner.discover(timeout=8.0)
+                for d in devs:
+                    n = d.name or ""
+                    if (target and target in n) or (not target and n.startswith("ARGON-KVM")):
+                        print("found %s (%s)" % (n, d.address))
+                        return d
             sys.exit("no ARGON-KVM in Bluetooth range")
 
         dev = self._do(find())
         self.cl = BleakClient(dev)
         self._do(self.cl.connect(timeout=20.0))
+        # The dongle takes one client.  A process that leaves without saying
+        # so keeps the link open in Windows' stack for a while, and the next
+        # one cannot connect - so always say so, however this ends.
+        import atexit
+        atexit.register(self.close)
         self._do(self.cl.start_notify(RD, self._note))
         time.sleep(0.3)
         self.chunk = max(20, min(180, self.cl.mtu_size - 4))
@@ -159,6 +176,13 @@ class BleBridge:
             sys.exit("the dongle did not answer over Bluetooth (old KVM.AXE?)")
         if ans != b"O":
             sys.exit("dongle refused the password")
+
+    def close(self):
+        try:
+            if self.cl.is_connected:
+                self._do(self.cl.disconnect(), timeout=10)
+        except Exception:
+            pass
 
     def _do(self, coro, timeout=60):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
