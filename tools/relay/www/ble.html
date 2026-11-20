@@ -70,9 +70,10 @@ const SVC = 0xfff0, RD = 0xfff1, WR = 0xfff2, WINDOW = 512;
 // The same as tools/kvmcon.py: a login PROMPT on the port (no root autologin),
 // two hours at most, idle shells out after 10 minutes, keyboard console logged out.
 const BOOTSTRAP = "modprobe usbserial vendor=0x303a product=0x4021; sleep 2; " +
-  "printf 'case $(tty) in /dev/ttyUSB*) readonly TMOUT=600;; esac\\n' > /etc/profile.d/kvm-tmout.sh; " +
-  "systemd-run --unit=kvm-serial --property=RuntimeMaxSec=2h /sbin/agetty -L 115200 ttyUSB0 vt100 || " +
-  "setsid timeout 7200 agetty -L 115200 ttyUSB0 vt100 &\n" +
+  "echo 'case $(tty) in /dev/ttyUSB*) readonly TMOUT=600;; esac' > /etc/profile.d/kvm-tmout.sh; " +
+  "systemctl stop kvm-serial 2>/dev/null; systemctl reset-failed kvm-serial 2>/dev/null; " +
+  "if command -v systemd-run >/dev/null; then systemd-run --unit=kvm-serial --property=RuntimeMaxSec=2h " +
+  "/sbin/agetty -L 115200 ttyUSB0 vt100; else setsid timeout 7200 agetty -L 115200 ttyUSB0 vt100 & fi\n" +
   "sleep 1; exit\n";
 const $ = id => document.getElementById(id);
 const term = $("term"), st = $("st");

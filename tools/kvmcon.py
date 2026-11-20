@@ -42,13 +42,17 @@ PORT = 2323
 ANSI = re.compile(r"\[[0-9;?]*[a-zA-Z]")
 BOOTSTRAP = ("modprobe usbserial vendor=0x303a product=0x4021; sleep 2; "
              # a shell on that port logs itself out after 10 idle minutes
-             "printf 'case $(tty) in /dev/ttyUSB*) readonly TMOUT=600;; esac\\n' "
+             "echo 'case $(tty) in /dev/ttyUSB*) readonly TMOUT=600;; esac' "
              "> /etc/profile.d/kvm-tmout.sh; "
              # A login PROMPT, not a shell: no -a root.  It lives two hours at
-             # most and is not restarted; `stop` ends it sooner.
+             # most and is not restarted; `stop` ends it sooner.  A unit left
+             # over (active or failed) would make systemd-run refuse the name.
+             "systemctl stop kvm-serial 2>/dev/null; "
+             "systemctl reset-failed kvm-serial 2>/dev/null; "
+             "if command -v systemd-run >/dev/null; then "
              "systemd-run --unit=kvm-serial --property=RuntimeMaxSec=2h "
-             "/sbin/agetty -L 115200 ttyUSB0 vt100 || "
-             "setsid timeout 7200 agetty -L 115200 ttyUSB0 vt100 &\n"
+             "/sbin/agetty -L 115200 ttyUSB0 vt100; "
+             "else setsid timeout 7200 agetty -L 115200 ttyUSB0 vt100 & fi\n"
              # and the keyboard's root console does not stay open behind it
              "sleep 1; exit\n")
 PROMPT = re.compile(r"[#$] ?$")

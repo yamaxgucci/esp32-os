@@ -160,6 +160,7 @@ typedef struct {
     bool        ble_on;          /* advertising was started                    */
     bool        ble_auth;        /* the connected client gave the password     */
     uint32_t    sess_serial;     /* this bridge session: bytes to the port     */
+    bool        ws_con;          /* the page shows the machine's serial console */
     uint32_t    sess_typed;      /* ... and bytes typed on the keyboard        */
     uint32_t    ble_rx;          /* payload bytes taken from the client        */
     uint32_t    ble_acked;       /* ble_rx as last reported to it              */
@@ -182,6 +183,10 @@ typedef struct {
 /* The phone went away, for whatever reason; declared here because the picture
  * pump finds out about it as often as the socket loop does. */
 static void ws_drop(kvm_t *k, const char *why);
+static void machine_discard(kvm_t *k);
+static bool machine_queue(kvm_t *k, const uint8_t *data, uint32_t len);
+static void session_end(kvm_t *k, const char *chan, const char *why);
+static bool bridge_open(const kvm_t *k);
 
 /* Credentials off the pipe; declared here because the picture pump is where a
  * config message is noticed, above where the handler is defined. */
@@ -369,6 +374,33 @@ static void handle_line(kvm_t *k, const char *line, size_t len)
         type_text(k, line + 2, len - 2);
         return;
     }
+    /* The machine's serial console on the page - the one way to see a Linux
+     * box's output from anywhere, through the relay.  The TCP and Bluetooth
+     * bridges, when one is open, keep the port; the page is told so. */
+    if (len == 3 && line[0] == 'C' && line[1] == ' ') {
+        const bool on = line[2] == '1';
+        if (on && bridge_open(k)) {
+            (void)ws_send(k, AG_KVMWS_TEXT, "C busy", 6);
+            return;
+        }
+        if (k->ws_con && !on) {
+            session_end(k, "web", "console closed");
+            machine_discard(k);
+        }
+        k->ws_con = on;
+        (void)ws_send(k, AG_KVMWS_TEXT, on ? "C on" : "C off", on ? 4 : 5);
+        return;
+    }
+    if (len >= 2 && line[0] == 'D' && line[1] == ' ') {
+        if (k->ws_con && !bridge_open(k)) {
+            if (machine_queue(k, (const uint8_t *)line + 2, (uint32_t)(len - 2))) {
+                k->sess_serial += (uint32_t)(len - 2);
+            } else {
+                (void)ws_send(k, AG_KVMWS_TEXT, "C full", 6);
+            }
+        }
+        return;
+    }
 
     ag_usbhid_frame_t f[FRAMES_MAX];
     const int         n = ag_kvm_parse(line, len, &k->st, f, FRAMES_MAX);
@@ -393,8 +425,9 @@ static void handle_line(kvm_t *k, const char *line, size_t len)
  */
 static bool pump_video(kvm_t *k)
 {
-    if (k->vid < 0 || (k->con >= 0 && k->con_auth) || k->ble_auth) {
-        return false; /* the bridge owns the pipe while it is open */
+    if (k->vid < 0 || (k->con >= 0 && k->con_auth) || k->ble_auth ||
+        k->ws_con) {
+        return false; /* a bridge or the page console owns the pipe */
     }
 
     bool moved = false;
@@ -1459,6 +1492,11 @@ static void ws_drop(kvm_t *k, const char *why)
         return;
     }
     ag_printf("phone gone (%s)\n", why);
+    if (k->ws_con) {
+        k->ws_con = false;
+        session_end(k, "web", why);
+        machine_discard(k);
+    }
     release_all(k);
     (void)ag_net_close(k->ws);
     k->ws = -1;
@@ -1842,6 +1880,48 @@ static void machine_send(kvm_t *k, const uint8_t *data, uint32_t len)
     memcpy(k->mout, data, len);
     k->mout_n = len;
     (void)machine_flush(k);
+}
+
+/* Add to what waits for the machine, as much as fits or nothing; then push.
+ * The page sends a line at a time, so a full buffer is a machine not reading
+ * its port, and the page is told rather than kept waiting. */
+static bool machine_queue(kvm_t *k, const uint8_t *data, uint32_t len)
+{
+    if (k->vid < 0) {
+        return false;
+    }
+    (void)machine_flush(k);
+    if (len > sizeof(k->mout) - k->mout_n) {
+        return false;
+    }
+    memcpy(k->mout + k->mout_n, data, len);
+    k->mout_n += len;
+    (void)machine_flush(k);
+    return true;
+}
+
+static bool bridge_open(const kvm_t *k)
+{
+    return (k->con >= 0 && k->con_auth) || k->ble_auth;
+}
+
+/* What the machine wrote, to the page console: 'C' + bytes, a frame at a time. */
+static bool ws_console_pump(kvm_t *k)
+{
+    if (!k->ws_con || k->ws < 0 || !k->authed || k->vid < 0 || bridge_open(k)) {
+        return false;
+    }
+    (void)machine_flush(k);
+    uint8_t       buf[1 + 1024];
+    const int32_t r = ag_dev_read(k->vid, buf + 1, sizeof(buf) - 1u);
+    if (r <= 0) {
+        return false;
+    }
+    buf[0] = 'C';
+    if (!ws_send(k, AG_KVMWS_BIN, buf, (size_t)r + 1u)) {
+        ws_drop(k, "console send failed");
+    }
+    return true;
 }
 
 static void con_drop(kvm_t *k, const char *why)
@@ -2460,6 +2540,7 @@ int ag_main(int argc, char **argv)
         }
 
         busy |= ws_service(&k);
+        busy |= ws_console_pump(&k);
         busy |= con_service(&k);
         busy |= ble_service(&k);
         busy |= pump_video(&k);
