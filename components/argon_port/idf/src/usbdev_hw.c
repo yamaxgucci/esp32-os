@@ -1029,6 +1029,20 @@ int32_t ag_port_usbdev_cdc_write(const void *buf, uint32_t len)
     return (int32_t)put;
 }
 
+ag_err_t ag_port_usbdev_cdc_discard(void)
+{
+    if (!s_running) {
+        return AG_OK; /* nothing was ever queued */
+    }
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) != pdTRUE) {
+        return -AG_EBUSY;
+    }
+    s_htx_tail = s_htx_head;          /* the HID pipe's ring */
+    (void)tud_vendor_write_clear();   /* the bulk endpoint's FIFO */
+    xSemaphoreGive(s_lock);
+    return AG_OK;
+}
+
 ag_err_t ag_port_usbdev_cdc_status(ag_port_usbdev_cdc_status_t *out)
 {
     if (out == NULL) {

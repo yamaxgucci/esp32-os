@@ -159,6 +159,8 @@ typedef struct {
      * from 0xFFF1.  See ble_service. */
     bool        ble_on;          /* advertising was started                    */
     bool        ble_auth;        /* the connected client gave the password     */
+    uint32_t    sess_serial;     /* this bridge session: bytes to the port     */
+    uint32_t    sess_typed;      /* ... and bytes typed on the keyboard        */
     uint32_t    ble_rx;          /* payload bytes taken from the client        */
     uint32_t    ble_acked;       /* ble_rx as last reported to it              */
     uint8_t     ble_out[248];    /* machine output read but not yet notified   */
@@ -1791,6 +1793,32 @@ static bool bridge_upd_data(char by, const uint8_t *p, size_t n, char *msg,
     return true;
 }
 
+/*
+ * Throw away whatever a client sent for the machine that the machine has not
+ * read: our own buffer and the board's USB queue.  A Linux port with nobody
+ * reading it keeps those bytes, and the next program to open it - a login, a
+ * root shell - gets them as if typed then (20 Nov 2026, the server's disks
+ * were overwritten while a root shell sat on ttyUSB0).  So a client's bytes
+ * live only as long as that client.
+ */
+static void machine_discard(kvm_t *k)
+{
+    k->mout_n = 0;
+    if (k->vid >= 0) {
+        (void)ag_dev_ioctl(k->vid, AG_IOC_USBCDC_DISCARD, NULL, 0);
+    }
+}
+
+/* One line in the board's journal per bridge session: which way it came and
+ * how much it sent - never what (a login password crosses this). */
+static void session_end(kvm_t *k, const char *chan, const char *why)
+{
+    ag_printf("bridge session %s ended (%s): %u bytes to the port, %u typed\n",
+              chan, why, (unsigned)k->sess_serial, (unsigned)k->sess_typed);
+    k->sess_serial = 0;
+    k->sess_typed = 0;
+}
+
 /* Push what is waiting into the machine's port; true when nothing is left. */
 static bool machine_flush(kvm_t *k)
 {
@@ -1822,10 +1850,13 @@ static void con_drop(kvm_t *k, const char *why)
         (void)ag_net_close(k->con);
         k->con = -1;
         ag_printf("console bridge closed (%s)\n", why);
+        if (k->con_auth) {
+            session_end(k, "tcp", why);
+        }
     }
     k->con_auth = false;
     k->con_n = 0;
-    k->mout_n = 0;
+    machine_discard(k);
     bridge_upd_drop('T');
 }
 
@@ -1838,7 +1869,7 @@ static bool con_service(kvm_t *k)
             con_drop(k, "replaced");
             (void)ag_net_set_nonblock(c, true);
             k->con = c;
-            k->con_auth = (k->webpass[0] == 0);
+            k->con_auth = false; /* the password first, always */
             ag_printf("console bridge: client connected\n");
             moved = true;
         }
@@ -1866,7 +1897,9 @@ static bool con_service(kvm_t *k)
             return moved;
         }
         const size_t pl = (size_t)(nl - k->con_in);
-        const bool   ok = pl == strlen(k->webpass) &&
+        /* No password set means no bridge at all: a dongle nobody has
+         * configured must not be a root shell for whoever is on its network. */
+        const bool   ok = k->webpass[0] != 0 && pl == strlen(k->webpass) &&
                         memcmp(k->con_in, k->webpass, pl) == 0;
         (void)send_all(k->con, ok ? "OK\n" : "DENIED\n", ok ? 3 : 7);
         if (!ok) {
@@ -1907,8 +1940,10 @@ static bool con_service(kvm_t *k)
             }
         } else if (h[0] == 'S' && len > 0) {
             machine_send(k, h + 3, (uint32_t)len);
+            k->sess_serial += (uint32_t)len;
         } else if (h[0] == 'K' && len > 0) {
             type_text(k, (const char *)h + 3, len);
+            k->sess_typed += (uint32_t)len;
         }
         off += 3 + len;
     }
@@ -2044,9 +2079,8 @@ static bool ble_service(kvm_t *k)
     if (!st.connected) {
         if (k->ble_auth) {
             ag_printf("bluetooth bridge: client gone\n");
-        }
-        if (k->ble_auth) {
-            k->mout_n = 0;
+            session_end(k, "ble", "client gone");
+            machine_discard(k);
         }
         k->ble_auth = false;
         ble_upd_drop();
@@ -2064,7 +2098,7 @@ static bool ble_service(kvm_t *k)
         moved = true;
         if (pkt[0] == 'P') {
             const size_t pl = (size_t)n - 1u;
-            k->ble_auth = pl == strlen(k->webpass) &&
+            k->ble_auth = k->webpass[0] != 0 && pl == strlen(k->webpass) &&
                           memcmp(pkt + 1, k->webpass, pl) == 0;
             k->ble_rx = k->ble_acked = 0;
             (void)ble_note(k->ble_auth ? "O" : "N", 1, NULL, 0);
@@ -2092,8 +2126,10 @@ static bool ble_service(kvm_t *k)
             }
         } else if (pkt[0] == 'S') {
             machine_send(k, pkt + 1, (uint32_t)n - 1u);
+            k->sess_serial += (uint32_t)n - 1u;
         } else if (pkt[0] == 'K') {
             type_text(k, (const char *)pkt + 1, (size_t)n - 1u);
+            k->sess_typed += (uint32_t)n - 1u;
         }
     }
     if (!k->ble_auth) {
@@ -2280,6 +2316,7 @@ int ag_main(int argc, char **argv)
      * network, because it is how an unconfigured dongle is configured.
      */
     k.vid = ag_dev_open("usbcdc0");
+    machine_discard(&k); /* nothing from before this program reaches the port */
 
     k.mem = ag_malloc(WS_RX + REQ_MAX + AG_VID_MAX_MSG + VID_CHUNK);
     if (k.mem == NULL) {

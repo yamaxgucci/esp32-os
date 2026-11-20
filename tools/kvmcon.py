@@ -6,20 +6,34 @@ The dongle is the machine's keyboard (it can type) and, once Linux is told to,
 its serial port /dev/ttyUSB0 (it carries a login both ways).  This talks to the
 dongle's console bridge on TCP port 2323 over the Wi-Fi the dongle is on.
 
-  kvmcon.py HOST bootstrap          type the commands that put a login on ttyUSB0
+  kvmcon.py HOST bootstrap          type the commands that put a login prompt on
+                                    ttyUSB0, then log the keyboard console out
                                     (the machine's console must be logged in as root)
   kvmcon.py HOST type "text\\n"      type on the machine's keyboard (\\n = Enter)
-  kvmcon.py HOST run "command"      run in the serial shell, print output, exit code
-  kvmcon.py HOST put FILE /remote   copy a file onto the machine (base64, md5-checked)
-  kvmcon.py HOST console            interactive: your keystrokes in, its output out
+  kvmcon.py HOST run "command"      log in on ttyUSB0, run, print output and exit code
+  kvmcon.py HOST put FILE /remote   log in, copy a file onto the machine (base64, md5)
+  kvmcon.py HOST console            log in, then interactive: keystrokes in, output out
+  kvmcon.py HOST stop               close the serial login (systemctl stop kvm-serial)
   kvmcon.py HOST push FILE [app|os|disk]
                                     update the dongle itself (KVM.AXE, the OS image,
                                     or the agent's flash drive); HOST may be `ble`
 
-The dongle's web password comes from $KVM_PASS, else it is asked for.
+run, put and console close the serial login when they finish (`stop`), unless
+--keep is given.  The login on ttyUSB0 asks for a password - there is no root
+autologin, so bytes that reach the port by accident run nothing (20 Nov 2026:
+the server's VM disks were overwritten while a passwordless root shell sat on
+that port).  The user is $KVM_TARGET_USER (root), the password
+$KVM_TARGET_PASS, else it is asked for; it is never stored or logged.
+
+The dongle's web password comes from $KVM_PASS, else it is asked for; a dongle
+with no password set has no bridge at all.
 HOST is the dongle's address (its screen shows it) - port 2323 is LAN only -
 or `ble` (the first "ARGON-KVM" in range) or `ble:NAME-or-ADDRESS`: the same
 console over Bluetooth LE, no network needed at all (pip install bleak).
+
+Everything sent to the machine is journalled in %LOCALAPPDATA%\\kvmcon\\log
+(~/.local/state/kvmcon elsewhere): time, dongle, channel, the text - a file's
+name, size and md5 instead of its bytes, and never a password.
 """
 import asyncio, base64, getpass, hashlib, os, queue, re, socket, sys, threading, time
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -27,11 +41,93 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 PORT = 2323
 ANSI = re.compile(r"\[[0-9;?]*[a-zA-Z]")
 BOOTSTRAP = ("modprobe usbserial vendor=0x303a product=0x4021; sleep 2; "
-             # a unit that comes back by itself where there is systemd (the
-             # login dies whenever the dongle restarts), plain setsid elsewhere
-             "systemd-run --unit=kvm-serial --property=Restart=always "
-             "/sbin/agetty -a root -L 115200 ttyUSB0 vt100 || "
-             "setsid agetty -a root -L 115200 ttyUSB0 vt100 &\n")
+             # a shell on that port logs itself out after 10 idle minutes
+             "printf 'case $(tty) in /dev/ttyUSB*) readonly TMOUT=600;; esac\\n' "
+             "> /etc/profile.d/kvm-tmout.sh; "
+             # A login PROMPT, not a shell: no -a root.  It lives two hours at
+             # most and is not restarted; `stop` ends it sooner.
+             "systemd-run --unit=kvm-serial --property=RuntimeMaxSec=2h "
+             "/sbin/agetty -L 115200 ttyUSB0 vt100 || "
+             "setsid timeout 7200 agetty -L 115200 ttyUSB0 vt100 &\n"
+             # and the keyboard's root console does not stay open behind it
+             "sleep 1; exit\n")
+PROMPT = re.compile(r"[#$] ?$")
+
+
+# ---- the journal: what went to the machine -------------------------------
+
+def _logdir():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/state")
+    d = os.path.join(base, "kvmcon", "log")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+class Journal:
+    def __init__(self, host):
+        self.host = host
+        self.path = os.path.join(_logdir(), time.strftime("kvmcon-%Y%m%d.log"))
+
+    def __call__(self, chan, text):
+        line = "%s %s %s %r\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), self.host, chan, text)
+        try:
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(line)
+        except OSError:
+            pass
+
+
+class Logged:
+    """A bridge whose serial and keyboard traffic is journalled.  `secret`
+    sends without the text (a password); `quiet` blocks (a file's body) are
+    summarised by whoever sent them."""
+
+    def __init__(self, b, journal):
+        self.b, self.j = b, journal
+
+    def serial(self, data, secret=False, quiet=False):
+        if secret:
+            self.j("serial", "<password, %d bytes>" % len(data))
+        elif not quiet:
+            self.j("serial", data if isinstance(data, str) else data.decode(errors="replace"))
+        self.b.serial(data)
+
+    def type(self, text):
+        self.j("keyboard", text)
+        self.b.type(text)
+
+    def __getattr__(self, name):
+        return getattr(self.b, name)
+
+
+def login(b):
+    """Get to a shell on ttyUSB0: through the login prompt, or the shell a
+    --keep left open."""
+    b.serial("\n")
+    text = ANSI.sub("", b.read(idle=1.5, limit=6).decode(errors="replace")).rstrip()
+    if PROMPT.search(text) and "login:" not in text[-20:]:
+        return
+    if not text.endswith("login:"):
+        sys.exit("no login prompt on the machine's port (got %r) - run bootstrap first"
+                 % text[-60:])
+    user = os.environ.get("KVM_TARGET_USER", "root")
+    b.serial(user + "\n")
+    text = ANSI.sub("", b.read(until=b"assword:", limit=10).decode(errors="replace"))
+    if "assword:" not in text:
+        sys.exit("the machine did not ask for a password (got %r)" % text[-60:])
+    pw = os.environ.get("KVM_TARGET_PASS")
+    if pw is None:
+        pw = getpass.getpass("password for %s on the machine: " % user)
+    b.serial(pw + "\n", secret=True)
+    text = ANSI.sub("", b.read(idle=2.0, limit=15).decode(errors="replace")).rstrip()
+    if "incorrect" in text or not PROMPT.search(text):
+        sys.exit("login failed (%r)" % text[-60:])
+
+
+def stop(b):
+    """End the serial login: the unit, and with it the shell and the prompt."""
+    b.serial("systemctl --no-block stop kvm-serial 2>/dev/null || exit\n")
+    b.read(idle=1.0, limit=3)
 
 
 def password():
@@ -279,12 +375,13 @@ def run(b, cmd, limit=120.0):
 def put(b, local, remote):
     data = open(local, "rb").read()
     md5 = hashlib.md5(data).hexdigest()
-    b.serial("stty -echo; base64 -d > '%s' <<'__KVMEOF__'\n" % remote)
+    b.j("serial", "<put %s -> %s, %d bytes, md5 %s>" % (local, remote, len(data), md5))
+    b.serial("stty -echo; base64 -d > '%s' <<'__KVMEOF__'\n" % remote, quiet=True)
     enc = base64.encodebytes(data)
     for i in range(0, len(enc), 4096):
-        b.serial(enc[i:i + 4096])
+        b.serial(enc[i:i + 4096], quiet=True)
         b.read(idle=0.05, limit=0.3)  # keep the return path drained
-    b.serial("__KVMEOF__\nstty echo\n")
+    b.serial("__KVMEOF__\nstty echo\n", quiet=True)
     b.read(idle=1.0)
     out, code = run(b, "md5sum '%s'" % remote)
     ok = md5 in out
@@ -294,41 +391,60 @@ def put(b, local, remote):
 
 
 def console(b):
+    tail = [""]  # the end of what the machine said, to know a password prompt
+
     def pump():
         while True:
             d = b.read(idle=0.1, limit=0.5)
             if d:
-                sys.stdout.write(d.decode(errors="replace"))
+                t = d.decode(errors="replace")
+                tail[0] = (tail[0] + t)[-40:]
+                sys.stdout.write(t)
                 sys.stdout.flush()
     threading.Thread(target=pump, daemon=True).start()
     print("console: type lines, Ctrl+C to leave")
     try:
         for line in sys.stdin:
-            b.serial(line.replace("\r\n", "\n"))
+            secret = ANSI.sub("", tail[0]).rstrip().endswith("assword:")
+            b.serial(line.replace("\r\n", "\n"), secret=secret)
     except KeyboardInterrupt:
         pass
 
 
 def main(a):
+    keep = "--keep" in a
+    a = [x for x in a if x != "--keep"]
     if len(a) < 2:
         sys.exit(__doc__)
-    b = open_bridge(a[0])
+    b = Logged(open_bridge(a[0]), Journal(a[0]))
     cmd = a[1]
+    b.j("command", " ".join([cmd] + (a[2:3] if cmd in ("run", "type") else a[2:])))
     if cmd == "bootstrap":
         b.type(BOOTSTRAP)
-        print("typed; in ~3 s a login appears on ttyUSB0 - try: kvmcon.py HOST run 'uname -a'")
-        print("(the first time, log in: kvmcon.py HOST console, then root and the password)")
+        print("typed; in ~3 s a login prompt appears on ttyUSB0 and the keyboard's "
+              "console logs out - try: kvmcon.py HOST run 'uname -a'")
     elif cmd == "type":
         b.type(a[2].encode().decode("unicode_escape"))
-    elif cmd == "run":
-        out, code = run(b, a[2])
-        sys.stdout.write(out)
-        print("[exit %s]" % code)
-        sys.exit(0 if code == "0" else 1)
-    elif cmd == "put":
-        sys.exit(0 if put(b, a[2], a[3]) else 1)
-    elif cmd == "console":
-        console(b)
+    elif cmd == "stop":
+        stop(b)
+        print("serial login closed")
+    elif cmd in ("run", "put", "console"):
+        login(b)
+        ok = True
+        try:
+            if cmd == "run":
+                out, code = run(b, a[2])
+                sys.stdout.write(out)
+                print("[exit %s]" % code)
+                ok = code == "0"
+            elif cmd == "put":
+                ok = put(b, a[2], a[3])
+            else:
+                console(b)
+        finally:
+            if not keep:
+                stop(b)
+        sys.exit(0 if ok else 1)
     elif cmd == "push":
         kind = a[3] if len(a) > 3 else "app"
         sys.exit(0 if b.push(open(a[2], "rb").read(), kind) else 1)

@@ -61,15 +61,19 @@ button { cursor:pointer; } button:disabled { opacity:.4; }
   <button data-k="\x1b">Esc</button>
   <button data-k="\r">Enter</button>
   <button id="boot" title="набрать на клавиатуре машины команды, которые ставят вход на её последовательный порт">Поднять консоль</button>
+  <button id="bye" title="закрыть вход на последовательном порту (systemctl stop kvm-serial)">Закрыть консоль</button>
   <button id="clr">Очистить</button>
 </div>
 <script>
 "use strict";
 const SVC = 0xfff0, RD = 0xfff1, WR = 0xfff2, WINDOW = 512;
+// The same as tools/kvmcon.py: a login PROMPT on the port (no root autologin),
+// two hours at most, idle shells out after 10 minutes, keyboard console logged out.
 const BOOTSTRAP = "modprobe usbserial vendor=0x303a product=0x4021; sleep 2; " +
-  "systemd-run --unit=kvm-serial --property=Restart=always " +
-  "/sbin/agetty -a root -L 115200 ttyUSB0 vt100 || " +
-  "setsid agetty -a root -L 115200 ttyUSB0 vt100 &\n";
+  "printf 'case $(tty) in /dev/ttyUSB*) readonly TMOUT=600;; esac\\n' > /etc/profile.d/kvm-tmout.sh; " +
+  "systemd-run --unit=kvm-serial --property=RuntimeMaxSec=2h /sbin/agetty -L 115200 ttyUSB0 vt100 || " +
+  "setsid timeout 7200 agetty -L 115200 ttyUSB0 vt100 &\n" +
+  "sleep 1; exit\n";
 const $ = id => document.getElementById(id);
 const term = $("term"), st = $("st");
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -79,7 +83,7 @@ let sent = 0, acked = 0, ackWait = null, answer = null, queue = Promise.resolve(
 function status(t, cls) { st.textContent = t; st.className = cls || ""; }
 function enable(on) {
   $("conn").disabled = on; $("disc").disabled = !on; $("send").disabled = !on;
-  document.querySelectorAll(".keys button[data-k], #boot").forEach(b => b.disabled = !on);
+  document.querySelectorAll(".keys button[data-k], #boot, #bye").forEach(b => b.disabled = !on);
 }
 enable(false);
 
@@ -196,6 +200,7 @@ document.querySelectorAll(".keys button[data-k]").forEach(b => {
 $("boot").onclick = () => {
   if (confirm("Набрать на клавиатуре машины команды запуска консоли? На её экране должен быть открыт вход под root.")) send("K", BOOTSTRAP);
 };
+$("bye").onclick = () => send("S", "systemctl --no-block stop kvm-serial 2>/dev/null || exit\n");
 $("clr").onclick = () => { term.textContent = ""; cur = ""; };
 </script>
 </body>

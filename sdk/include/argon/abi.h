@@ -1732,6 +1732,16 @@ enum ag_ioctl_cmd {
      */
     AG_IOC_USBCDC_STATUS = AG_IOC(AG_DEV_CHAR, 2),
     /*
+     * Throw away what was written to /dev/usbcdc0 and the far machine has not
+     * read yet (arg NULL).  Bytes for a machine whose port is closed wait in
+     * the board; when the port opens again they arrive as if typed now - into
+     * whatever is reading it then, a login or a root shell (20 Nov 2026).  A
+     * program that forwards a client's bytes calls this when that client goes.
+     * An older kernel answers -AG_ENOTSUP; one USB packet already handed to
+     * the controller cannot be called back either way.
+     */
+    AG_IOC_USBCDC_DISCARD = AG_IOC(AG_DEV_CHAR, 3),
+    /*
      * The largest block this converter can actually serve, in frames
      * (arg uint32_t).  Not a preference - a limit.
      *

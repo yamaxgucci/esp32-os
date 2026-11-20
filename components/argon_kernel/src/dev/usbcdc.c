@@ -62,6 +62,9 @@ static ag_err_t usbcdc_ioctl(ag_device_t *dev, uint32_t cmd, void *arg,
 {
     (void)dev;
 
+    if (cmd == AG_IOC_USBCDC_DISCARD) {
+        return ag_port_usbdev_cdc_discard();
+    }
     if (cmd != AG_IOC_USBCDC_STATUS) {
         return -AG_ENOTSUP;
     }

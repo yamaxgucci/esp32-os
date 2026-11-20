@@ -99,6 +99,8 @@ ag_err_t ag_port_usbdev_send(ag_usbhid_kind_t kind, const uint8_t *rep,
 int32_t  ag_port_usbdev_cdc_read(void *buf, uint32_t len);
 int32_t  ag_port_usbdev_cdc_write(const void *buf, uint32_t len);
 ag_err_t ag_port_usbdev_cdc_status(ag_port_usbdev_cdc_status_t *out);
+/* Drop what was written and the far machine has not taken (AG_IOC_USBCDC_DISCARD). */
+ag_err_t ag_port_usbdev_cdc_discard(void);
 
 #endif /* AG_PORT_HAS_USB_CDC */
 
