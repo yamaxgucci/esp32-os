@@ -887,6 +887,32 @@ static void kvm_addr_line(const kvm_t *k, const char *ip, char *out, size_t cap)
     }
 }
 
+/*
+ * The id a phone types on the relay's page, always on the glass: a person at
+ * the page who does not remember it looks at the board (20 Nov 2026).  A board
+ * with no relay set says so, rather than leaving the line empty and the person
+ * wondering where the id went.
+ */
+static void id_line(const kvm_t *k, char *out, size_t cap, bool small)
+{
+    if (!k->use_relay || k->eff_id[0] == 0) {
+        (void)snprintf(out, cap, small ? "id: no relay" : "id: none - no relay set");
+    } else if (k->id_busy) {
+        (void)snprintf(out, cap, small ? "id TAKEN: %s" : "id TAKEN by another board: %s",
+                       k->eff_id);
+    } else {
+        (void)snprintf(out, cap, "id %s", k->eff_id);
+    }
+}
+
+static uint32_t id_colour(const kvm_t *k)
+{
+    if (!k->use_relay || k->eff_id[0] == 0) {
+        return 0x9AA5AD;
+    }
+    return k->id_busy ? 0xFF5040 : 0xFFFFFF;
+}
+
 static void kvm_screen(kvm_t *k)
 {
     uint32_t   addr = 0;
@@ -949,13 +975,10 @@ static void kvm_screen(kvm_t *k)
             ag_gfx_fill_circle((int16_t)(s_pw - 10), 9, 4,
                                dot_colour(k, ready, phone));
             s_marq_y = -1;
-            if (k->use_relay && k->eff_id[0] != 0) {
+            {
                 char idl[64];
-                (void)snprintf(idl, sizeof(idl), k->id_busy ? "id TAKEN: %s"
-                                                            : "id %s",
-                               k->eff_id);
-                ag_gfx_text(4, 20, idl, k->id_busy ? 0xFF5040 : 0xFFFFFF,
-                            AG_GFX_TRANS);
+                id_line(k, idl, sizeof(idl), true);
+                ag_gfx_text(4, 20, idl, id_colour(k), AG_GFX_TRANS);
             }
             if (ready) {
                 char addr_l[160];
@@ -980,13 +1003,10 @@ static void kvm_screen(kvm_t *k)
     ag_gfx_clear(0x001018);
     ag_gfx_text(10, 12, "ArgonOS  KVM", 0x33CCFF, AG_GFX_TRANS);
     s_marq_y = -1;
-    if (k->use_relay && k->eff_id[0] != 0) {
+    {
         char idl[64];
-        (void)snprintf(idl, sizeof(idl),
-                       k->id_busy ? "id TAKEN by another board: %s" : "id %s",
-                       k->eff_id);
-        ag_gfx_text(10, 36, idl, k->id_busy ? 0xFF5040 : 0xFFFFFF,
-                    AG_GFX_TRANS);
+        id_line(k, idl, sizeof(idl), false);
+        ag_gfx_text(10, 36, idl, id_colour(k), AG_GFX_TRANS);
     }
     if (ready) {
         ag_gfx_text(10, 92, phone ? "phone linked" : "open on the phone",
