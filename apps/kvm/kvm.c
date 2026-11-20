@@ -1731,8 +1731,11 @@ static void handle_update(kvm_t *k, ag_handle_t c, size_t n)
 
     static uint8_t buf[2048];
     const char    *body = end + 4;
-    bool           ok = upd_write(&u, body, n - (size_t)(body - k->req));
-    uint32_t       last = ag_millis();
+    const size_t   inreq = n - (size_t)(body - k->req);
+    bool           ok = upd_write(&u, body, inreq);
+    const uint32_t t0 = ag_millis();
+    uint32_t       last = t0;
+    int32_t        why = 0; /* what ended the transfer early, for the answer */
     while (ok && u.got < u.size) {
         const int32_t r = ag_net_recv(c, buf, sizeof(buf));
         if (r > 0) {
@@ -1745,11 +1748,21 @@ static void handle_update(kvm_t *k, ag_handle_t c, size_t n)
             ag_delay(2);
             continue;
         }
+        why = r;
         ok = false; /* the link died, or the relay went quiet */
     }
 
-    char msg[160];
+    char msg[200];
     ok = upd_finish(&u, ok, msg, sizeof(msg));
+    if (!ok) {
+        /* Say why on the answer line itself: it is the one thing the person
+         * pushing reads (20 Nov 2026: "UPD FAIL app 0/N" said nothing more). */
+        const size_t ml = strlen(msg);
+        const size_t cut = (ml >= 2 && msg[ml - 2] == '\r') ? ml - 2 : ml;
+        (void)snprintf(msg + cut, sizeof(msg) - cut,
+                       " (recv %d after %u ms, %u bytes with the header)\r\n",
+                       (int)why, (unsigned)(ag_millis() - t0), (unsigned)inreq);
+    }
     upd_reply(c, msg);
     if (ok) {
         ag_delay(500); /* let the answer leave before the radio goes down */
