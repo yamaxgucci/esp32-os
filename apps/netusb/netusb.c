@@ -39,9 +39,13 @@
  *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
  */
+/* Nothing here works without api->usbnet: firmware older than 0.80 refuses
+ * the image by version, and the shop offers it only to boards that have it,
+ * instead of it installing and saying "no USB network card". */
+#define AG_APP_ABI_MINOR 80u
 #include <argon/argon.h>
 
-AG_APP("NETUSB", "1.1", "argon", 0);
+AG_APP("NETUSB", "1.2", "argon", 0);
 
 /* ---- small string work ---------------------------------------------------- */
 
