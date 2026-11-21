@@ -1804,6 +1804,41 @@ static inline ag_err_t ag_usbd_status(ag_usbd_status_t *out)
     return g_ag_api->usbd->status(out);
 }
 
+/* ---- the board as a USB network card (ABI 0.80+) ------------------------ */
+
+/*
+ * api->usbnet is NULL unless the build has CONFIG_ARGON_USB_NET, and absent
+ * from a kernel older than 0.80 - both read as -AG_ENOSYS here.  start() moves
+ * the console onto the device's own serial port (a new COM port on the
+ * computer), so the shell survives the session and `netusb off` can end it.
+ */
+static inline const ag_usbnet_api_t *ag_usbnet__api(void)
+{
+    return AG__QUIET(AG__HAS(g_ag_api, usbnet) ? g_ag_api->usbnet : NULL);
+}
+static inline bool ag_usbnet_available(void) { return ag_usbnet__api() != NULL; }
+static inline ag_err_t ag_usbnet_start(void)
+{
+    const ag_usbnet_api_t *u = ag_usbnet__api();
+    return (u == NULL) ? -AG_ENOSYS : u->start();
+}
+static inline ag_err_t ag_usbnet_stop(void)
+{
+    const ag_usbnet_api_t *u = ag_usbnet__api();
+    return (u == NULL) ? -AG_ENOSYS : u->stop();
+}
+static inline ag_err_t ag_usbnet_status(ag_usbnet_status_t *out)
+{
+    const ag_usbnet_api_t *u = ag_usbnet__api();
+    return (u == NULL) ? -AG_ENOSYS : u->status(out);
+}
+/* Join a network and remember it, as `wifi connect` does. */
+static inline ag_err_t ag_usbnet_join(const char *ssid, const char *pass)
+{
+    const ag_usbnet_api_t *u = ag_usbnet__api();
+    return (u == NULL || u->join == NULL) ? -AG_ENOSYS : u->join(ssid, pass);
+}
+
 /* ---- crypto (ABI 0.71) --------------------------------------------------- */
 /*
  * Ed25519 (RFC 8032) and SHA-256/SHA-512 (FIPS 180-4), done by the kernel.

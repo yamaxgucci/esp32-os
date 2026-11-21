@@ -77,3 +77,32 @@ CONFIG_ARGON_DEV_MAX=56
 CONFIG_ARGON_APP_ARENA_KB=16
 CONFIG_ARGON_APP_ARENA_PSRAM=y
 CONFIG_ARGON_APP_ARENA_PSRAM_KB=256
+
+# The board as a USB network card for a PC whose cable is its Wi-Fi station
+# (usbnet_hw.c, NETUSB.AXE).  A session an application starts, not a boot-time
+# device: until `netusb` runs, the USB is the USB-Serial-JTAG console as before,
+# and for the session the console moves onto the device's own serial port.
+# Costs TinyUSB in the image; ~38 KB of internal RAM only while it runs.
+CONFIG_ARGON_USB_NET=y
+# TinyUSB is compiled with esp_tinyusb's tusb_config.h, so its classes are
+# chosen here: the console's CDC-ACM and nothing else (the NCM function is the
+# port's own class driver).  The transmit FIFO holds a screenful of console
+# output with its escapes; the receive side only what a person types.
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+CONFIG_TINYUSB_CDC_RX_BUFSIZE=256
+CONFIG_TINYUSB_CDC_TX_BUFSIZE=2048
+CONFIG_TINYUSB_CDC_EP_BUFSIZE=64
+CONFIG_TINYUSB_MSC_ENABLED=n
+CONFIG_TINYUSB_HID_COUNT=0
+CONFIG_TINYUSB_VENDOR_COUNT=0
+# The controller's buffer DMA, not the CPU ("slave"), and measured both ways
+# on this board (21 Nov 2026).  In slave mode a download through the adapter
+# stopped for good after 4-8 MB: one block handed to the controller never
+# completed, the stack agreeing the endpoint was busy - three runs, three
+# stops.  With DMA, five 8 MB downloads back to back at 850-900 KB/s.  The KVM
+# dongle chose slave because DMA gave it stale bytes on the way IN to the board
+# (sdkconfig.esp32s3.kvm); here 300 KB uploads echoed back byte for byte, and
+# a block that arrived wrong would not parse - `netusb` counts those.
+CONFIG_TINYUSB_MODE_DMA=y
+# CONFIG_TINYUSB_MODE_SLAVE is not set

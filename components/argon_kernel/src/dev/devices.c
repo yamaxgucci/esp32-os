@@ -732,6 +732,19 @@ ag_err_t ag_devices_start_radios(void)
      */
     ag_port_mem_keep(false);
 #endif
+#if AG_PORT_WIFI_HAS_AP /* where the power is kept, and ap_tune exists */
+    /*
+     * The transmitter's power before the radio first speaks, not only when a
+     * point goes up.  `wifi power` keeps it in [ap] txpower, and only the
+     * point's branch below read it back - so a board told to join a network
+     * at boot joined it at the driver's full 19.5 dBm.  On the S3-Zero behind
+     * a USB hub that is a brownout at the first association and a reboot
+     * loop with no console (21 Nov 2026); the board that asked for 11 dBm had
+     * asked for exactly this not to happen.  The station start applies it.
+     */
+    ag_port_wifi_ap_tune(ag_cfg_get_int(ag_sysconfig(), "ap.beacon_ms", 0),
+                         ag_cfg_get_int(ag_sysconfig(), "ap.txpower", 0));
+#endif
     if (want_net) {
         err = ag_net_init();
         if (err != AG_OK && err != -AG_ENOSYS) {

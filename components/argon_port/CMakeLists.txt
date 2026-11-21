@@ -253,6 +253,22 @@ if(CONFIG_ARGON_USB_DEVICE)
     target_link_libraries(${COMPONENT_LIB} PRIVATE ${tusb_lib})
 endif()
 
+# The USB network card (CONFIG_ARGON_USB_NET, usbnet_hw.c): TinyUSB's device
+# stack driven bare - the port owns the PHY, the task and every descriptor, and
+# registers its own NCM class driver - but compiled with esp_tinyusb's
+# tusb_config.h, because esp_tinyusb is in every S3 build and always injects
+# that file into the tinyusb library.  A second config pushed in from here
+# cannot be: the library target does not exist yet when this file runs ("not
+# built by this project"), and two configs would disagree anyway.  So the
+# classes are chosen in sdkconfig (CONFIG_TINYUSB_CDC_*), and this links
+# esp_tinyusb only for its headers - its own code is never referenced.
+if(CONFIG_ARGON_USB_NET)
+    idf_component_get_property(usb_phy_lib usb COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ${usb_phy_lib})
+    idf_component_get_property(tusb_lib espressif__esp_tinyusb COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ${tusb_lib})
+endif()
+
 # USB device (CONFIG_ARGON_USB_MSC): the OTG peripheral as a mass-storage DEVICE
 # for the card-reader application (usbd_hw.c).  Bare TinyUSB, not esp_tinyusb -
 # see main/idf_component.yml for why.  The `usb` component supplies the PHY API

@@ -64,6 +64,8 @@
 #include <argon/port/wifi.h>
 #include <argon/port/camera.h>
 #include <argon/port/usbd.h>
+#include <argon/port/usbnet.h>
+#include <argon/port/uart.h> /* AG_PORT_UART_CONSOLE, and JTAG or not */
 #include <argon/port/flash.h>
 /* api->crypto: Ed25519 and the two hashes, from components/argon_crypto. */
 #include <argon/crypto.h>
@@ -1963,6 +1965,76 @@ static const ag_usbd_api_t k_usbd = {
 };
 #endif /* AG_PORT_HAS_USBD */
 
+#if AG_PORT_HAS_USBNET
+/*
+ * The USB network card, ABI 0.80.  The port owns the device, the radio's frames
+ * and the PHY; this wrapper owns the console endpoint, the one thing that is
+ * neither's.  Unlike the card reader, the console does not go dark: the device
+ * carries a serial port, and the console is attached to it for the session -
+ * so `netusb off` is typed into the very console the session moved.
+ *
+ * On a board whose console is the native USB-Serial-JTAG, that endpoint is
+ * detached before the port takes the PHY and attached again after stop() has
+ * given it back.  On a board whose console is a UART, the UART stays and the
+ * device's port is a second endpoint beside it.
+ */
+static int32_t usbnet_con_write(void *ctx, const char *data, size_t len)
+{
+    (void)ctx;
+    return ag_port_usbnet_con_write(data, (uint32_t)len);
+}
+
+static int32_t usbnet_con_read(void *ctx, uint8_t *buf, size_t len)
+{
+    (void)ctx;
+    return ag_port_usbnet_con_read(buf, (uint32_t)len);
+}
+
+static const ag_con_transport_t k_usbnet_con = {
+    .name = "usbnet",
+    .write = usbnet_con_write,
+    .read = usbnet_con_read,
+};
+
+static int s_usbnet_con; /* the endpoint's ctx: only its address matters */
+
+static ag_err_t api_usbnet_start(void)
+{
+#ifdef AG_PORT_UART_JTAG
+    ag_uart_console_detach(AG_PORT_UART_CONSOLE);
+#endif
+    const ag_err_t err = ag_port_usbnet_start();
+    if (err != AG_OK) {
+#ifdef AG_PORT_UART_JTAG
+        (void)ag_uart_console_attach(AG_PORT_UART_CONSOLE, 115200);
+#endif
+        return err;
+    }
+    (void)ag_console_attach(&k_usbnet_con, &s_usbnet_con);
+    return AG_OK;
+}
+
+static ag_err_t api_usbnet_stop(void)
+{
+    ag_console_detach(&s_usbnet_con);
+    const ag_err_t err = ag_port_usbnet_stop();
+#ifdef AG_PORT_UART_JTAG
+    /* Even if the teardown half-failed: a console that does not come back is
+     * the one failure nobody can recover from without a power cycle. */
+    (void)ag_uart_console_attach(AG_PORT_UART_CONSOLE, 115200);
+#endif
+    return err;
+}
+
+static const ag_usbnet_api_t k_usbnet = {
+    .size = sizeof(ag_usbnet_api_t),
+    .start = api_usbnet_start,
+    .stop = api_usbnet_stop,
+    .status = ag_port_usbnet_status,
+    .join = ag_shell_wifi_join,
+};
+#endif /* AG_PORT_HAS_USBNET */
+
 /* ----------------------------------------------------------------------- */
 /* cfg - read the system/board configuration (SYSTEM.CFG + BOARD.CFG).      */
 /*                                                                          */
@@ -2108,6 +2180,11 @@ static const ag_api_t k_api = {
     .crypto = &ag_crypto_api_impl,
 #else
     .crypto = NULL,
+#endif
+#if AG_PORT_HAS_USBNET
+    .usbnet = &k_usbnet,
+#else
+    .usbnet = NULL,
 #endif
 };
 

@@ -25,11 +25,22 @@
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #if AG_PORT_WIFI_HAS_AP
 #include "lwip/inet.h" /* ntohl, for the point's own address in ap_status */
 #endif
 
 #include "net_hw.h"
+
+#if defined(CONFIG_ARGON_USB_NET) && CONFIG_ARGON_USB_NET
+#include "esp_private/wifi.h" /* the station's frames, raw, for usbnet_hw.c */
+#include "esp_wifi_netif.h"
+#include "wifi_divert.h"
+#define AG_WIFI_DIVERT 1
+#else
+#define AG_WIFI_DIVERT 0
+#endif
 
 /* What the radio is doing, kept here because nothing above wants to know. */
 static volatile ag_wifi_state_t s_state = AG_WIFI_OFF;
@@ -216,6 +227,102 @@ static void share_the_way_out(void) {}
 static void stop_sharing(void) {}
 #endif
 
+#if AG_WIFI_DIVERT
+/*
+ * The station's frames lent to a computer at the end of a USB cable
+ * (usbnet_hw.c).  While lent, this board's own IP stack hears nothing on the
+ * station: the computer uses the station's MAC address as its own, and two
+ * stacks behind one address would be one lease from the router for both.
+ *
+ * The driver keeps one receive callback per interface, and the netif's default
+ * handler puts its own back on every association - so the divert is applied
+ * again on STA_CONNECTED, from on_wifi_event, which runs after the default
+ * handlers (they are registered for that one event, it for any; esp_event
+ * calls the specific ones first).
+ */
+static volatile ag_port_wifi_frame_fn s_divert_frame;
+static volatile ag_port_wifi_link_fn  s_divert_link;
+static volatile bool                  s_divert_on; /* lent right now      */
+
+static esp_err_t divert_rx(void *buffer, uint16_t len, void *eb)
+{
+    const ag_port_wifi_frame_fn fn = s_divert_frame;
+    if (fn == NULL) {
+        /* Given back between the driver's call and this one: the netif's. */
+        if (s_sta_netif != NULL) {
+            return esp_netif_receive(s_sta_netif, buffer, len, eb);
+        }
+    } else {
+        fn(buffer, len);
+    }
+    esp_wifi_internal_free_rx_buffer(eb);
+    return ESP_OK;
+}
+
+static void divert_apply(void)
+{
+    if (s_divert_frame != NULL) {
+        (void)esp_wifi_internal_reg_rxcb(WIFI_IF_STA, divert_rx);
+    } else if (s_sta_netif != NULL) {
+        (void)esp_wifi_register_if_rxcb(esp_netif_get_io_driver(s_sta_netif),
+                                        esp_netif_receive, s_sta_netif);
+    }
+}
+
+static bool sta_associated(void)
+{
+    wifi_ap_record_t ap;
+    return esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+}
+
+ag_err_t ag_port_wifi_sta_divert(ag_port_wifi_frame_fn frame,
+                                 ag_port_wifi_link_fn link)
+{
+    if (frame != NULL && (s_state == AG_WIFI_OFF || s_sta_netif == NULL)) {
+        return -AG_ENODEV;
+    }
+    s_divert_link = link;
+    s_divert_frame = frame;
+    s_divert_on = (frame != NULL);
+    if (s_state != AG_WIFI_OFF) {
+        divert_apply();
+    }
+    if (link != NULL) {
+        link(s_state != AG_WIFI_OFF && sta_associated());
+    }
+    return AG_OK;
+}
+
+ag_err_t ag_port_wifi_sta_send(const void *frame, uint16_t len)
+{
+    if (frame == NULL || len < 14u) {
+        return -AG_EINVAL;
+    }
+    if (s_state != AG_WIFI_JOINED) {
+        return -AG_ENODEV;
+    }
+    const int rc = esp_wifi_internal_tx(WIFI_IF_STA, (void *)frame, len);
+    if (rc == ESP_OK) {
+        return AG_OK;
+    }
+    return (rc == ESP_ERR_NO_MEM || rc == ESP_ERR_WIFI_TX_DISALLOW)
+               ? -AG_EAGAIN
+               : -AG_EIO;
+}
+
+static void divert_link(bool up)
+{
+    const ag_port_wifi_link_fn fn = s_divert_link;
+    if (fn != NULL) {
+        fn(up);
+    }
+}
+#else
+static const bool s_divert_on = false;
+static void divert_apply(void) {}
+static void divert_link(bool up) { (void)up; }
+#endif
+
 static void on_sta_got_ip(void *arg, esp_event_base_t base, int32_t id,
                           void *data)
 {
@@ -301,6 +408,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id,
 
     case WIFI_EVENT_STA_CONNECTED:
         s_state = AG_WIFI_JOINED;
+        if (AG_WIFI_DIVERT && s_divert_on) {
+            divert_apply(); /* the default handler just took the frames back */
+            divert_link(true);
+        }
         break;
 
     case WIFI_EVENT_STA_DISCONNECTED: {
@@ -315,6 +426,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id,
                      (int)ev->reason, (int)ev->rssi);
         }
         ag_port_net_link_down();
+        divert_link(false);
         if (s_want_join && !s_scanning && !s_switching) {
             s_state = AG_WIFI_JOINING;
             s_attempts++;
@@ -480,6 +592,8 @@ ag_err_t ag_port_wifi_stop(void)
 
     (void)esp_wifi_disconnect();
     ag_port_net_link_down();
+    divert_link(false); /* the divert itself stays: it is applied again on the
+                         * next association, whatever netif that radio has */
     (void)esp_wifi_stop();
     if (esp_wifi_deinit() != ESP_OK) {
         return -AG_EIO;
@@ -516,16 +630,26 @@ ag_err_t ag_port_wifi_scan(ag_port_wifi_ap_t *out, uint32_t max,
     /*
      * Scanning while an association is in flight makes the radio leave the
      * channel it is trying to associate on, and the attempt fails with a
-     * reason code that says nothing about the real cause.  Say no instead.
+     * reason code that says nothing about the real cause.  So the attempts
+     * are paused for the scan rather than the scan refused: a board retrying
+     * a network that is gone retries for ever, and refusing meant it could
+     * never be shown another one - the page on the USB wire (NETUSB.AXE)
+     * listed no networks at exactly the moment it was opened to pick one
+     * (21 Nov 2026).  s_scanning keeps the disconnect handler from
+     * reconnecting; the retry resumes after the scan.
      */
-    if (s_state == AG_WIFI_JOINING) {
-        return -AG_EBUSY;
-    }
-
+    const bool paused = (s_state == AG_WIFI_JOINING);
     s_scanning = true;
+    if (paused) {
+        (void)esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(100)); /* let the attempt end */
+    }
     const esp_err_t err = esp_wifi_scan_start(NULL, true); /* blocking */
     if (err != ESP_OK) {
         s_scanning = false;
+        if (paused && s_want_join) {
+            (void)esp_wifi_connect();
+        }
         return -AG_EIO;
     }
 
@@ -548,6 +672,9 @@ ag_err_t ag_port_wifi_scan(ag_port_wifi_ap_t *out, uint32_t max,
     }
     if (esp_wifi_scan_get_ap_records(&got, recs) != ESP_OK) {
         s_scanning = false;
+        if (paused && s_want_join) {
+            (void)esp_wifi_connect();
+        }
         return -AG_EIO;
     }
 
@@ -562,6 +689,11 @@ ag_err_t ag_port_wifi_scan(ag_port_wifi_ap_t *out, uint32_t max,
     }
 
     s_scanning = false;
+    if (paused && s_want_join) {
+        s_state = AG_WIFI_JOINING;
+        s_attempts++;
+        (void)esp_wifi_connect(); /* the retry, where it left off */
+    }
     return AG_OK;
 }
 

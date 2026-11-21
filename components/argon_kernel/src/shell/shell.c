@@ -3035,6 +3035,126 @@ static ag_err_t cfg_ensure_wifi(const char *ssid, const char *pass,
              (pass != NULL) ? pass : "", pinned);
     return cfg_replace_section("wifi", body);
 }
+
+/*
+ * The key written down for `ssid`, read from SYSTEM.CFG itself - not from the
+ * configuration in memory, which is the file as it was at boot.  A `wifi
+ * connect` since then has rewritten the file and not the memory, so asking the
+ * memory "the key for the network already written down" answered with the
+ * network of the boot: on 21 Nov 2026 a join with no key, from the page on the
+ * USB wire, found the boot's network under the old name, joined with an empty
+ * key and wrote the empty key back over the real one.  True and the key in
+ * `out` when the file names this network.
+ */
+typedef struct {
+    bool   in_wifi;
+    char   ssid[33];
+    char   pass[65];
+} wifi_saved_t;
+
+static void cfg_value(const char *line, size_t len, const char *key,
+                      char *out, size_t cap)
+{
+    size_t i = 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    const size_t kl = strlen(key);
+    if (len - i < kl || strncmp(line + i, key, kl) != 0) {
+        return;
+    }
+    i += kl;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    if (i >= len || line[i] != '=') {
+        return;
+    }
+    i++;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    size_t end = len;
+    while (end > i && (line[end - 1] == ' ' || line[end - 1] == '\t')) {
+        end--;
+    }
+    size_t n = end - i;
+    if (n + 1u > cap) {
+        n = cap - 1u;
+    }
+    memcpy(out, line + i, n);
+    out[n] = '\0';
+}
+
+static ag_err_t wifi_saved_line(void *ctx, const char *line, size_t len,
+                                bool cut, bool more)
+{
+    (void)more;
+    wifi_saved_t *w = (wifi_saved_t *)ctx;
+    if (cut) {
+        return AG_OK;
+    }
+    if (cfg_line_starts_section(line, len)) {
+        w->in_wifi = cfg_line_is_section(line, len, "wifi", 4);
+        return AG_OK;
+    }
+    if (w->in_wifi) {
+        cfg_value(line, len, "ssid", w->ssid, sizeof(w->ssid));
+        cfg_value(line, len, "pass", w->pass, sizeof(w->pass));
+    }
+    return AG_OK;
+}
+
+static bool wifi_saved_key(const char *ssid, char *out, size_t cap)
+{
+    wifi_saved_t w;
+    memset(&w, 0, sizeof(w));
+    const ag_handle_t in = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_RDONLY);
+    if (in < 0) {
+        return false;
+    }
+    (void)cfg_each_line(in, wifi_saved_line, &w);
+    (void)ag_vfs_close(in);
+    if (w.ssid[0] == '\0' || ag_path_icmp(w.ssid, ssid) != 0) {
+        memset(&w, 0, sizeof(w));
+        return false;
+    }
+    snprintf(out, cap, "%s", w.pass);
+    memset(&w, 0, sizeof(w));
+    return true;
+}
+
+ag_err_t ag_shell_wifi_join(const char *ssid, const char *pass)
+{
+    if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > 32u ||
+        (pass != NULL && strlen(pass) > 64u)) {
+        return -AG_EINVAL;
+    }
+    /* The same rule as `wifi connect` with no key: the one written down,
+     * and only for the network it was written down for. */
+    static char saved[65];
+    if (pass == NULL || pass[0] == '\0') {
+        pass = wifi_saved_key(ssid, saved, sizeof(saved)) ? saved : "";
+    }
+    const ag_err_t err = ag_netprov_wifi_connect(ssid, pass, NULL);
+    if (err != AG_OK) {
+        return err;
+    }
+    const ag_err_t cerr = cfg_ensure_wifi(ssid, pass, NULL);
+    if (cerr != AG_OK) {
+        ag_log(AG_LOG_WARN, "wifi", "SYSTEM.CFG: %d (joining anyway)",
+               (int)cerr);
+    }
+    ag_log(AG_LOG_INFO, "wifi", "joining %s", ssid);
+    return AG_OK;
+}
+#else
+ag_err_t ag_shell_wifi_join(const char *ssid, const char *pass)
+{
+    (void)ssid;
+    (void)pass;
+    return -AG_ENOSYS;
+}
 #endif
 
 #if AG_PORT_WIFI_HAS_AP
@@ -3978,10 +4098,12 @@ static int cmd_wifi(int argc, char **argv)
          * out loud again, on a screen, in a room with people in it.
          */
         const char *pass = args[1];
+        static char saved[65];
         if (pass == NULL) {
-            const char *known = ag_cfg_get(ag_sysconfig(), "wifi.ssid", NULL);
-            if (known != NULL && ag_path_icmp(known, ssid) == 0) {
-                pass = ag_cfg_get(ag_sysconfig(), "wifi.pass", "");
+            /* From the file, not the boot's copy in memory: see
+             * wifi_saved_key. */
+            if (wifi_saved_key(ssid, saved, sizeof(saved))) {
+                pass = saved;
                 ag_console_puts("using the key in SYSTEM.CFG\n");
             } else {
                 pass = "";

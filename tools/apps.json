@@ -33,6 +33,10 @@
       "out": "USBMSC.AXE", "group": "core",
       "_note": "The board as a USB card reader, stage 1 read-only.  Started by an operator command, takes the board's one USB port away from the console for the session, and ends on a host eject/unplug or a timeout - never a typed command, because there is no console while it runs.  Needs CONFIG_ARGON_USB_MSC in the firmware.",
       "src": ["apps/usbmsc/usbmsc.c"] },
+    {
+      "out": "NETUSB.AXE", "group": "core",
+      "_note": "The board as a USB network card for a PC whose cable is the board's Wi-Fi station (CDC-NCM; no driver to install on Windows 10/11, Linux, macOS).  The console moves onto the device's own serial port for the session, so `netusb off` is typed there.  Needs CONFIG_ARGON_USB_NET in the firmware (argon target esp32s3-zero).",
+      "src": ["apps/netusb/netusb.c"] },
     { "out": "DEVS.AXE", "group": "core", "src": ["apps/devs/devs.c"] },
     { "out": "DEVPOKE.AXE", "group": "core", "src": ["apps/devpoke/devpoke.c"] },
     {

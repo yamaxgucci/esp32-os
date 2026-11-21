@@ -545,9 +545,13 @@ extern "C" {
  * 0.79 proc->then (10 Nov 2026): a command line the caller's slot runs after
  *      the caller has ended - so a launcher need not stay in memory under
  *      what it launched.  APPENDED past migrate_restore.
+ *
+ * 0.80 api->usbnet (21 Nov 2026): the board as a USB network card for a PC,
+ *      its cable the board's Wi-Fi station (NETUSB.AXE).  APPENDED past crypto;
+ *      NULL in every build without CONFIG_ARGON_USB_NET.
  */
 #define AG_ABI_MAJOR 0u
-#define AG_ABI_MINOR 79u
+#define AG_ABI_MINOR 80u
 
 /* ------------------------------------------------------------------------ */
 /* Basic types                                                              */
@@ -684,6 +688,11 @@ enum ag_errno {
 #define AG_SINCE_79 AG__LATE(79)
 #else
 #define AG_SINCE_79
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 80
+#define AG_SINCE_80 AG__LATE(80)
+#else
+#define AG_SINCE_80
 #endif
 
 /*
@@ -4161,6 +4170,87 @@ typedef struct ag_usbd_api {
 } ag_usbd_api_t;
 
 /* ------------------------------------------------------------------------ */
+/* usbnet - the board as a USB network card for a PC (ABI 0.80)              */
+/* ------------------------------------------------------------------------ */
+/*
+ * The board plugged into a computer is a wired network adapter over there
+ * (CDC-NCM: Windows 10 and 11, Linux and macOS have the driver), and what is
+ * behind the adapter is this board's Wi-Fi station.  Frames pass both ways
+ * untouched, so the computer takes its address from the network the board
+ * joined, as if it were plugged into that router.  USB has no class for a
+ * wireless adapter - every Wi-Fi stick needs a vendor driver - and an Ethernet
+ * one needs none, which is why the network is chosen on the board (`wifi scan`,
+ * `wifi connect`) and the computer sees only a cable that is in or out.
+ *
+ * The session takes the board's one USB port from the USB-Serial-JTAG console,
+ * and the console moves onto a serial port the same device publishes beside
+ * the adapter, so the shell is still there - on a new COM port.  Opening that
+ * port at 1200 baud restarts the chip into its ROM download mode, which is how
+ * a board whose USB is now a network card is flashed without its BOOT button.
+ *
+ * While the session runs, the station belongs to the computer: frames for it
+ * go down the USB and none reach this board's own IP stack (the two would share
+ * one MAC address, and a router keeps one lease per address).  The board's own
+ * network services are therefore unreachable over the station until stop().
+ */
+typedef struct {
+    bool     up;        /* the session runs: the PHY is ours, not the console's */
+    bool     host;      /* a computer has enumerated and configured the device  */
+    bool     card;      /* that computer has the network adapter switched on    */
+    bool     link;      /* the adapter's cable is "in": the station associated  */
+    bool     console;   /* a program over there has the serial port open        */
+    uint8_t  mac[6];    /* the adapter's address - the station's                */
+    uint32_t to_air;     /* frames from the computer sent on the radio           */
+    uint32_t to_air_drop;/* ... refused: no network, or the radio's queue full   */
+    uint32_t to_usb;     /* frames from the radio passed to the computer         */
+    uint32_t to_usb_drop;/* ... dropped: adapter off, or the USB not keeping up  */
+    uint32_t bad_blocks; /* transfer blocks from the computer that did not parse */
+    /* The USB side of "to USB", for when it stops: blocks sent, transfers the
+     * stack refused to start, blocks waiting, whether one is out and whether
+     * the stack agrees, and how often the computer switched the adapter. */
+    uint32_t in_blocks;
+    uint32_t in_refused;
+    uint8_t  in_waiting;
+    bool     in_busy;
+    bool     in_ep_busy;
+    uint8_t  alt_sets;
+    /* The board's own address on the USB side - 192.168.7.1, where a page
+     * can be served whatever the radio is doing - or zeros when it has none.
+     * While no network is joined the board also hands the computer an
+     * address of its own (192.168.7.2-20); once one is, the computer's
+     * address comes from the router and 192.168.7.1 still answers. */
+    uint8_t  page_ip[4];
+} ag_usbnet_status_t;
+
+typedef struct ag_usbnet_api {
+    uint32_t size;
+
+    /*
+     * Take the USB from the console, become the adapter plus its serial port,
+     * and move the console onto that port.  Does not join a network: the
+     * adapter's cable follows the station.  -AG_EBUSY when already up,
+     * -AG_ENODEV when the radio is off (`wifi on` first).
+     */
+    ag_err_t (*start)(void);
+
+    /* Give the station's frames back, tear the device down, and put the
+     * console back on USB-Serial-JTAG.  A no-op when not up. */
+    ag_err_t (*stop)(void);
+
+    ag_err_t (*status)(ag_usbnet_status_t *out);
+
+    /*
+     * Join a network and remember it in SYSTEM.CFG, exactly as `wifi connect`
+     * does - the page that chooses the network is a second front end to the
+     * same setting, so it writes it the same way rather than an application
+     * being given the system's file.  `pass` NULL or "" on the network already
+     * written down means its key.  Returns when the attempt has started; the
+     * station's state says how it went.
+     */
+    ag_err_t (*join)(const char *ssid, const char *pass);
+} ag_usbnet_api_t;
+
+/* ------------------------------------------------------------------------ */
 /* Root table                                                               */
 
 /* ------------------------------------------------------------------------ */
@@ -4363,6 +4453,10 @@ typedef struct ag_api {
     /* ABI 0.71+: the maths a signature needs, in the kernel rather than in
      * every image that checks one.  NULL unless CONFIG_ARGON_ENABLE_CRYPTO. */
     const ag_crypto_api_t *crypto AG_SINCE_71;
+
+    /* ABI 0.80+: the board as a USB network card whose cable is its Wi-Fi.
+     * NULL unless CONFIG_ARGON_USB_NET (off by default) - probe with AG_HAS. */
+    const ag_usbnet_api_t *usbnet AG_SINCE_80;
 } ag_api_t;
 /* ------------------------------------------------------------------------ */
 /* Executable image header                                                  */

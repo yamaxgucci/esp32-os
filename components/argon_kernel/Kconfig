@@ -720,6 +720,35 @@ menu "ArgonOS"
             verifiable in QEMU, which models no USB device - the gate is the
             board.
 
+    config ARGON_USB_NET
+        bool "USB device: a network card for a PC, its cable the Wi-Fi"
+        # Every exclusion on this side only: the others' dependencies on this
+        # symbol would make a loop.  Nothing outside Kconfig reads it, so its
+        # vanishing on a chip without OTG is harmless (see ARGON_USB_DEVICE).
+        depends on SOC_USB_OTG_SUPPORTED && ARGON_NET_WIFI
+        depends on !ARGON_USB_DEVICE && !ARGON_USB_HOST && !ARGON_USB_MSC
+        default n
+        help
+            The board plugged into a computer becomes a wired network adapter
+            there (CDC-NCM), and the adapter's cable is this board's Wi-Fi
+            station: frames pass both ways untouched, and the computer takes
+            its address from the network the board joined.  No driver is
+            installed on the computer - Windows 10 binds its own UsbNcm from a
+            Microsoft OS 2.0 descriptor, Windows 11, Linux and macOS by class.
+            USB has no class for a wireless adapter, which is why it is a wired
+            one and the network is chosen on the board (`wifi connect`).
+
+            A session, not a boot-time device: NETUSB.AXE starts it
+            (api->usbnet).  It takes the one USB PHY from the USB-Serial-JTAG
+            console and moves the console onto a serial port the same device
+            publishes, so the shell stays reachable - on a new COM port.
+            Opening that port at 1200 baud restarts the chip into its ROM
+            download mode, so the board is flashed without its BOOT button.
+
+            Costs TinyUSB and about 38 KB of internal RAM while a session runs
+            (the transfer blocks).  Not verifiable in QEMU, which models no
+            OTG peripheral - the gate is the board.
+
     config ARGON_CONSOLE_COLS
         int "Console width, characters"
         range 20 240
