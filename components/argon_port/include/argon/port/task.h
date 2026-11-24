@@ -110,4 +110,14 @@ uint32_t ag_port_task_list(ag_port_task_info_t *out, uint32_t max);
  * cheap enough to take while something is playing. */
 uint32_t ag_port_task_names(ag_port_task_info_t *out, uint32_t max);
 
+/*
+ * Whether a task may be given a stack in PSRAM now.  Such a task cannot touch
+ * flash itself (the cache goes off while flash is read or written), so the port
+ * hands its flash calls to a helper whose stack is internal - and that helper
+ * has to exist.  This makes it if it can and says whether it is there.  The
+ * kernel asks once at start, while internal memory is plentiful, and again
+ * before every PSRAM stack; a port with no such constraint answers true.
+ */
+bool ag_port_task_psram_stack_ready(void);
+
 #endif /* ARGON_PORT_TASK_H */

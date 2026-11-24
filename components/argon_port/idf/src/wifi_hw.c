@@ -15,6 +15,7 @@
 
 #if defined(CONFIG_ARGON_NET_WIFI) && CONFIG_ARGON_NET_WIFI
 
+#include <argon/port/net.h>
 #include <argon/port/wifi.h>
 
 #include <string.h>
@@ -24,11 +25,22 @@
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #if AG_PORT_WIFI_HAS_AP
 #include "lwip/inet.h" /* ntohl, for the point's own address in ap_status */
 #endif
 
 #include "net_hw.h"
+
+#if defined(CONFIG_ARGON_USB_NET) && CONFIG_ARGON_USB_NET
+#include "esp_private/wifi.h" /* the station's frames, raw, for usbnet_hw.c */
+#include "esp_wifi_netif.h"
+#include "wifi_divert.h"
+#define AG_WIFI_DIVERT 1
+#else
+#define AG_WIFI_DIVERT 0
+#endif
 
 /* What the radio is doing, kept here because nothing above wants to know. */
 static volatile ag_wifi_state_t s_state = AG_WIFI_OFF;
@@ -98,6 +110,229 @@ static wifi_mode_t desired_mode(void)
     return WIFI_MODE_STA;
 }
 
+/*
+ * Set by the board before the point goes up; 0 means the driver's default.
+ * See ag_port_wifi_ap_tune in the contract for why an audio board cares.
+ */
+static int s_ap_beacon_ms;
+static int s_ap_tx_qdbm;
+
+void ag_port_wifi_ap_tune(int beacon_ms, int tx_quarter_dbm)
+{
+    s_ap_beacon_ms = (beacon_ms >= 100 && beacon_ms <= 60000) ? beacon_ms : 0;
+    s_ap_tx_qdbm = (tx_quarter_dbm >= 8 && tx_quarter_dbm <= 80)
+                       ? tx_quarter_dbm
+                       : 0;
+}
+
+ag_err_t ag_port_wifi_tx_power_set(int quarter_dbm)
+{
+    if (quarter_dbm < 8 || quarter_dbm > 80) {
+        return -AG_EINVAL;
+    }
+    const esp_err_t e = esp_wifi_set_max_tx_power((int8_t)quarter_dbm);
+    if (e == ESP_ERR_WIFI_NOT_INIT || e == ESP_ERR_WIFI_NOT_STARTED) {
+        return -AG_ENODEV;
+    }
+    return (e == ESP_OK) ? AG_OK : -AG_EIO;
+}
+
+ag_err_t ag_port_wifi_tx_power_get(int *quarter_dbm)
+{
+    if (quarter_dbm == NULL) {
+        return -AG_EINVAL;
+    }
+    int8_t         q = 0;
+    const esp_err_t e = esp_wifi_get_max_tx_power(&q);
+    if (e == ESP_ERR_WIFI_NOT_INIT || e == ESP_ERR_WIFI_NOT_STARTED) {
+        return -AG_ENODEV;
+    }
+    if (e != ESP_OK) {
+        return -AG_EIO;
+    }
+    *quarter_dbm = (int)q;
+    return AG_OK;
+}
+
+#if defined(CONFIG_LWIP_IPV4_NAPT) && CONFIG_LWIP_IPV4_NAPT
+/* True once the point is translating, so it is not set up twice. */
+static bool s_sharing;
+
+/*
+ * What the board reaches as a station, its own clients reach through it.
+ *
+ * A point that hands out addresses and names itself the gateway is promising a
+ * way out.  Without this there is none: a phone checks, finds the promise
+ * empty, and goes back to its mobile data - and the board's own address stops
+ * existing for that phone's browser, which is exactly the fault this was
+ * written for.  A laptop, which does not care about the promise, could fetch
+ * the page from the same point at the same moment.
+ *
+ * Two halves, and both are needed.  The translation is what lets a packet from
+ * 192.168.4.x leave by the station; the name server is what lets the client
+ * ask for a host at all, and a client with a gateway and no resolver looks
+ * exactly as broken as one with neither.  The DHCP server has to be stopped to
+ * be told, so this runs when the station's address arrives rather than on
+ * every packet.
+ */
+static void share_the_way_out(void)
+{
+    if (s_ap_netif == NULL || s_sta_netif == NULL || s_sharing) {
+        return;
+    }
+    esp_netif_ip_info_t sta;
+    if (esp_netif_get_ip_info(s_sta_netif, &sta) != ESP_OK || sta.ip.addr == 0) {
+        return; /* nothing to share yet */
+    }
+
+    esp_netif_dns_info_t dns;
+    memset(&dns, 0, sizeof(dns));
+    if (esp_netif_get_dns_info(s_sta_netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
+        dns.ip.u_addr.ip4.addr != 0) {
+        /* OFFER_DNS, not 1: 1 is OFFER_ROUTER, and asking for the router
+         * again leaves the clients with a gateway and no resolver - which is
+         * exactly what a phone reads as a network that does not work. */
+        uint8_t offer = 0x02;
+        (void)esp_netif_dhcps_stop(s_ap_netif);
+        (void)esp_netif_set_dns_info(s_ap_netif, ESP_NETIF_DNS_MAIN, &dns);
+        (void)esp_netif_dhcps_option(s_ap_netif, ESP_NETIF_OP_SET,
+                                     ESP_NETIF_DOMAIN_NAME_SERVER, &offer,
+                                     sizeof(offer));
+        (void)esp_netif_dhcps_start(s_ap_netif);
+    }
+
+    const esp_err_t err = esp_netif_napt_enable(s_ap_netif);
+    if (err != ESP_OK) {
+        ESP_LOGW("wifi.ap", "no way out for the point's clients (%d)",
+                 (int)err);
+        return;
+    }
+    s_sharing = true;
+    ESP_LOGW("wifi.ap", "the point passes traffic on through %u.%u.%u.%u",
+             (unsigned)(sta.ip.addr & 0xffu),
+             (unsigned)((sta.ip.addr >> 8) & 0xffu),
+             (unsigned)((sta.ip.addr >> 16) & 0xffu),
+             (unsigned)((sta.ip.addr >> 24) & 0xffu));
+}
+
+static void stop_sharing(void)
+{
+    if (s_sharing && s_ap_netif != NULL) {
+        (void)esp_netif_napt_disable(s_ap_netif);
+    }
+    s_sharing = false;
+}
+#else
+static void share_the_way_out(void) {}
+static void stop_sharing(void) {}
+#endif
+
+#if AG_WIFI_DIVERT
+/*
+ * The station's frames lent to a computer at the end of a USB cable
+ * (usbnet_hw.c).  While lent, this board's own IP stack hears nothing on the
+ * station: the computer uses the station's MAC address as its own, and two
+ * stacks behind one address would be one lease from the router for both.
+ *
+ * The driver keeps one receive callback per interface, and the netif's default
+ * handler puts its own back on every association - so the divert is applied
+ * again on STA_CONNECTED, from on_wifi_event, which runs after the default
+ * handlers (they are registered for that one event, it for any; esp_event
+ * calls the specific ones first).
+ */
+static volatile ag_port_wifi_frame_fn s_divert_frame;
+static volatile ag_port_wifi_link_fn  s_divert_link;
+static volatile bool                  s_divert_on; /* lent right now      */
+
+static esp_err_t divert_rx(void *buffer, uint16_t len, void *eb)
+{
+    const ag_port_wifi_frame_fn fn = s_divert_frame;
+    if (fn == NULL) {
+        /* Given back between the driver's call and this one: the netif's. */
+        if (s_sta_netif != NULL) {
+            return esp_netif_receive(s_sta_netif, buffer, len, eb);
+        }
+    } else {
+        fn(buffer, len);
+    }
+    esp_wifi_internal_free_rx_buffer(eb);
+    return ESP_OK;
+}
+
+static void divert_apply(void)
+{
+    if (s_divert_frame != NULL) {
+        (void)esp_wifi_internal_reg_rxcb(WIFI_IF_STA, divert_rx);
+    } else if (s_sta_netif != NULL) {
+        (void)esp_wifi_register_if_rxcb(esp_netif_get_io_driver(s_sta_netif),
+                                        esp_netif_receive, s_sta_netif);
+    }
+}
+
+static bool sta_associated(void)
+{
+    wifi_ap_record_t ap;
+    return esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+}
+
+ag_err_t ag_port_wifi_sta_divert(ag_port_wifi_frame_fn frame,
+                                 ag_port_wifi_link_fn link)
+{
+    if (frame != NULL && (s_state == AG_WIFI_OFF || s_sta_netif == NULL)) {
+        return -AG_ENODEV;
+    }
+    s_divert_link = link;
+    s_divert_frame = frame;
+    s_divert_on = (frame != NULL);
+    if (s_state != AG_WIFI_OFF) {
+        divert_apply();
+    }
+    if (link != NULL) {
+        link(s_state != AG_WIFI_OFF && sta_associated());
+    }
+    return AG_OK;
+}
+
+ag_err_t ag_port_wifi_sta_send(const void *frame, uint16_t len)
+{
+    if (frame == NULL || len < 14u) {
+        return -AG_EINVAL;
+    }
+    if (s_state != AG_WIFI_JOINED) {
+        return -AG_ENODEV;
+    }
+    const int rc = esp_wifi_internal_tx(WIFI_IF_STA, (void *)frame, len);
+    if (rc == ESP_OK) {
+        return AG_OK;
+    }
+    return (rc == ESP_ERR_NO_MEM || rc == ESP_ERR_WIFI_TX_DISALLOW)
+               ? -AG_EAGAIN
+               : -AG_EIO;
+}
+
+static void divert_link(bool up)
+{
+    const ag_port_wifi_link_fn fn = s_divert_link;
+    if (fn != NULL) {
+        fn(up);
+    }
+}
+#else
+static const bool s_divert_on = false;
+static void divert_apply(void) {}
+static void divert_link(bool up) { (void)up; }
+#endif
+
+static void on_sta_got_ip(void *arg, esp_event_base_t base, int32_t id,
+                          void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    share_the_way_out();
+}
+
 static esp_err_t apply_mode(void) { return esp_wifi_set_mode(desired_mode()); }
 
 /*
@@ -118,6 +353,9 @@ static esp_err_t apply_ap_config(void)
     cfg.ap.channel = (s_ap_channel == 0u) ? 1u : s_ap_channel;
     cfg.ap.ssid_hidden = s_ap_hidden ? 1 : 0;
     cfg.ap.max_connection = 4;
+    if (s_ap_beacon_ms > 0) {
+        cfg.ap.beacon_interval = (uint16_t)s_ap_beacon_ms;
+    }
 
     const size_t pl = strnlen(s_ap_pass, sizeof(cfg.ap.password));
     if (pl > 0u) {
@@ -170,6 +408,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id,
 
     case WIFI_EVENT_STA_CONNECTED:
         s_state = AG_WIFI_JOINED;
+        if (AG_WIFI_DIVERT && s_divert_on) {
+            divert_apply(); /* the default handler just took the frames back */
+            divert_link(true);
+        }
         break;
 
     case WIFI_EVENT_STA_DISCONNECTED: {
@@ -184,6 +426,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id,
                      (int)ev->reason, (int)ev->rssi);
         }
         ag_port_net_link_down();
+        divert_link(false);
         if (s_want_join && !s_scanning && !s_switching) {
             s_state = AG_WIFI_JOINING;
             s_attempts++;
@@ -282,6 +525,12 @@ ag_err_t ag_port_wifi_start(void)
 
     (void)esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                      &on_wifi_event, NULL);
+    /*
+     * The station's address is what the point has to share, so the point's
+     * side of that is set up when it arrives - see share_the_way_out.
+     */
+    (void)esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                     &on_sta_got_ip, NULL);
 
     /*
      * The calibration data and the last network live in NVS by default.  The
@@ -296,6 +545,9 @@ ag_err_t ag_port_wifi_start(void)
     if (esp_wifi_start() != ESP_OK) {
         return -AG_EIO;
     }
+    if (s_ap_tx_qdbm > 0) {
+        (void)esp_wifi_set_max_tx_power((int8_t)s_ap_tx_qdbm);
+    }
 
     /* ESP-IDF narrates association at INFO; the kernel prints its own line. */
     esp_log_level_set("wifi", ESP_LOG_WARN);
@@ -304,6 +556,9 @@ ag_err_t ag_port_wifi_start(void)
     if (s_state == AG_WIFI_OFF) {
         s_state = AG_WIFI_IDLE;
     }
+    /* Not inside the test above: the radio's start event may already have
+     * moved the state on by now, and the responder was then left off. */
+    ag_port_net_mdns_resume();
     return AG_OK;
 }
 
@@ -337,6 +592,8 @@ ag_err_t ag_port_wifi_stop(void)
 
     (void)esp_wifi_disconnect();
     ag_port_net_link_down();
+    divert_link(false); /* the divert itself stays: it is applied again on the
+                         * next association, whatever netif that radio has */
     (void)esp_wifi_stop();
     if (esp_wifi_deinit() != ESP_OK) {
         return -AG_EIO;
@@ -356,6 +613,7 @@ ag_err_t ag_port_wifi_stop(void)
     s_state = AG_WIFI_OFF;
     s_attempts = 0;
     s_last_reason = 0;
+    ag_port_net_mdns_pause();
     return AG_OK;
 }
 
@@ -372,16 +630,26 @@ ag_err_t ag_port_wifi_scan(ag_port_wifi_ap_t *out, uint32_t max,
     /*
      * Scanning while an association is in flight makes the radio leave the
      * channel it is trying to associate on, and the attempt fails with a
-     * reason code that says nothing about the real cause.  Say no instead.
+     * reason code that says nothing about the real cause.  So the attempts
+     * are paused for the scan rather than the scan refused: a board retrying
+     * a network that is gone retries for ever, and refusing meant it could
+     * never be shown another one - the page on the USB wire (NETUSB.AXE)
+     * listed no networks at exactly the moment it was opened to pick one
+     * (21 Nov 2026).  s_scanning keeps the disconnect handler from
+     * reconnecting; the retry resumes after the scan.
      */
-    if (s_state == AG_WIFI_JOINING) {
-        return -AG_EBUSY;
-    }
-
+    const bool paused = (s_state == AG_WIFI_JOINING);
     s_scanning = true;
+    if (paused) {
+        (void)esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(100)); /* let the attempt end */
+    }
     const esp_err_t err = esp_wifi_scan_start(NULL, true); /* blocking */
     if (err != ESP_OK) {
         s_scanning = false;
+        if (paused && s_want_join) {
+            (void)esp_wifi_connect();
+        }
         return -AG_EIO;
     }
 
@@ -404,6 +672,9 @@ ag_err_t ag_port_wifi_scan(ag_port_wifi_ap_t *out, uint32_t max,
     }
     if (esp_wifi_scan_get_ap_records(&got, recs) != ESP_OK) {
         s_scanning = false;
+        if (paused && s_want_join) {
+            (void)esp_wifi_connect();
+        }
         return -AG_EIO;
     }
 
@@ -418,6 +689,11 @@ ag_err_t ag_port_wifi_scan(ag_port_wifi_ap_t *out, uint32_t max,
     }
 
     s_scanning = false;
+    if (paused && s_want_join) {
+        s_state = AG_WIFI_JOINING;
+        s_attempts++;
+        (void)esp_wifi_connect(); /* the retry, where it left off */
+    }
     return AG_OK;
 }
 
@@ -692,6 +968,27 @@ ag_err_t ag_port_wifi_ap_start(const char *ssid, const char *pass,
         return -AG_EIO;
     }
 
+    /*
+     * The transmitter's power, which until now was stored by ap_tune and
+     * never applied on this path: only the station start set it, so
+     * `ap.txpower` in SYSTEM.CFG did nothing at all for a board that only
+     * raises a point.  That is not a small omission here - on the ESP32-A1S
+     * the transmitter is audible in the codec's input, and the measured floor
+     * runs from peak 416 at 19.5 dBm to 23 at 2, against 16 with the radio
+     * off.  The board was being told to be quiet and staying loud.
+     *
+     * After set_config, because the radio applies it to the interface as it
+     * stands.
+     */
+    if (s_ap_tx_qdbm > 0) {
+        (void)esp_wifi_set_max_tx_power((int8_t)s_ap_tx_qdbm);
+    }
+
+    /* If the station was already joined when the point came up, its clients
+     * can be given the way out at once rather than waiting for an address
+     * that has already arrived. */
+    share_the_way_out();
+
     snprintf(s_ap_ssid, sizeof(s_ap_ssid), "%s", ssid);
     snprintf(s_ap_pass, sizeof(s_ap_pass), "%s", secured ? pass : "");
     s_ap_channel = cfg.ap.channel;
@@ -726,6 +1023,7 @@ ag_err_t ag_port_wifi_ap_stop(void)
         return AG_OK;
     }
     s_ap_on = false;
+    stop_sharing(); /* before the interface it was translating for goes */
     (void)apply_mode(); /* back to station-only, or station if one is joined */
 
     if (s_ap_netif != NULL) {

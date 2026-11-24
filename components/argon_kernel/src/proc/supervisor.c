@@ -16,12 +16,15 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/sysconfig.h"
+#include <argon/cfg.h>
 #include <argon/clu.h>
 #include <argon/budget.h>
 #include <argon/console.h>
 #include <argon/journal.h>
 #include <argon/keys.h>
 #include <argon/log.h>
+#include <argon/port/flash.h>
 #include <argon/power.h>
 #include <argon/place.h>
 #include <argon/proc.h>
@@ -250,14 +253,30 @@ static void interrupt_foreground(void)
  */
 static bool s_panic_waiting;
 
-static void write_crash_record(void)
+/*
+ * The record and a journal line, on the heap and only while one is written.
+ *
+ * On this task's stack they were 776 bytes of a 4 KB budget, and inlined into
+ * the loop they were there on every tick and under every call from it - while
+ * the open below goes down through the VFS, littlefs and the flash driver.
+ * Stopping an application from the keyboard leaves a record, and on the CYD
+ * opening /sys/crash.log for it overflowed this stack and rebooted the board,
+ * four times out of four (27 Oct 2026).  Not static either: internal SRAM is
+ * the memory every board is short of, for a moment that may never come.  The
+ * application whose death this records has just been reaped, so its memory is
+ * what pays; if even that is not enough the record stays where it is and the
+ * next tick tries again.
+ */
+#define AG_CRASH_RECORD_MAX 512
+
+typedef struct {
+    char text[AG_CRASH_RECORD_MAX];
+    char line[AG_JOURNAL_LINE_MAX];
+} crash_buffers_t;
+
+static void write_crash_record_with(const char *text, char *line,
+                                    size_t line_len)
 {
-    char text[512];
-
-    if (!ag_proc_take_crash_record(text, sizeof(text))) {
-        return;
-    }
-
     /*
      * Show it on the console, not only in the file.  crash_record itself can no
      * longer do this: it runs on the fault-recovery path where taking the log
@@ -298,9 +317,8 @@ static void write_crash_record(void)
     ag_journal_iter_t it;
     ag_journal_begin(journal, &it);
 
-    char     line[AG_JOURNAL_LINE_MAX];
     uint32_t index = 0;
-    while (ag_journal_next(journal, &it, line, sizeof(line))) {
+    while (ag_journal_next(journal, &it, line, line_len)) {
         if (index++ < skip) {
             continue;
         }
@@ -326,6 +344,24 @@ static void write_crash_record(void)
         s_panic_waiting = false;
         ag_port_fault_panic_reported();
     }
+}
+
+static void write_crash_record(void)
+{
+    if (!ag_proc_crash_record_waiting()) {
+        return;
+    }
+    crash_buffers_t *b = ag_port_alloc(sizeof(*b), AG_MEM_SLOW | AG_MEM_BYTE);
+    if (b == NULL) {
+        b = ag_port_alloc(sizeof(*b), AG_MEM_FAST | AG_MEM_BYTE);
+    }
+    if (b == NULL) {
+        return;
+    }
+    if (ag_proc_take_crash_record(b->text, sizeof(b->text))) {
+        write_crash_record_with(b->text, b->line, sizeof(b->line));
+    }
+    ag_port_free(b);
 }
 
 void ag_supervisor_poke_isr(void)
@@ -359,6 +395,18 @@ static void supervisor_task(void *arg)
          * application right now, and the tick that noticed cannot fix it.
          */
         (void)ag_budget_service();
+
+        /*
+         * Writes held back while sound was playing go to the chip now.
+         *
+         * Here rather than in the converter's own close: an erase is tens of
+         * milliseconds a sector and the thread that closed the stream has no
+         * business waiting for all of them.  This task has nothing it is
+         * late for.
+         */
+        if (!ag_port_flash_guarded() && ag_port_flash_dirty() > 0u) {
+            (void)ag_port_flash_flush();
+        }
 
         if (s_interrupt_request) {
             s_interrupt_request = false;
@@ -629,8 +677,10 @@ ag_err_t ag_supervisor_init(void)
     /* [memory] supervisor, `only iram` unless the configuration says
      * otherwise: it writes the crash record, and a stack in PSRAM would make
      * that write depend on the flash relay (flashop_hw.c) a crashed program
-     * may have left holding its lock. */
-    if (!ag_place_task("supervisor", supervisor_task, "ag_super", AG_SUP_STACK,
+     * may have left holding its lock.  [stacks] supervisor, its size. */
+    const size_t supervisor_stack =
+        ag_cfg_bytes(ag_sysconfig(), "stacks.supervisor", AG_SUP_STACK);
+    if (!ag_place_task("supervisor", supervisor_task, "ag_super", supervisor_stack,
                        NULL, AG_SUP_PRIORITY, 0, (void **)&s_task, NULL)) {
         return -AG_ENOMEM;
     }

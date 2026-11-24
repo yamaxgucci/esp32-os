@@ -39,6 +39,14 @@ ag_err_t ag_shell_start_in_slot_at(int slot, const char *cwd);
 int ag_shell_execute(const char *line);
 
 /*
+ * Join a network and remember it in SYSTEM.CFG - what `wifi connect` does,
+ * for a front end that is not the shell (NETUSB.AXE's page, through
+ * api->usbnet).  `pass` NULL or empty on the network already written down
+ * means the key already written down.  -AG_ENOSYS in a build with no radio.
+ */
+ag_err_t ag_shell_wifi_join(const char *ssid, const char *pass);
+
+/*
  * Runs a shell command script (.bat / .cmd): each non-comment line is fed to
  * ag_shell_execute.  Not a DOS batch interpreter — no IF/GOTO/%1.  Returns the
  * exit code of the last command, or 1 if the file cannot be read.  Nesting is

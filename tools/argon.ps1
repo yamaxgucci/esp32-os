@@ -69,7 +69,9 @@ ArgonOS
   argon run -tcp           run in QEMU, console on 127.0.0.1:5556
                            (connect with PuTTY in Raw mode)
   argon run                (default) also OpenEth hostfwd 127.0.0.1:5558
-                           (5559 midivirt, 5560 mousevirt, 5561 kbdvirt)
+                           (5559 midivirt, 5560 mousevirt, 5561 kbdvirt,
+                            5562 usbhidvirt, 5563 usbcdcvirt,
+                            8080 -> guest :80 for KVM.AXE)
   argon run -NoNet         skip the virtual NIC
   python tools/pcmplay.py  play guest PCM streamed to :5558 (MD `net`);
                            or use -Virt / argon virt with kbd+mouse
@@ -93,10 +95,17 @@ ArgonOS
                            tools\netfixture.py (37 checks)
   argon boardnet -port COM3   the same on the real board, over Wi-Fi;
                            add -big for a speed number (14 checks)
+  argon kvmtest            the phone-to-USB-keyboard path in QEMU: page,
+                           WebSocket, wire format, HID reports (19 checks);
+                           add `picture` to run the agent and check the screen
+                           as well (`keep` leaves the emulator up)
   python tools/netfixture.py serve   the same servers, to try things by hand
   argon check              local CI: host tests, firmware, apps, relocations
+  argon remote CMD ...     run any argon command on the test PC with this
+                           working tree (docs\16-test-pc.md); -Probe: is it up
   argon target             which chip the firmware is built for
   argon target esp32c6     the RISC-V board (docs\12-esp32-c6-lcd.md)
+  argon target esp32p4     the M5Stack Stamp-P4 (docs\17-esp32-p4-stamp.md)
   argon target esp32       switch to the board on the desk (docs\09-esp32-cyd.md);
                            esp32-dsp = no radios, big arena; esp32s3 switches
                            back.  esp32s3-cam = esp32s3-board with the camera
@@ -232,6 +241,8 @@ function Build-HostTools {
 $script:BoardPackOf = @{
     'esp32'         = 'esp32-cyd'
     'esp32-cyd'     = 'esp32-cyd'
+    'esp32-cyd-net' = 'esp32-cyd'
+    'esp32-cyd-md'  = 'esp32-cyd'
     'esp32s3-board' = 'esp32s3-cam'
     'esp32s3-cam'   = 'esp32s3-cam'
     'esp32s3-zero'  = 'esp32s3-zero'
@@ -241,6 +252,7 @@ $script:BoardPackOf = @{
     'esp32s3-touch-lcd-28b' = 'esp32s3-touch-lcd-28b'
     'esp32c6'       = 'esp32-c6-lcd-1.47'
     'esp32c3'       = 'esp32c3-supermini'
+    'esp32p4'       = 'm5stack-stamp-p4'
 }
 
 # piece -> kinds it may take -> the sdkconfig switches each kind means.
@@ -414,13 +426,21 @@ switch ($Command.ToLowerInvariant()) {
             Write-Host '                esp32s3-board  the S3 on the desk: no OpenEth, no HostFS'
             Write-Host '                esp32s3-cam    esp32s3-board + the camera built into the image'
             Write-Host '                esp32s3-zero   ESP32-S3-Zero: 4 MB flash, USB-JTAG console, I2S DAC, no display/SD'
+            Write-Host '                esp32s3-kvm    esp32s3-board with the OTG port as a keyboard, pointer,'
+            Write-Host '                               serial pipe and flash drive (KVM.AXE, partitions_kvm.csv)'
             Write-Host '                esp32s3-lcd2   Waveshare ESP32-S3-Touch-LCD-2: 16 MB flash, ST7789 panel and TF card on one SPI bus'
             Write-Host '                esp32s3-lcd28b Waveshare ESP32-S3-Touch-LCD-2.8B: 16 MB flash, 480x640 RGB panel, USB-JTAG console'
             Write-Host '                esp32       hardware: Wi-Fi and Bluetooth'
+            Write-Host '                esp32-cyd   the CYD as a monitor: no radios (sdkconfig.esp32.cyd)'
+            Write-Host '                esp32-cyd-net  the CYD with Wi-Fi, the shop terminal (+ sdkconfig.esp32.cydnet)'
+            Write-Host '                esp32-cyd-md   cyd-net with 9 KB more IRAM for the Mega Drive (+ sdkconfig.esp32.cydmd)'
             Write-Host '                esp32-dsp   hardware: neither, 48 KB arena'
+            Write-Host '                esp32-a1s   ESP32-A1S Audio Kit: ES8388 codec on I2S, external RAM'
+            Write-Host '                esp32-a1s-net  the same, with Wi-Fi for a phone screen (smaller arena)'
             Write-Host '                esp32c6     hardware: RISC-V, USB console, the C6-LCD-1.47'
             Write-Host '                esp32c3     hardware: RISC-V, USB console, one core, 400 KB - the C3 SuperMini'
         Write-Host '                esp32c3-qemu  the same in the emulator: console on UART0, no radio'
+            Write-Host '                esp32p4     hardware: RISC-V x2 at 360 MHz, 32 MB PSRAM, no radio - the Stamp-P4'
             exit 0
         }
 
@@ -438,6 +458,20 @@ switch ($Command.ToLowerInvariant()) {
                             $chip = 'esp32' }
             'esp32-cyd' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32;sdkconfig.esp32.cyd'
                           $chip = 'esp32' }
+            # The Audio Kit: the same chip, an ES8388 on I2S, and the external
+            # RAM the module has - see sdkconfig.esp32.a1s.
+            'esp32-a1s' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32;sdkconfig.esp32.a1s'
+                          $chip = 'esp32' }
+            # The same board with the radio on, so a phone can be its screen.
+            # It costs the code arena; see sdkconfig.esp32.a1s.net.
+            'esp32-a1s-net' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32;sdkconfig.esp32.a1s;sdkconfig.esp32.a1s.net'
+                              $chip = 'esp32' }
+            # The CYD with Wi-Fi, the shop's terminal (sdkconfig.esp32.cydnet).
+            'esp32-cyd-net' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32;sdkconfig.esp32.cyd;sdkconfig.esp32.cydnet'
+                              $chip = 'esp32' }
+            # That, with what helps only the Mega Drive (sdkconfig.esp32.cydmd).
+            'esp32-cyd-md' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32;sdkconfig.esp32.cyd;sdkconfig.esp32.cydnet;sdkconfig.esp32.cydmd'
+                             $chip = 'esp32' }
             'esp32s3'   { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32s3' }
             'esp32s3-board' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.esp32s3.board'
                               $chip = 'esp32s3' }
@@ -445,6 +479,8 @@ switch ($Command.ToLowerInvariant()) {
                             $chip = 'esp32s3' }
             'esp32s3-zero' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.esp32s3.zero'
                              $chip = 'esp32s3' }
+            'esp32s3-kvm' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.esp32s3.board;sdkconfig.esp32s3.kvm'
+                            $chip = 'esp32s3' }
             # Waveshare ESP32-S3-Touch-LCD-2.  main called the same board
             # esp32s3-touch-lcd-2 (sdkconfig.esp32s3.wslcd2) while this line
             # called it esp32s3-lcd2; the merge of 25 Sep 2026 kept one build
@@ -455,6 +491,7 @@ switch ($Command.ToLowerInvariant()) {
                              $chip = 'esp32s3' }
             'esp32c6'   { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32c6' }
             'esp32c3'   { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32c3' }
+            'esp32p4'   { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32p4' }
             'esp32c3-qemu' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32c3;sdkconfig.esp32c3.qemu'
                              $chip = 'esp32c3' }
             default {
@@ -743,6 +780,32 @@ switch ($Command.ToLowerInvariant()) {
         exit $LASTEXITCODE
     }
 
+    'kvmtest' {
+        # The remote keyboard in the emulator: the phone, the wire format and
+        # the HID reports that come out of it.  Not part of `check` for the
+        # same reason nettest is not - it wants ports and a Python that can
+        # bind them.
+        #
+        # Named through a hashtable rather than @Rest, because splatting an
+        # array passes its elements *positionally*: '-Picture' would arrive as
+        # a value for the first parameter and fail to be an integer.
+        #
+        $kvmArgs = @{}
+        foreach ($a in $Rest) {
+            switch -Regex ($a) {
+                '^-?picture$' { $kvmArgs['Picture'] = $true }
+                '^-?keep$'    { $kvmArgs['Keep'] = $true }
+                default {
+                    Write-Host "argon kvmtest: unknown argument '$a'"
+                    Write-Host 'usage: argon kvmtest [picture] [keep]'
+                    exit 1
+                }
+            }
+        }
+        & (Join-Path $PSScriptRoot 'kvmtest.ps1') @kvmArgs
+        exit $LASTEXITCODE
+    }
+
     'nettest' {
         # The network in the emulator, against servers this PC runs.  Not part
         # of `check`: it wants two ports and a Python that can bind them, and a
@@ -806,6 +869,15 @@ switch ($Command.ToLowerInvariant()) {
         # to each other, measured with apps\link - the cluster's wire, with no
         # second board and nothing pretending to be a node.
         Invoke-Ps1 (Join-Path $PSScriptRoot 'nodetest.ps1') $Rest
+        exit $LASTEXITCODE
+    }
+
+    'remote' {
+        # Any argon command on the test PC, with this working tree as it is
+        # (docs\16-test-pc.md).  Exit 3: the PC does not answer.  The array
+        # splat on purpose: every word, -Scenario included, goes through to
+        # the PC as it was typed, which is exactly what binds positionally.
+        & (Join-Path $PSScriptRoot 'remote.ps1') @Rest
         exit $LASTEXITCODE
     }
 

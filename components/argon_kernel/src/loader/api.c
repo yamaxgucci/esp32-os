@@ -18,6 +18,9 @@
 #include <argon/cfg.h>
 #include <argon/journal.h>
 #include "core/sysconfig.h"
+/* api->cfg.app_*: the per-application settings file (C:\CFG\<APP>.CFG). */
+#include "core/appcfg.h"
+#include "proc/proc_internal.h"
 
 #include <argon/codepage.h>
 #include <argon/console.h>
@@ -27,6 +30,7 @@
 #include <argon/display.h>
 #include <argon/hostfs.h>
 #include <argon/input.h>
+#include <argon/board.h>
 #include <argon/kernel.h>
 #include <argon/keys.h>
 #include <argon/cfg.h>
@@ -41,10 +45,17 @@
 #include <argon/shell.h>
 #include <argon/filemap.h>
 #include <argon/vfs.h>
+#include <argon/memshape.h>
+#include "fs/storage.h"
 
 #include "core/sysconfig.h"
 
+#include <stdlib.h>
+
 #include <argon/port/config.h>
+#include <argon/port/flash.h>
+#include <argon/port/ota.h>
+#include <argon/port/sys.h>
 
 #include <argon/port/ble.h>
 #include <argon/port/bt.h>
@@ -53,7 +64,11 @@
 #include <argon/port/wifi.h>
 #include <argon/port/camera.h>
 #include <argon/port/usbd.h>
+#include <argon/port/usbnet.h>
+#include <argon/port/uart.h> /* AG_PORT_UART_CONSOLE, and JTAG or not */
 #include <argon/port/flash.h>
+/* api->crypto: Ed25519 and the two hashes, from components/argon_crypto. */
+#include <argon/crypto.h>
 
 #include "console/uart_console.h"
 #include "dev/io.h"
@@ -92,6 +107,17 @@ static void api_info(ag_sysinfo_t *out)
 {
     if (out != NULL) {
         *out = *ag_sysinfo();
+        /*
+         * The board's name as BOARD.CFG says it, asked now.  The rest of the
+         * record is made at the platform stage, before any file can be read,
+         * so `board` said "generic" on every board - and the shop's site
+         * listed a CYD as "generic" beside an S3-CAM that was "generic" too
+         * (26 Oct 2026).
+         */
+        const ag_board_t *b = ag_board();
+        if (b != NULL && b->name[0] != '\0') {
+            snprintf(out->board, sizeof(out->board), "%s", b->name);
+        }
     }
 }
 
@@ -171,6 +197,97 @@ static bool api_module_task(void (*fn)(void *), void *arg, const char *name,
 /* Defined below, next to the other session-facing calls. */
 static int32_t api_prompt_in_slot(int slot, const char *cwd);
 
+/*
+ * ABI 0.69.  See the note on audio_live in abi.h: a converter that is
+ * clocking frames is a reason for everything else to leave the flash alone.
+ */
+static bool api_audio_live(void) { return ag_port_flash_guarded(); }
+
+/* ABI 0.75: restart, and a system image fed by the caller (see abi.h). */
+static void api_reboot(void) { ag_port_restart(); }
+
+#if defined(CONFIG_ARGON_NET_OTA) && CONFIG_ARGON_NET_OTA
+static void *api_ota_begin(uint32_t size) { return ag_port_ota_begin(size); }
+static ag_err_t api_ota_write(void *h, const void *buf, size_t len)
+{
+    return (ag_port_ota_write(h, buf, len) == 0) ? AG_OK : -AG_EIO;
+}
+static ag_err_t api_ota_end(void *h, bool activate)
+{
+    return (ag_port_ota_end(h, activate) == 0) ? AG_OK : -AG_EIO;
+}
+static void api_ota_abort(void *h) { ag_port_ota_abort(h); }
+#else
+static void *api_ota_begin(uint32_t size)
+{
+    (void)size;
+    return NULL;
+}
+static ag_err_t api_ota_write(void *h, const void *buf, size_t len)
+{
+    (void)h;
+    (void)buf;
+    (void)len;
+    return -AG_ENOSYS;
+}
+static ag_err_t api_ota_end(void *h, bool activate)
+{
+    (void)h;
+    (void)activate;
+    return -AG_ENOSYS;
+}
+static void api_ota_abort(void *h) { (void)h; }
+#endif
+
+/* ABI 0.76: the "usbdisk" partition rewritten from a fed image (see abi.h). */
+typedef struct {
+    ag_port_part_t part;
+    uint64_t       off;
+    uint64_t       size;
+} ag_disk_push_t;
+
+static void *api_disk_begin(uint32_t size)
+{
+    const ag_port_part_t p = ag_port_part_find("usbdisk");
+    if (p == NULL || size == 0 || size > ag_port_part_size(p)) {
+        return NULL;
+    }
+    if (ag_port_part_erase(p, 0, (size_t)ag_port_part_size(p)) != AG_OK) {
+        return NULL;
+    }
+    ag_disk_push_t *d = calloc(1, sizeof(*d));
+    if (d != NULL) {
+        d->part = p;
+        d->size = size;
+    }
+    return d;
+}
+
+static ag_err_t api_disk_write(void *h, const void *buf, size_t len)
+{
+    ag_disk_push_t *d = (ag_disk_push_t *)h;
+    if (d == NULL || d->off + len > d->size) {
+        return -AG_EINVAL;
+    }
+    const ag_err_t err = ag_port_part_write(d->part, d->off, buf, len);
+    if (err == AG_OK) {
+        d->off += len;
+    }
+    return err;
+}
+
+static ag_err_t api_disk_end(void *h)
+{
+    ag_disk_push_t *d = (ag_disk_push_t *)h;
+    if (d == NULL) {
+        return -AG_EINVAL;
+    }
+    const bool whole = (d->off == d->size);
+    free(d);
+    return whole ? AG_OK : -AG_EIO;
+}
+
+
 static const ag_sys_api_t k_sys = {
     .size = sizeof(ag_sys_api_t),
     .info = api_info,
@@ -184,6 +301,15 @@ static const ag_sys_api_t k_sys = {
     .module_on_unload = api_module_on_unload,
     .prompt_in_slot = api_prompt_in_slot,
     .module_task = api_module_task,
+    .audio_live = api_audio_live,
+    .reboot = api_reboot,
+    .ota_begin = api_ota_begin,
+    .ota_write = api_ota_write,
+    .ota_end = api_ota_end,
+    .ota_abort = api_ota_abort,
+    .disk_begin = api_disk_begin,
+    .disk_write = api_disk_write,
+    .disk_end = api_disk_end,
 };
 
 /* ---------------------------------------------------------------------- */
@@ -751,6 +877,19 @@ static ag_err_t api_unmap(const void *ptr)
     return ag_filemap_close(ptr);
 }
 
+/* ABI 0.77: what `eject` and `mount a:` do, for an application */
+static ag_err_t api_media(bool present)
+{
+    if (present) {
+        return ag_storage_mount_media();
+    }
+    const ag_err_t err = ag_storage_eject_media();
+    if (err == AG_OK) {
+        (void)ag_mem_reshape("card out");
+    }
+    return err;
+}
+
 static const ag_fs_api_t k_fs = {
     .size = sizeof(ag_fs_api_t),
     .open = api_open,
@@ -773,6 +912,7 @@ static const ag_fs_api_t k_fs = {
     .mountinfo = api_mountinfo,
     .map = api_map,
     .unmap = api_unmap,
+    .media = api_media,
 };
 
 /* ---------------------------------------------------------------------- */
@@ -1301,6 +1441,12 @@ static const ag_power_api_t k_power = {
     .declare = api_power_declare,
 };
 
+/* proc->then (ABI 0.79): a line for the caller's slot to run after it ends. */
+static ag_err_t api_then(const char *cmdline)
+{
+    return ag_session_then(ag_proc_self(), cmdline);
+}
+
 static const ag_proc_api_t k_proc = {
     .size = sizeof(ag_proc_api_t),
     .exec = api_exec,
@@ -1318,6 +1464,7 @@ static const ag_proc_api_t k_proc = {
     .migrate_wanted = ag_migrate_wanted,
     .migrate_save = ag_migrate_save,
     .migrate_restore = ag_migrate_restore,
+    .then = api_then,
 };
 
 /* ---------------------------------------------------------------------- */
@@ -1818,6 +1965,76 @@ static const ag_usbd_api_t k_usbd = {
 };
 #endif /* AG_PORT_HAS_USBD */
 
+#if AG_PORT_HAS_USBNET
+/*
+ * The USB network card, ABI 0.80.  The port owns the device, the radio's frames
+ * and the PHY; this wrapper owns the console endpoint, the one thing that is
+ * neither's.  Unlike the card reader, the console does not go dark: the device
+ * carries a serial port, and the console is attached to it for the session -
+ * so `netusb off` is typed into the very console the session moved.
+ *
+ * On a board whose console is the native USB-Serial-JTAG, that endpoint is
+ * detached before the port takes the PHY and attached again after stop() has
+ * given it back.  On a board whose console is a UART, the UART stays and the
+ * device's port is a second endpoint beside it.
+ */
+static int32_t usbnet_con_write(void *ctx, const char *data, size_t len)
+{
+    (void)ctx;
+    return ag_port_usbnet_con_write(data, (uint32_t)len);
+}
+
+static int32_t usbnet_con_read(void *ctx, uint8_t *buf, size_t len)
+{
+    (void)ctx;
+    return ag_port_usbnet_con_read(buf, (uint32_t)len);
+}
+
+static const ag_con_transport_t k_usbnet_con = {
+    .name = "usbnet",
+    .write = usbnet_con_write,
+    .read = usbnet_con_read,
+};
+
+static int s_usbnet_con; /* the endpoint's ctx: only its address matters */
+
+static ag_err_t api_usbnet_start(void)
+{
+#ifdef AG_PORT_UART_JTAG
+    ag_uart_console_detach(AG_PORT_UART_CONSOLE);
+#endif
+    const ag_err_t err = ag_port_usbnet_start();
+    if (err != AG_OK) {
+#ifdef AG_PORT_UART_JTAG
+        (void)ag_uart_console_attach(AG_PORT_UART_CONSOLE, 115200);
+#endif
+        return err;
+    }
+    (void)ag_console_attach(&k_usbnet_con, &s_usbnet_con);
+    return AG_OK;
+}
+
+static ag_err_t api_usbnet_stop(void)
+{
+    ag_console_detach(&s_usbnet_con);
+    const ag_err_t err = ag_port_usbnet_stop();
+#ifdef AG_PORT_UART_JTAG
+    /* Even if the teardown half-failed: a console that does not come back is
+     * the one failure nobody can recover from without a power cycle. */
+    (void)ag_uart_console_attach(AG_PORT_UART_CONSOLE, 115200);
+#endif
+    return err;
+}
+
+static const ag_usbnet_api_t k_usbnet = {
+    .size = sizeof(ag_usbnet_api_t),
+    .start = api_usbnet_start,
+    .stop = api_usbnet_stop,
+    .status = ag_port_usbnet_status,
+    .join = ag_shell_wifi_join,
+};
+#endif /* AG_PORT_HAS_USBNET */
+
 /* ----------------------------------------------------------------------- */
 /* cfg - read the system/board configuration (SYSTEM.CFG + BOARD.CFG).      */
 /*                                                                          */
@@ -1873,6 +2090,18 @@ static ag_err_t api_cfg_commit(void)
     return -AG_ENOTSUP;
 }
 
+/*
+ * An application's own settings, C:\CFG\<APP>.CFG - the facility itself is
+ * core/appcfg.c, which finds the name of the calling process from its image
+ * header.  Nothing here needs the pid: an application cannot name another's
+ * file, which is what makes this a place rather than a convention.
+ */
+static ag_err_t api_cfg_app_path(char *buf, size_t len)
+{
+    const proc_t *p = ag_proc_current();
+    return ag_appcfg_dos_path((p != NULL) ? p->name : "", buf, len);
+}
+
 static const ag_cfg_api_t k_cfg = {
     .size = sizeof(ag_cfg_api_t),
     .get_str = api_cfg_get_str,
@@ -1880,6 +2109,10 @@ static const ag_cfg_api_t k_cfg = {
     .get_bool = api_cfg_get_bool,
     .set_str = api_cfg_set_str,
     .commit = api_cfg_commit,
+    .app_get = ag_appcfg_get,
+    .app_get_int = ag_appcfg_get_int,
+    .app_set = ag_appcfg_set,
+    .app_path = api_cfg_app_path,
 };
 
 static const ag_api_t k_api = {
@@ -1936,6 +2169,22 @@ static const ag_api_t k_api = {
     .usbd = &k_usbd,
 #else
     .usbd = NULL,
+#endif
+    /*
+     * The maths a signature needs, ABI 0.71.  One copy in flash for every image
+     * that checks one - the shop was carrying 11 KB of Monocypher of its own.
+     * A board that turns ARGON_ENABLE_CRYPTO off answers NULL, and the shop
+     * says "this firmware has no signature checking" rather than crashing.
+     */
+#if defined(CONFIG_ARGON_ENABLE_CRYPTO) && CONFIG_ARGON_ENABLE_CRYPTO
+    .crypto = &ag_crypto_api_impl,
+#else
+    .crypto = NULL,
+#endif
+#if AG_PORT_HAS_USBNET
+    .usbnet = &k_usbnet,
+#else
+    .usbnet = NULL,
 #endif
 };
 

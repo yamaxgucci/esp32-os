@@ -42,3 +42,7 @@ WIREBENCH.AXE
 # Blocks across the wire, counted: tools/wireblk.py.
 WIREBLK.AXE
 PINS.AXE
+#
+# The board as a Wi-Fi adapter for a PC over its USB (CONFIG_ARGON_USB_NET):
+# `netusb` - the console moves to the device's own COM port while it runs.
+NETUSB.AXE

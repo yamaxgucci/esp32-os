@@ -33,6 +33,10 @@
       "out": "USBMSC.AXE", "group": "core",
       "_note": "The board as a USB card reader, stage 1 read-only.  Started by an operator command, takes the board's one USB port away from the console for the session, and ends on a host eject/unplug or a timeout - never a typed command, because there is no console while it runs.  Needs CONFIG_ARGON_USB_MSC in the firmware.",
       "src": ["apps/usbmsc/usbmsc.c"] },
+    {
+      "out": "NETUSB.AXE", "group": "core",
+      "_note": "The board as a USB network card for a PC whose cable is the board's Wi-Fi station (CDC-NCM; no driver to install on Windows 10/11, Linux, macOS).  The console moves onto the device's own serial port for the session, so `netusb off` is typed there.  Needs CONFIG_ARGON_USB_NET in the firmware (argon target esp32s3-zero).",
+      "src": ["apps/netusb/netusb.c"] },
     { "out": "DEVS.AXE", "group": "core", "src": ["apps/devs/devs.c"] },
     { "out": "DEVPOKE.AXE", "group": "core", "src": ["apps/devpoke/devpoke.c"] },
     {
@@ -104,21 +108,32 @@
               "apps/common/libc/libc_shim.c"]
     },
     {
-      "out": "STOMP.AXE", "group": "core",
-      "_note": "the amplifier with its knobs on a screen; the knob list comes from the model",
-      "include": ["apps/common", "apps/common/ckt", "apps/common/tube",
-                  "apps/common/dsp", "apps/common/ir", "apps/common/pcm",
-                  "apps/common/wav", "apps/common/libc", "apps/stomp"],
+      "out": "LOOPBACK.AXE",
+      "group": "core",
+      "_note": "Plays a tone and reads the same device back, with a cable from the output jack to the input jack, and prints the level that came round. The instrument that ends an argument about whether a board is making a sound: registers, byte counts and clock rates all say what SHOULD be happening, and only this says what IS. Needs [audio] pins with din in BOARD.CFG.",
+      "include": ["apps/common", "apps/common/pcm", "apps/common/dsp", "apps/common/libc"],
       "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin",
-      "src": ["apps/stomp/stomp.c",
-              "apps/common/tube/ag_tube.c", "apps/common/tube/ag_biq.c",
-              "apps/common/tube/ag_os.c", "apps/common/tube/ag_amp.c",
-              "apps/common/tube/ag_tone.c",
-              "apps/common/ckt/ag_mathf.c", "apps/common/ckt/ag_ckt.c",
-              "apps/common/dsp/ag_dsp.c",
-              "apps/common/ir/ag_ir.c", "apps/common/ir/ag_fft.c",
-              "apps/common/pcm/ag_pcm.c", "apps/common/wav/ag_wav.c",
-              "apps/common/libc/libc_shim.c"]
+      "src": ["apps/loopback/loopback.c", "apps/common/pcm/ag_pcm.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
+      "out": "TREM.SYS",
+      "group": "core",
+      "_note": "A tremolo, and the first thing published as an AG_DEV_FX device. It exists to prove that one program can use sound processing another program brought, found by name at run time - so it is the smallest effect worth hearing rather than a good one.",
+      "include": ["apps/common", "apps/common/dsp", "apps/common/libc"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin",
+      "src": ["apps/trem/trem.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
+      "out": "STOMP.AXE",
+      "group": "core",
+      "arena": true,
+      "split_hot": true,
+      "hot_src": ["ag_ir.c", "ag_mathf.c", "ag_dsp.c", "ag_hot.c"],
+      "_note": "the amplifier with its knobs on a screen; the knob list comes from the model",
+      "include": ["apps/common", "apps/common/ckt", "apps/common/tube", "apps/common/dsp", "apps/common/ir", "apps/common/pcm", "apps/common/wav", "apps/common/libc", "apps/stomp"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin",
+      "src": ["apps/stomp/stomp.c", "apps/common/ckt/ag_mathf.c", "apps/common/ckt/ag_ckt.c", "apps/common/dsp/ag_dsp.c", "apps/common/ir/ag_ir.c", "apps/common/ir/ag_fft.c", "apps/common/pcm/ag_pcm.c", "apps/common/wav/ag_wav.c", "apps/common/libc/libc_shim.c", "apps/common/tube/ag_hot.c"],
+      "hot_cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin"
     },
     {
       "out": "CKTBENCH.AXE", "group": "core",
@@ -259,6 +274,26 @@
               "components/argon_kernel/src/net/netmsg.c",
               "apps/common/libc/libc_shim.c"]
     },
+    {
+      "out": "KVM.AXE", "group": "core",
+      "_note": "The board as a USB keyboard and mouse for the PC on its OTG port, driven from a phone over Wi-Fi. Serves one page and one WebSocket; every event is a line of text that apps/common/kvm turns into a HID report, written to /dev/usbhid0. Needs CONFIG_ARGON_USB_DEVICE on a board (argon target esp32s3-kvm); in QEMU the device comes from USBHIDVIRT.SYS instead, which is how the whole path above the port is verified. The report builder and the WebSocket framing are host-tested (test_kvm.c, test_ws.c) because what they get wrong is invisible on the far machine.",
+      "include": ["apps/common/kvm", "apps/common/libc"],
+      "src": ["apps/kvm/kvm.c",
+              "apps/common/kvm/ag_kvm.c",
+              "apps/common/kvm/ag_kvmws.c",
+              "apps/common/kvm/ag_vid.c",
+              "apps/common/libc/libc_shim.c"]
+    },
+    {
+      "out": "USBHIDVIRT.SYS", "group": "core",
+      "_note": "/dev/usbhid0 with a socket where the cable goes: the emulator models no OTG peripheral, so this is how KVM.AXE and everything under it is run without a board. Frames go out to tools/usbhidvirt.py on TCP :5562, which prints them as keystrokes and pointer moves.",
+      "src": ["apps/usbhidvirt/usbhidvirt.c"]
+    },
+    {
+      "out": "USBCDCVIRT.SYS", "group": "core",
+      "_note": "/dev/usbcdc0 with a socket where the cable goes: the serial pipe the far machine's agent sends its screen down. TCP :5563, so the same agent binary that would speak to a COM port speaks to the emulator instead and the picture reaches the phone with no board in the chain.",
+      "src": ["apps/usbcdcvirt/usbcdcvirt.c"]
+    },
     { "out": "PCMVIRT.SYS", "group": "core", "src": ["apps/pcmvirt/pcmvirt.c"] },
     { "out": "KBDVIRT.SYS", "group": "core", "src": ["apps/kbdvirt/kbdvirt.c"] },
     { "out": "MOUSEVIRT.SYS", "group": "core", "src": ["apps/mousevirt/mousevirt.c"] },
@@ -274,6 +309,25 @@
               "apps/common/libc/libc_shim.c", "apps/sms/port/platform.c",
               "apps/sms/port/sound_wav.c", "apps/common/fm/ag_fm.c",
               "apps/common/dsp/ag_dsp.c",
+              "apps/sms/core/loadrom.c", "apps/sms/core/memz80.c",
+              "apps/sms/core/pio.c", "apps/sms/core/render.c",
+              "apps/sms/core/sms.c", "apps/sms/core/system.c",
+              "apps/sms/core/tms.c", "apps/sms/core/vdp.c",
+              "apps/sms/core/z80/z80.c",
+              "apps/sms/core/sound/sound.c", "apps/sms/core/sound/fmintf.c",
+              "apps/sms/core/sound/sn76489.c"]
+    },
+    {
+      "out": "SMS32.AXE", "group": "board",
+      "_note": "The Master System on the CYD (ESP32, LX6, no PSRAM): ARGON_SMS_SMALL computes the Z80 flags and expands tiles from VRAM instead of 736 KB of tables, maps the cartridge out of flash, draws in bands, and has no FM and no TMS9918 modes.  See apps/sms/README.md.",
+      "gcc": "xtensa-esp32-elf-gcc",
+      "include": ["apps/common", "apps/common/libc", "apps/sms/port",
+                  "apps/sms/core", "apps/sms/core/z80",
+                  "apps/sms/core/sound", "apps/common/dsp"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin -DLSB_FIRST -DNOZIP_SUPPORT -DUSE_Z80 -DARGON_SMS_SMALL -Wno-unused -Wno-sign-compare",
+      "src": ["apps/sms/sms_main.c", "apps/sms/sms_cfg.c",
+              "apps/common/libc/libc_shim.c", "apps/sms/port/platform.c",
+              "apps/sms/port/sound_wav.c",
               "apps/sms/core/loadrom.c", "apps/sms/core/memz80.c",
               "apps/sms/core/pio.c", "apps/sms/core/render.c",
               "apps/sms/core/sms.c", "apps/sms/core/system.c",
@@ -324,8 +378,23 @@
       "include": ["apps/common"],
       "src": ["apps/st7789/st7789.c"]
     },
+    {
+      "out": "ST7735TD.SYS", "group": "board",
+      "_note": "The LilyGo T-Dongle-S3's 0.96 inch 80x160 panel, an ST7735S - the same file, a near-relative controller.  -DST7735_BOARD_DONGLE selects its constants (SPI2, chip select 4, DC 2, reset 1, backlight 38, landscape 160x80, greentab offset X1/Y26) and the shorter ST7735 bring-up (COLMOD 0x05 not 0x55; controller-default power and gamma), and names the driver ST7735.  A fourth image because the T-Dongle is a USB stick with no camera and no card - these pins belong to nothing else here - and because ST7789S3.SYS loaded on it would drive the wrong pins with an init the panel does not take.",
+      "arch": "xtensa", "gcc": "xtensa-esp32s3-elf-gcc",
+      "cflags": "-Os -ffunction-sections -fdata-sections -DST7735_BOARD_DONGLE",
+      "include": ["apps/common"],
+      "src": ["apps/st7789/st7789.c"]
+    },
     { "out": "XPT2046.SYS", "group": "board", "src": ["apps/xpt2046/xpt2046.c"] },
     { "out": "CST816.SYS", "group": "board", "src": ["apps/cst816/cst816.c"] },
+    {
+      "out": "SEGAPAD.SYS", "group": "board",
+      "_note": "A Mega Drive pad (3 or 6 buttons) on a PCF8574 I2C expander: the pad's seven lines on P0..P6, the expander on [i2c0]. Reads it every 8 ms on the system core and gives keys - arrows, Z X C Enter for A B C Start, A S D M for X Y Z Mode, Esc for Start and Mode together (a menu) - repeating a held one inside the console's 150 ms. Also a keyboard on the same bus at 0x5F, answered as M5Stack's CardKB answers - the ESP-07 stand-in's KEYS page on a phone, or a real CardKB (apps/common/cardkb). Wiring in apps/common/segapad/ag_segapad.h.",
+      "include": ["apps/common/segapad", "apps/common/cardkb"],
+      "src": ["apps/segapad/segapad.c", "apps/common/segapad/ag_segapad.c",
+              "apps/common/cardkb/ag_cardkb.c"]
+    },
 
     {
       "out": "AGVM.AXE", "group": "core",

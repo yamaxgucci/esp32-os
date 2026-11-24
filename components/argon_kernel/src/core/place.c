@@ -43,7 +43,7 @@ typedef struct {
  */
 static const piece_t k_pieces[] = {
     {"shell.stack",   K_DATA, "iram", false, "the first prompt's stack"},
-    {"console",       K_DATA, "iram", false, "console screen and its task"},
+    {"console",       K_DATA, "psram, iram", false, "console screen and its task"},
     {"supervisor",    K_DATA, "only iram", false, "supervisor's stack"},
     {"link.tasks",    K_DATA, "iram, psram", false, "the wires' tasks"},
     {"cluster.tasks", K_DATA, "iram, psram", false, "remote runs, files, jobs"},

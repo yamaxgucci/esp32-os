@@ -96,6 +96,26 @@ ag_err_t ag_port_part_erase(ag_port_part_t p, uint64_t off, size_t len)
  */
 #define AG_MMU_PAGE ((uint32_t)CONFIG_MMU_PAGE_SIZE)
 
+typedef struct {
+    uint32_t       page;
+    size_t         len;
+    mmu_mem_caps_t caps;
+    void          *v;
+    esp_err_t      e;
+} map_job_t;
+
+static void map_job_run(void *p)
+{
+    map_job_t *const j = (map_job_t *)p;
+    j->e = esp_mmu_map(j->page, j->len, MMU_TARGET_FLASH0, j->caps,
+                       ESP_MMU_MMAP_FLAG_PADDR_SHARED, &j->v);
+}
+
+static void unmap_job_run(void *p)
+{
+    (void)esp_mmu_unmap(p);
+}
+
 static ag_err_t map_part(ag_port_part_t p, uint64_t off, size_t len,
                          mmu_mem_caps_t caps, const void **addr,
                          ag_port_map_t *out)
@@ -111,9 +131,22 @@ static ag_err_t map_part(ag_port_part_t p, uint64_t off, size_t len,
     const uint32_t page = paddr & ~(AG_MMU_PAGE - 1u);
     const uint32_t into = paddr - page;
 
-    void           *v = NULL;
-    const esp_err_t e = esp_mmu_map(page, len + into, MMU_TARGET_FLASH0, caps,
-                                    ESP_MMU_MMAP_FLAG_PADDR_SHARED, &v);
+    /*
+     * ON AN INTERNAL STACK, WHOEVER ASKED (10 Nov 2026).  esp_mmu_map
+     * rewrites the MMU with the cache off, and a caller whose stack is in
+     * PSRAM cannot survive that - the A1S's shell has exactly such a stack,
+     * and `drv load` there hung the board until the reset button.
+     */
+    map_job_t       job = {.page = page,
+                           .len = len + into,
+                           .caps = caps,
+                           .v = NULL,
+                           .e = ESP_OK};
+    if (!ag_port_flash_run_internal(map_job_run, &job)) {
+        map_job_run(&job);
+    }
+    void           *v = job.v;
+    const esp_err_t e = job.e;
     if (e == ESP_ERR_INVALID_STATE) {
         *addr = (const uint8_t *)v + into;
         *out = 0;
@@ -144,6 +177,10 @@ ag_err_t ag_port_part_map_data(ag_port_part_t p, uint64_t off, size_t len,
 void ag_port_part_unmap(ag_port_map_t h)
 {
     if (h != 0) {
-        (void)esp_mmu_unmap((void *)(uintptr_t)h);
+        /* Unmapping rewrites the MMU too; the same rule applies. */
+        void *const v = (void *)(uintptr_t)h;
+        if (!ag_port_flash_run_internal(unmap_job_run, v)) {
+            unmap_job_run(v);
+        }
     }
 }

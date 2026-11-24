@@ -3,6 +3,7 @@
  *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include <argon/memshape.h>
 #include <argon/shell.h>
 
 #include <stdio.h>
@@ -537,6 +538,98 @@ static int mem_tasks(void)
  * The question "is it the wire or the board" needs this answer first: a
  * board whose link tasks never get to run looks exactly like a slow wire.
  */
+#include <argon/port/flash.h>
+
+extern uint32_t g_ag_tick_max[2];
+extern uint32_t g_ag_tick_over[2];
+extern uint32_t g_ag_tick_n[2];
+extern uint64_t g_ag_tick_cycles[2];
+
+/*
+ * What the system tick costs, per core, since the last time this was asked.
+ *
+ * It is here rather than in a report of its own because it answers the same
+ * question as `cpu`: where the core went.  `cpu` counts whole ticks and so
+ * cannot see the tick itself, which is the one piece of work every task on
+ * the board pays for and none of them can refuse.
+ */
+static int cmd_tick(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    for (int core = 0; core < 2; core++) {
+        const uint32_t n = g_ag_tick_n[core];
+        if (n == 0u) {
+            continue;
+        }
+        ag_console_printf("core %d: %u ticks, mean %u us, worst %u us, "
+                          "%u over 30 us\n",
+                          core, (unsigned)n,
+                          (unsigned)((g_ag_tick_cycles[core] / n) / 240u),
+                          (unsigned)(g_ag_tick_max[core] / 240u),
+                          (unsigned)g_ag_tick_over[core]);
+        g_ag_tick_max[core] = 0;
+        g_ag_tick_over[core] = 0;
+        g_ag_tick_n[core] = 0;
+        g_ag_tick_cycles[core] = 0;
+    }
+    return 0;
+}
+
+/*
+ * WHAT THE FLASH HAS BEEN ASKED TO DO WHILE SOUND WAS PLAYING.
+ *
+ * Reading or writing this flash switches the cache off for the whole chip,
+ * so an audio application loses frames over somebody else's file.  The
+ * converter raises a guard while it is clocking frames (see the port's
+ * flash.h); this reports what that guard has seen, and switches refusal on.
+ */
+static int cmd_flash(int argc, char **argv)
+{
+    if (argc > 1 && ag_path_icmp(argv[1], "strict") == 0) {
+        const bool on = (argc <= 2) || ag_path_icmp(argv[2], "off") != 0;
+        ag_port_flash_strict(on);
+        ag_console_printf("flash: %s while sound plays\n",
+                          on ? "refused" : "allowed, and counted");
+        return 0;
+    }
+    if (argc > 1) {
+        ag_console_puts("usage: flash [strict|hold [on|off]] | sync\n");
+        return 1;
+    }
+    {
+        uint32_t       mb = 0;
+        const uint32_t mr = ag_port_flash_mirror_reads(&mb);
+        ag_console_printf("flash: C: %s; %u reads answered from RAM, "
+                          "%u KB\n",
+                          (mr > 0u || ag_port_flash_mirrored())
+                              ? "mirrored in RAM"
+                              : "NOT mirrored - reads go to the chip",
+                          (unsigned)mr, (unsigned)(mb / 1024u));
+    }
+    {
+        const char    *who = NULL;
+        const uint32_t n = ag_port_flash_violations(&who);
+        ag_console_printf("flash: sound %s, %s\n",
+                          ag_port_flash_guarded() ? "playing" : "stopped",
+                          ag_port_flash_is_strict() ? "strict"
+                                                    : "watching only");
+        if (ag_port_flash_dirty() > 0u) {
+            ag_console_printf("  %u sectors are in memory and not yet "
+                              "on the chip; they go when the sound "
+                              "stops\n",
+                              (unsigned)ag_port_flash_dirty());
+        }
+        if (n == 0u) {
+            ag_console_puts("  nothing has touched it while sound played\n");
+        } else {
+            ag_console_printf("  %u operations while sound played, last "
+                              "from '%s'\n", (unsigned)n, who);
+        }
+    }
+    return 0;
+}
+
 static int cmd_cpu(int argc, char **argv)
 {
     enum { MAX_TASKS = 48 };
@@ -723,12 +816,187 @@ static int mem_map(void)
     return 0;
 }
 
+/*
+ * mem /i: internal memory in address order - what cuts it into pieces.
+ *
+ * On the CYD 112 KB were free and a 13 KB arena was refused (29 Oct 2026):
+ * the largest block is decided by what sits between the free ones, often a
+ * few bytes someone took and kept.  Every free block of MEM_GAP_MIN or more
+ * gets a line; the used blocks between two of them are one line, with their
+ * count, and the address of the smallest - the cheapest wall to move.  A
+ * jump in the addresses is a new region of the heap, and starts a line too.
+ */
+#define MEM_GAP_MIN    1024u
+#define MEM_IMAP_LINES 96
+
+typedef struct {
+    uintptr_t addr;        /* first block of the line */
+    uintptr_t small;       /* used: its smallest block */
+    uint32_t  bytes;
+    uint32_t  small_bytes;
+    uint16_t  count;
+    uint8_t   used;
+    uint8_t   region;      /* starts a region of the heap */
+} mem_imap_line_t;
+
+typedef struct {
+    mem_imap_line_t line[MEM_IMAP_LINES];
+    unsigned        n;
+    uintptr_t       next;  /* where a block following the last would start */
+    uint32_t        lost;  /* small free blocks, not worth a line */
+    bool            cut;
+} mem_imap_t;
+
+static void mem_imap_block(void *ctx, const void *addr, size_t bytes, int used)
+{
+    mem_imap_t *m = (mem_imap_t *)ctx;
+    const uintptr_t a = (uintptr_t)addr;
+    const bool region = m->n == 0 || a < m->next || a > m->next + 64u;
+    m->next = a + bytes;
+    if (!used && bytes < MEM_GAP_MIN) {
+        m->lost += (uint32_t)bytes;    /* counted, and part of the wall */
+        used = 1;
+    }
+    mem_imap_line_t *last = (m->n > 0) ? &m->line[m->n - 1] : NULL;
+    if (used && !region && last != NULL && last->used) {
+        last->count++;
+        last->bytes += (uint32_t)bytes;
+        if (bytes < last->small_bytes) {
+            last->small = a;
+            last->small_bytes = (uint32_t)bytes;
+        }
+        return;
+    }
+    if (m->n == MEM_IMAP_LINES) {
+        m->cut = true;
+        return;
+    }
+    mem_imap_line_t *l = &m->line[m->n++];
+    l->addr = a;
+    l->small = a;
+    l->bytes = (uint32_t)bytes;
+    l->small_bytes = (uint32_t)bytes;
+    l->count = 1;
+    l->used = (uint8_t)(used != 0);
+    l->region = (uint8_t)region;
+}
+
+#if CONFIG_ARGON_HEAP_WHO
+/*
+ * mem who: who holds each block of the heap, and who held the last ones given
+ * back (diagnostic build only).  One line a record, in hex, for
+ * tools/heapwho.py to lay over `mem /i`:
+ *   L <ptr> <size> <seq> 0 <task> <pc>...       held
+ *   G <ptr> <size> <seq> <gone> <task> <pc>...  given back
+ *   M <seq> <name>                              a mark
+ * `seq` is the order of allocation.  `mem who mark <word>` names the moment,
+ * between the steps of a session.
+ */
+static void mem_who_line(char kind, const ag_port_heap_rec_t *r)
+{
+    ag_console_printf("%c %08x %x %x %x %08x", kind, (unsigned)r->ptr,
+                      (unsigned)r->size, (unsigned)r->seq, (unsigned)r->gone,
+                      (unsigned)r->task);
+    for (int k = 0; k < AG_PORT_HEAP_PCS; k++) {
+        ag_console_printf(" %08x", (unsigned)r->pc[k]);
+    }
+    ag_console_puts("\n");
+}
+
+static int mem_who(int argc, char **argv)
+{
+    if (argc >= 1 && strcmp(argv[0], "mark") == 0) {
+        ag_port_heap_who_mark(argc >= 2 ? argv[1] : "mark");
+        return 0;
+    }
+    ag_port_heap_rec_t r;
+    uint32_t lost = 0;
+    const uint32_t seq = ag_port_heap_who_seq(&lost);
+    ag_console_printf("S %x lost %u\n", (unsigned)seq, (unsigned)lost);
+    for (uint32_t i = 0; ag_port_heap_who_get(2, i, &r); i++) {
+        ag_console_printf("M %x %08x\n", (unsigned)r.seq, (unsigned)r.task);
+    }
+    for (uint32_t i = 0; ag_port_heap_who_get(0, i, &r); i++) {
+        if (r.ptr != 0) {
+            mem_who_line('L', &r);
+        }
+    }
+    for (uint32_t i = 0; ag_port_heap_who_get(1, i, &r); i++) {
+        if (r.ptr != 0) {
+            mem_who_line('G', &r);
+        }
+    }
+    ag_console_puts("E\n");
+    return 0;
+}
+#endif
+
+static int mem_imap(void)
+{
+    /* taken for the walk, not kept: a static would cost the CYD its 2 KB for
+     * good.  It shows in the map as one used block of its size. */
+    mem_imap_t *mp = (mem_imap_t *)ag_port_alloc(sizeof(*mp),
+                                                AG_MEM_FAST | AG_MEM_BYTE);
+    if (mp == NULL) {
+        ag_console_puts("mem: no room for the map\n");
+        return 1;
+    }
+    const mem_imap_t *const mm = mp;
+    memset(mp, 0, sizeof(*mp));
+    ag_port_mem_walk(AG_MEM_FAST, mem_imap_block, mp);
+    ag_console_printf("address  free   used  blocks (map: %u)\n",
+                      (unsigned)sizeof(*mp));
+    for (unsigned i = 0; i < mm->n; i++) {
+        const mem_imap_line_t *l = &mm->line[i];
+        if (l->region) {
+            ag_console_puts("--\n");
+        }
+        if (!l->used) {
+            ag_console_printf("%08x %5uK\n", (unsigned)l->addr,
+                              (unsigned)(l->bytes / 1024u));
+        } else if (l->count == 1) {
+            ag_console_printf("%08x      %6u\n", (unsigned)l->addr,
+                              (unsigned)l->bytes);
+        } else {
+            ag_console_printf("%08x      %6u %u, least %u @%08x\n",
+                              (unsigned)l->addr, (unsigned)l->bytes,
+                              (unsigned)l->count, (unsigned)l->small_bytes,
+                              (unsigned)l->small);
+        }
+    }
+    ag_console_printf("free in pieces under %uK: %u\n",
+                      (unsigned)(MEM_GAP_MIN / 1024u), (unsigned)mm->lost);
+    if (mm->cut) {
+        ag_console_printf("(only the first %u lines)\n",
+                          (unsigned)MEM_IMAP_LINES);
+    }
+    ag_port_free(mp);
+    return 0;
+}
+
 static int cmd_mem(int argc, char **argv)
 {
     if (argc > 1 && (strcmp(argv[1], "/x") == 0 ||
                      strcmp(argv[1], "map") == 0)) {
         return mem_map();
     }
+    if (argc > 1 && strcmp(argv[1], "/i") == 0) {
+        return mem_imap();
+    }
+    /* `mem compact`: every buffer that can be made again elsewhere, now */
+    if (argc > 1 && strcmp(argv[1], "compact") == 0) {
+        const size_t before = ag_port_mem_largest(AG_MEM_FAST | AG_MEM_BYTE);
+        (void)ag_mem_reshape("mem compact");
+        const size_t after = ag_port_mem_largest(AG_MEM_FAST | AG_MEM_BYTE);
+        ag_console_printf("largest free %u -> %u KB\n",
+                          (unsigned)(before / 1024u), (unsigned)(after / 1024u));
+        return 0;
+    }
+#if CONFIG_ARGON_HEAP_WHO
+    if (argc > 1 && strcmp(argv[1], "who") == 0) {
+        return mem_who(argc - 2, argv + 2);
+    }
+#endif
     if (argc > 1 && (strcmp(argv[1], "/t") == 0 ||
                      strcmp(argv[1], "tasks") == 0)) {
         return mem_tasks();
@@ -811,6 +1079,41 @@ static int cmd_mem(int argc, char **argv)
     }
     ag_console_printf("\n  %u KB used by the system\n",
                       (unsigned)((int_total - int_free) / 1024));
+#if CONFIG_ARGON_HEAP_TWOEND
+    ag_port_twoend_info_t te;
+    if (ag_port_twoend(&te)) {
+        ag_console_printf(narrow_screen()
+                              ? "  two-ended, <=%u B on top:\n"
+                                "  %uK of %uK free (least %uK)\n"
+                              : "  two-ended heap, blocks of %u B or less on top: "
+                                "%u KB of %u KB free (least %u KB)\n",
+                          (unsigned)te.small_max, (unsigned)(te.free / 1024u),
+                          (unsigned)(te.total / 1024u),
+                          (unsigned)(te.low / 1024u));
+        for (uint32_t i = 0; i < te.arenas && i < 8u; i++) {
+            ag_console_printf("  arena %08x-%08x %uK\n", (unsigned)te.lo[i],
+                              (unsigned)te.hi[i],
+                              (unsigned)((te.hi[i] - te.lo[i]) / 1024u));
+        }
+    }
+#endif
+#if CONFIG_ARGON_SMALL_ZONE_KB > 0
+    /* counted as used above: one block of the heap, run as a heap of its own */
+    ag_port_zone_info_t z;
+    if (ag_port_small_zone(&z)) {
+        ag_console_printf(narrow_screen()
+                              ? "  small<=%u: %uK of %uK free\n"
+                                "  (least %uK, %u blocks, %u spilled, "
+                                "%u lent)\n"
+                              : "  blocks of %u B or less: %u KB of %u KB "
+                                "free (least %u KB), %u held, %u spilled, "
+                                "%u lent\n",
+                          (unsigned)z.max, (unsigned)(z.free / 1024u),
+                          (unsigned)(z.total / 1024u),
+                          (unsigned)(z.low / 1024u), (unsigned)z.blocks,
+                          (unsigned)z.spilled, (unsigned)z.lent);
+    }
+#endif
 
     /*
      * The arena is the honest answer to "how much executable memory is there":
@@ -1003,6 +1306,7 @@ static int cmd_boot(int argc, char **argv)
         [AG_STAGE_MEDIA]      = "media",
         [AG_STAGE_MODULES]    = "modules",
         [AG_STAGE_SUPERVISOR] = "supervisor",
+        [AG_STAGE_RADIO]      = "radio",
         [AG_STAGE_SHELL]      = "shell",
     };
 
@@ -1931,7 +2235,8 @@ static int cmd_log(int argc, char **argv)
     }
 
     const uint32_t lost = ag_journal_lost(j);
-    ag_console_printf("\n%u lines held", (unsigned)held);
+    ag_console_printf("\n%u lines held in %u KB",
+                      (unsigned)held, (unsigned)(j->size / 1024u));
     if (lost > 0) {
         ag_console_printf(", %u older lines already overwritten",
                           (unsigned)lost);
@@ -2358,83 +2663,208 @@ static int cmd_dev(int argc, char **argv)
 #define DRV_CFG_PATH     "/sys/SYSTEM.CFG"
 /* Lowercase: LittleFS is case-sensitive; c:\drv\… resolves to /sys/drv/… */
 #define DRV_DIR_PATH     "/sys/drv"
-#define DRV_CFG_MAX      4096
 #define DRV_COPY_CHUNK   4096
+#define CFG_TMP_PATH     "/sys/SYSTEM.NEW"
+#define CFG_BAK_PATH     "/sys/SYSTEM.OLD"
 
-static int cfg_has_device_line(const char *text, const char *dos_path)
+/*
+ * Whether this line of SYSTEM.CFG is `device = <dos_path>` inside [modules],
+ * keeping track of which section the walk is in.  `cut` is a piece of a line
+ * longer than the reader's buffer: neither a header nor a device line.
+ */
+static bool cfg_is_device_line(bool *in_modules, const char *line, size_t len,
+                               bool cut, const char *dos_path)
 {
-    const char *p = text;
-    int         in_modules = 0;
+    char  buf[192];
+    char *s;
+    char *eq;
 
-    while (*p) {
-        const char *line = p;
-        const char *eol = strchr(p, '\n');
-        size_t      len = eol ? (size_t)(eol - p) : strlen(p);
-        char        buf[192];
-        char       *s;
-        char       *eq;
+    if (cut) {
+        return false;
+    }
+    if (len >= sizeof(buf)) {
+        len = sizeof(buf) - 1u;
+    }
+    memcpy(buf, line, len);
+    buf[len] = '\0';
 
-        if (len >= sizeof(buf)) {
-            len = sizeof(buf) - 1u;
+    s = buf;
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (*s == ';' || *s == '#' || *s == '\0') {
+        return false;
+    }
+    if (*s == '[') {
+        char *end = strchr(s, ']');
+        if (end != NULL) {
+            *end = '\0';
+            *in_modules = (ag_path_icmp(s + 1, "modules") == 0);
+        } else {
+            *in_modules = false;
         }
-        memcpy(buf, line, len);
-        buf[len] = '\0';
-        if (len > 0 && buf[len - 1u] == '\r') {
-            buf[len - 1u] = '\0';
-        }
+        return false;
+    }
+    if (!*in_modules) {
+        return false;
+    }
+    eq = strchr(s, '=');
+    if (eq == NULL) {
+        return false;
+    }
+    char *key = s;
+    /*
+     * Where the value starts, taken before anything moves.  It used to be
+     * computed as eq + 1 *after* the loop below had walked eq backwards over
+     * the spaces in front of the '=', so for the one spelling this file is
+     * actually written in - `device = path`, with spaces - it pointed at the
+     * byte that had just been set to nul.  Every value read as empty, no line
+     * ever matched, and `drv install` of a driver that was already installed
+     * added it again: SYSTEM.CFG grew a second copy of the same module and
+     * loaded it twice on every boot.
+     */
+    char *val = eq + 1;
 
-        s = buf;
-        while (*s == ' ' || *s == '\t') {
-            s++;
-        }
-        if (*s == ';' || *s == '#' || *s == '\0') {
-            /* skip */
-        } else if (*s == '[') {
-            char *end = strchr(s, ']');
-            if (end != NULL) {
-                *end = '\0';
-                in_modules = (ag_path_icmp(s + 1, "modules") == 0);
-            } else {
-                in_modules = 0;
-            }
-        } else if (in_modules) {
-            eq = strchr(s, '=');
-            if (eq != NULL) {
-                char *key = s;
-                /*
-                 * Where the value starts, taken before anything moves.  It
-                 * used to be computed as eq + 1 *after* the loop below had
-                 * walked eq backwards over the spaces in front of the '=', so
-                 * for the one spelling this file is actually written in -
-                 * `device = path`, with spaces - it pointed at the byte that
-                 * had just been set to nul.  Every value read as empty, no
-                 * line ever matched, and `drv install` of a driver that was
-                 * already installed added it again: SYSTEM.CFG grew a second
-                 * copy of the same module and loaded it twice on every boot.
-                 */
-                char *val = eq + 1;
+    *eq = '\0';
+    while (eq > key && (eq[-1] == ' ' || eq[-1] == '\t')) {
+        eq--;
+        *eq = '\0';
+    }
+    while (*val == ' ' || *val == '\t') {
+        val++;
+    }
+    return ag_path_icmp(key, "device") == 0 && ag_path_icmp(val, dos_path) == 0;
+}
 
-                *eq = '\0';
-                while (eq > key && (eq[-1] == ' ' || eq[-1] == '\t')) {
-                    eq--;
-                    *eq = '\0';
-                }
-                while (*val == ' ' || *val == '\t') {
-                    val++;
-                }
-                if (ag_path_icmp(key, "device") == 0 &&
-                    ag_path_icmp(val, dos_path) == 0) {
-                    return 1;
-                }
-            }
+/* Writes all of `n` bytes, or why not. */
+static ag_err_t cfg_write_all(ag_handle_t h, const char *text, size_t n)
+{
+    size_t off = 0;
+    while (off < n) {
+        const int32_t w = ag_vfs_write(h, text + off, n - off);
+        if (w <= 0) {
+            return (w < 0) ? (ag_err_t)w : -AG_ENOSPC;
         }
+        off += (size_t)w;
+    }
+    return AG_OK;
+}
 
-        if (eol == NULL) {
+/* One line of SYSTEM.CFG, without its newline; see cfg_each_line. */
+typedef ag_err_t (*cfg_line_fn)(void *ctx, const char *line, size_t len,
+                                bool cut, bool more);
+
+/*
+ * Every line of an open file, in order, through `fn`; carriage returns are
+ * dropped.  A line longer than the buffer goes through in pieces with `cut`
+ * set, so nothing that long is taken for a header, and `more` on every piece
+ * but its last, so a copy puts the newline back only where there was one.
+ *
+ * This is the only way this file reads SYSTEM.CFG.  `drv install` used to read
+ * the whole of it into four kilobytes, and the CYD's SYSTEM.CFG is more than
+ * that - mostly comments - so on the board where the shop puts the Sega pad's
+ * driver, the step that installs it said
+ *
+ *     SYSTEM.CFG: -28
+ *
+ * and the driver never loaded at boot.  `wifi connect` had had the same
+ * ceiling, and the same message, and had been moved to a line at a time; the
+ * driver's two functions were left reading the whole file.
+ */
+static ag_err_t cfg_each_line(ag_handle_t in, cfg_line_fn fn, void *ctx)
+{
+    char     line[256];
+    size_t   len = 0;
+    bool     cut = false;
+    ag_err_t err = AG_OK;
+
+    for (;;) {
+        char          chunk[128];
+        const int32_t n = ag_vfs_read(in, chunk, sizeof(chunk));
+        if (n < 0) {
+            return (ag_err_t)n;
+        }
+        if (n == 0) {
             break;
         }
-        p = eol + 1;
+        for (int32_t i = 0; i < n && err == AG_OK; i++) {
+            const char c = chunk[i];
+            if (c == '\r') {
+                continue; /* the file is written back with plain newlines */
+            }
+            if (c != '\n') {
+                if (len + 1u >= sizeof(line)) {
+                    err = fn(ctx, line, len, true, true);
+                    len = 0;
+                    cut = true;
+                }
+                if (err == AG_OK) {
+                    line[len++] = c;
+                }
+                continue;
+            }
+            err = fn(ctx, line, len, cut, false);
+            len = 0;
+            cut = false;
+        }
+        if (err != AG_OK) {
+            return err;
+        }
     }
-    return 0;
+    if (len > 0) { /* a last line with no newline after it */
+        err = fn(ctx, line, len, cut, false);
+    }
+    return err;
+}
+
+/* A fresh SYSTEM.NEW to write the replacement into. */
+static ag_handle_t cfg_begin(void)
+{
+    /* A leftover from a write that did not finish - this one or an older one. */
+    (void)ag_vfs_unlink(CFG_TMP_PATH, NULL);
+    return ag_vfs_open(CFG_TMP_PATH, NULL,
+                       AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
+}
+
+/*
+ * Closes SYSTEM.NEW and, when everything before went right (`err`), puts it in
+ * SYSTEM.CFG's place; otherwise throws it away and SYSTEM.CFG is as it was.
+ */
+static ag_err_t cfg_commit(ag_handle_t out, ag_err_t err)
+{
+    const ag_err_t cerr = ag_vfs_close(out);
+    if (err == AG_OK) {
+        err = cerr;
+    }
+    if (err != AG_OK) {
+        (void)ag_vfs_unlink(CFG_TMP_PATH, NULL);
+        return err;
+    }
+
+    /*
+     * The old file becomes the backup for as long as it takes the new one to
+     * take its name, and is deleted only once that worked.  Two renames rather
+     * than an unlink and a rename, because a board that loses its file loses
+     * everything it was told - the network it joins, the drivers it loads.
+     */
+    (void)ag_vfs_unlink(CFG_BAK_PATH, NULL);
+    if (ag_vfs_rename(DRV_CFG_PATH, CFG_BAK_PATH, NULL) == AG_OK) {
+        err = ag_vfs_rename(CFG_TMP_PATH, DRV_CFG_PATH, NULL);
+        if (err == AG_OK) {
+            (void)ag_vfs_unlink(CFG_BAK_PATH, NULL);
+        } else {
+            (void)ag_vfs_rename(CFG_BAK_PATH, DRV_CFG_PATH, NULL);
+            (void)ag_vfs_unlink(CFG_TMP_PATH, NULL);
+        }
+        return err;
+    }
+    /* No rename on this filesystem: replace it in place, as it used to. */
+    (void)ag_vfs_unlink(DRV_CFG_PATH, NULL);
+    err = ag_vfs_rename(CFG_TMP_PATH, DRV_CFG_PATH, NULL);
+    if (err != AG_OK) {
+        (void)ag_vfs_unlink(CFG_TMP_PATH, NULL);
+    }
+    return err;
 }
 
 /*
@@ -2500,102 +2930,134 @@ static int hex_digit(char c)
 /*
  * Rewrites one section of SYSTEM.CFG, keeping the rest as it stands.
  *
- * The two buffers come from the heap, and that is a fix rather than a taste.
- * As stack arrays they were four kilobytes each in a task with twelve, and the
- * shell reaches this function several frames deep: `wifi connect` remembers the
- * network here, and remembering it overflowed the stack of the task the shell
- * runs in.
+ * Line by line, into a temporary file, which is then renamed over the original.
+ * It used to read the whole file into four kilobytes of heap and write the
+ * result from a second four, and that put a ceiling on a file which is
+ * documentation as much as configuration: the CYD's SYSTEM.CFG is 5.4 KB of
+ * comments around a dozen settings, and what `wifi connect` said there was
  *
- * What that looked like from outside was a board that restarts when a Wi-Fi
- * password is typed - so the password was the suspect, then the memory the radio
- * takes, and neither had anything to do with it.  What said otherwise was one
- * line the chip prints and nobody had been reading:
+ *     SYSTEM.CFG: -28 (joining anyway)
  *
- *     ***ERROR*** A stack overflow in task main has been detected.
+ * - the board could not remember its own network, because of a buffer size.  It
+ * also truncated the file before writing the replacement, so a failure part-way
+ * lost the configuration instead of leaving it as it was.
  *
- * Rewriting a configuration file happens when somebody types a command, so a
- * heap allocation and a free cost nothing that matters, and eight kilobytes of
- * stack in a twelve kilobyte task was never going to be safe for long.
+ * Streaming costs no memory beyond one line, and the rename is what makes a
+ * half-written file invisible: either the old file is there or the new one is.
+ * (The four kilobyte heap buffers were themselves a fix, and stay in the
+ * story: as stack arrays they were eight kilobytes in a twelve kilobyte task,
+ * and `wifi connect` overflowed it - a board that restarts when a password is
+ * typed.  A line at a time answers both.)
  */
-static ag_err_t cfg_replace_section(const char *section, const char *body)
+/* Whether this line opens any section at all. */
+static bool cfg_line_starts_section(const char *line, size_t len)
 {
-    size_t      used = 0;
-    size_t      len = 0;
-
-    char *const text = (char *)ag_port_alloc(DRV_CFG_MAX * 2u,
-                                             AG_MEM_FAST | AG_MEM_BYTE);
-    if (text == NULL) {
-        return -AG_ENOMEM;
+    size_t i = 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
     }
-    char *const out = text + DRV_CFG_MAX;
-
-    ag_handle_t h = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_RDONLY);
-
-    if (h >= 0) {
-        const int32_t n = ag_vfs_read(h, text, DRV_CFG_MAX - 1u);
-        ag_vfs_close(h);
-        if (n < 0) {
-            ag_port_free(text);
-            return (ag_err_t)n;
-        }
-        used = (size_t)n;
-    }
-    text[used] = '\0';
-
-    const size_t seclen = strlen(section);
-    bool         drop = false;
-    const char  *p = text;
-    while (p < text + used) {
-        const char  *eol = strchr(p, '\n');
-        const size_t line = (eol != NULL) ? (size_t)(eol - p) + 1u
-                                          : (size_t)(text + used - p);
-        const char  *s = p;
-        while (*s == ' ' || *s == '\t') {
-            s++;
-        }
-        if (*s == '[') {
-            const char *close = strchr(s, ']');
-            drop = (close != NULL) && ((size_t)(close - s) == seclen + 1u) &&
-                   (ag_path_icmpn_local(s + 1, section, seclen) == 0);
-        }
-        if (!drop) {
-            if (len + line >= DRV_CFG_MAX) {
-                ag_port_free(text);
-                return -AG_ENOSPC;
-            }
-            memcpy(out + len, p, line);
-            len += line;
-        }
-        if (eol == NULL) {
-            break;
-        }
-        p = eol + 1;
-    }
-
-    if (body != NULL && body[0] != '\0') {
-        if (len > 0 && out[len - 1u] != '\n') {
-            out[len++] = '\n';
-        }
-        const int n = snprintf(out + len, DRV_CFG_MAX - len, "[%s]\n%s",
-                               section, body);
-        if (n < 0 || (size_t)n >= DRV_CFG_MAX - len) {
-            ag_port_free(text);
-            return -AG_ENOSPC;
-        }
-        len += (size_t)n;
-    }
-
-    h = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
-    if (h < 0) {
-        ag_port_free(text);
-        return (ag_err_t)h;
-    }
-    const int32_t w = ag_vfs_write(h, out, len);
-    (void)ag_vfs_close(h);
-    ag_port_free(text);
-    return (w < 0) ? (ag_err_t)w : AG_OK;
+    return i < len && line[i] == '[';
 }
 
+/* Whether this line opens `section` - the header this write replaces. */
+static bool cfg_line_is_section(const char *line, size_t len,
+                                const char *section, size_t seclen)
+{
+    size_t i = 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    if (i >= len || line[i] != '[') {
+        return false;
+    }
+    const char *close = (const char *)memchr(line + i, ']', len - i);
+    return close != NULL && (size_t)(close - (line + i)) == seclen + 1u &&
+           ag_path_icmpn_local(line + i + 1u, section, seclen) == 0;
+}
+
+static ag_err_t cfg_emit_section(ag_handle_t out, const char *section,
+                                 const char *body)
+{
+    if (body == NULL || body[0] == '\0') {
+        return AG_OK; /* nothing to add, and an empty header is noise */
+    }
+    char head[64];
+    const int n = snprintf(head, sizeof(head), "\n[%s]\n", section);
+    if (n <= 0 || (size_t)n >= sizeof(head)) {
+        return -AG_EINVAL;
+    }
+    ag_err_t err = cfg_write_all(out, head, (size_t)n);
+    if (err == AG_OK) {
+        err = cfg_write_all(out, body, strlen(body));
+    }
+    return err;
+}
+
+/* What the copy of the file is doing, from one line to the next. */
+typedef struct {
+    ag_handle_t out;
+    const char *section;
+    size_t      seclen;
+    const char *body;
+    bool        drop;    /* inside the section being replaced */
+    bool        written; /* the new section has been written        */
+} cfg_rw_t;
+
+/*
+ * One complete line, newline included on the way out.  `cut` says the line was
+ * longer than the buffer, so it cannot be a section header - it goes through as
+ * it is, in as many pieces as it takes, and nothing is dropped.
+ */
+static ag_err_t cfg_rw_line(void *ctx, const char *line, size_t len, bool cut,
+                           bool more)
+{
+    cfg_rw_t *rw = (cfg_rw_t *)ctx;
+    const bool header = !cut && cfg_line_starts_section(line, len);
+    if (header && cfg_line_is_section(line, len, rw->section, rw->seclen)) {
+        rw->drop = true;
+        if (!rw->written) {
+            const ag_err_t err =
+                cfg_emit_section(rw->out, rw->section, rw->body);
+            if (err != AG_OK) {
+                return err;
+            }
+            rw->written = true;
+        }
+        return AG_OK;
+    }
+    if (header) {
+        rw->drop = false; /* the section being replaced ended here */
+    }
+    if (rw->drop) {
+        return AG_OK;
+    }
+    ag_err_t err = cfg_write_all(rw->out, line, len);
+    if (err == AG_OK && !more) {
+        err = cfg_write_all(rw->out, "\n", 1);
+    }
+    return err;
+}
+
+static ag_err_t cfg_replace_section(const char *section, const char *body)
+{
+    const ag_handle_t out = cfg_begin();
+    if (out < 0) {
+        return (ag_err_t)out;
+    }
+    cfg_rw_t rw = {.out = out, .section = section, .seclen = strlen(section),
+                   .body = body};
+    ag_err_t err = AG_OK;
+
+    const ag_handle_t in = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_RDONLY);
+    if (in >= 0) {
+        err = cfg_each_line(in, cfg_rw_line, &rw);
+        (void)ag_vfs_close(in);
+    }
+    if (err == AG_OK && !rw.written) {
+        err = cfg_emit_section(out, section, body); /* a section that was absent */
+    }
+    return cfg_commit(out, err);
+}
 #endif /* ARGON_SHELL_HAS_WIFI || AG_PORT_HAS_BT || AG_PORT_HAS_USB_HID || CONFIG_ARGON_NET_SSH */
 
 #if ARGON_SHELL_HAS_WIFI
@@ -2623,6 +3085,126 @@ static ag_err_t cfg_ensure_wifi(const char *ssid, const char *pass,
     snprintf(body, sizeof(body), "ssid = %s\npass = %s\n%s", ssid,
              (pass != NULL) ? pass : "", pinned);
     return cfg_replace_section("wifi", body);
+}
+
+/*
+ * The key written down for `ssid`, read from SYSTEM.CFG itself - not from the
+ * configuration in memory, which is the file as it was at boot.  A `wifi
+ * connect` since then has rewritten the file and not the memory, so asking the
+ * memory "the key for the network already written down" answered with the
+ * network of the boot: on 21 Nov 2026 a join with no key, from the page on the
+ * USB wire, found the boot's network under the old name, joined with an empty
+ * key and wrote the empty key back over the real one.  True and the key in
+ * `out` when the file names this network.
+ */
+typedef struct {
+    bool   in_wifi;
+    char   ssid[33];
+    char   pass[65];
+} wifi_saved_t;
+
+static void cfg_value(const char *line, size_t len, const char *key,
+                      char *out, size_t cap)
+{
+    size_t i = 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    const size_t kl = strlen(key);
+    if (len - i < kl || strncmp(line + i, key, kl) != 0) {
+        return;
+    }
+    i += kl;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    if (i >= len || line[i] != '=') {
+        return;
+    }
+    i++;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    size_t end = len;
+    while (end > i && (line[end - 1] == ' ' || line[end - 1] == '\t')) {
+        end--;
+    }
+    size_t n = end - i;
+    if (n + 1u > cap) {
+        n = cap - 1u;
+    }
+    memcpy(out, line + i, n);
+    out[n] = '\0';
+}
+
+static ag_err_t wifi_saved_line(void *ctx, const char *line, size_t len,
+                                bool cut, bool more)
+{
+    (void)more;
+    wifi_saved_t *w = (wifi_saved_t *)ctx;
+    if (cut) {
+        return AG_OK;
+    }
+    if (cfg_line_starts_section(line, len)) {
+        w->in_wifi = cfg_line_is_section(line, len, "wifi", 4);
+        return AG_OK;
+    }
+    if (w->in_wifi) {
+        cfg_value(line, len, "ssid", w->ssid, sizeof(w->ssid));
+        cfg_value(line, len, "pass", w->pass, sizeof(w->pass));
+    }
+    return AG_OK;
+}
+
+static bool wifi_saved_key(const char *ssid, char *out, size_t cap)
+{
+    wifi_saved_t w;
+    memset(&w, 0, sizeof(w));
+    const ag_handle_t in = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_RDONLY);
+    if (in < 0) {
+        return false;
+    }
+    (void)cfg_each_line(in, wifi_saved_line, &w);
+    (void)ag_vfs_close(in);
+    if (w.ssid[0] == '\0' || ag_path_icmp(w.ssid, ssid) != 0) {
+        memset(&w, 0, sizeof(w));
+        return false;
+    }
+    snprintf(out, cap, "%s", w.pass);
+    memset(&w, 0, sizeof(w));
+    return true;
+}
+
+ag_err_t ag_shell_wifi_join(const char *ssid, const char *pass)
+{
+    if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > 32u ||
+        (pass != NULL && strlen(pass) > 64u)) {
+        return -AG_EINVAL;
+    }
+    /* The same rule as `wifi connect` with no key: the one written down,
+     * and only for the network it was written down for. */
+    static char saved[65];
+    if (pass == NULL || pass[0] == '\0') {
+        pass = wifi_saved_key(ssid, saved, sizeof(saved)) ? saved : "";
+    }
+    const ag_err_t err = ag_netprov_wifi_connect(ssid, pass, NULL);
+    if (err != AG_OK) {
+        return err;
+    }
+    const ag_err_t cerr = cfg_ensure_wifi(ssid, pass, NULL);
+    if (cerr != AG_OK) {
+        ag_log(AG_LOG_WARN, "wifi", "SYSTEM.CFG: %d (joining anyway)",
+               (int)cerr);
+    }
+    ag_log(AG_LOG_INFO, "wifi", "joining %s", ssid);
+    return AG_OK;
+}
+#else
+ag_err_t ag_shell_wifi_join(const char *ssid, const char *pass)
+{
+    (void)ssid;
+    (void)pass;
+    return -AG_ENOSYS;
 }
 #endif
 
@@ -2661,212 +3243,94 @@ static ag_err_t cfg_ensure_bt(const char *addr, int addr_type)
 }
 #endif
 
-/*
- * The buffer comes from the heap for the reason written out above
- * cfg_replace_section: four kilobytes of stack in a task with twelve, reached
- * several frames deep, and the only sign of it is one line the chip prints.
- *
- * That fix was made in one of the three functions in this file that had the
- * same shape, and the other two were left - so `drv install` and
- * `drv uninstall` went on overflowing until an uninstall halted the board.
- * Same trap, same message, second time.
- */
-static ag_err_t cfg_ensure_device(const char *dos_path)
+/* What a pass over SYSTEM.CFG for one driver line is doing. */
+typedef struct {
+    const char *dos_path;
+    ag_handle_t out;        /* the copy being written, or -1 for a look */
+    bool        in_modules;
+    bool        found;
+} cfg_dev_t;
+
+/* Copies every line but the driver's own, and notes whether it was there. */
+static ag_err_t cfg_dev_line(void *ctx, const char *line, size_t len, bool cut,
+                             bool more)
 {
-    ag_handle_t h;
-    int32_t     n;
-    size_t      used = 0;
-    char        add[192];
-    size_t      add_len;
-
-    char *const text = (char *)ag_port_alloc(DRV_CFG_MAX,
-                                             AG_MEM_FAST | AG_MEM_BYTE);
-    if (text == NULL) {
-        return -AG_ENOMEM;
+    cfg_dev_t *d = (cfg_dev_t *)ctx;
+    if (cfg_is_device_line(&d->in_modules, line, len, cut, d->dos_path)) {
+        d->found = true;
+        return AG_OK;
     }
-
-    h = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_RDONLY);
-    if (h >= 0) {
-        n = ag_vfs_read(h, text, DRV_CFG_MAX - 1u);
-        ag_vfs_close(h);
-        if (n < 0) {
-            ag_port_free(text);
-            return (ag_err_t)n;
-        }
-        used = (size_t)n;
-        text[used] = '\0';
-        if (cfg_has_device_line(text, dos_path)) {
-            ag_port_free(text);
-            return AG_OK;
-        }
-    } else if (h != -AG_ENOENT) {
-        ag_port_free(text);
-        return (ag_err_t)h;
-    } else {
-        text[0] = '\0';
-        used = 0;
+    if (d->out < 0) {
+        return AG_OK;
     }
-
-    /* Extra [modules] block is fine: ag_cfg_next walks every device=. */
-    add_len = (size_t)snprintf(add, sizeof(add), "%s[modules]\ndevice = %s\n",
-                               (used > 0 && text[used - 1u] != '\n') ? "\n" : "",
-                               dos_path);
-    if (add_len >= sizeof(add) || used + add_len + 1u > DRV_CFG_MAX) {
-        ag_port_free(text);
-        return -AG_ENOSPC;
+    ag_err_t err = cfg_write_all(d->out, line, len);
+    if (err == AG_OK && !more) {
+        err = cfg_write_all(d->out, "\n", 1);
     }
-    memcpy(text + used, add, add_len + 1u);
-    used += add_len;
-
-    h = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
-    if (h < 0) {
-        ag_port_free(text);
-        return (ag_err_t)h;
-    }
-    n = ag_vfs_write(h, text, used);
-    (void)ag_vfs_close(h);
-    ag_port_free(text);
-    if (n < 0) {
-        return (ag_err_t)n;
-    }
-    if ((size_t)n != used) {
-        return -AG_EIO;
-    }
-    return AG_OK;
+    return err;
 }
 
-/* Both buffers from the heap, for the reason above cfg_ensure_device: eight
- * kilobytes of stack was what halted the board on `drv uninstall`. */
-static ag_err_t cfg_remove_device(const char *dos_path)
+/* Whether SYSTEM.CFG already loads `dos_path`. */
+static ag_err_t cfg_has_device(const char *dos_path, bool *found)
 {
-    ag_handle_t h;
-    int32_t     n;
-    size_t      used;
-    size_t      out_used = 0;
-    const char *p;
-    int         in_modules = 0;
-    int         changed = 0;
-
-    char *const text = (char *)ag_port_alloc(DRV_CFG_MAX * 2u,
-                                             AG_MEM_FAST | AG_MEM_BYTE);
-    if (text == NULL) {
-        return -AG_ENOMEM;
+    cfg_dev_t         d = {.dos_path = dos_path, .out = -1};
+    const ag_handle_t in = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_RDONLY);
+    *found = false;
+    if (in < 0) {
+        return (in == -AG_ENOENT) ? AG_OK : (ag_err_t)in;
     }
-    char *const out = text + DRV_CFG_MAX;
+    const ag_err_t err = cfg_each_line(in, cfg_dev_line, &d);
+    (void)ag_vfs_close(in);
+    *found = d.found;
+    return err;
+}
 
-    h = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_RDONLY);
-    if (h < 0) {
-        ag_port_free(text);
-        return (h == -AG_ENOENT) ? AG_OK : (ag_err_t)h;
+/*
+ * SYSTEM.CFG with `dos_path`'s line taken out (`add` false) or put in once at
+ * the end (`add` true), through SYSTEM.NEW and a rename.  Nothing is written
+ * when there is nothing to change.
+ */
+static ag_err_t cfg_set_device(const char *dos_path, bool add)
+{
+    bool     found;
+    ag_err_t err = cfg_has_device(dos_path, &found);
+    if (err != AG_OK) {
+        return err;
     }
-    n = ag_vfs_read(h, text, DRV_CFG_MAX - 1u);
-    ag_vfs_close(h);
-    if (n < 0) {
-        ag_port_free(text);
-        return (ag_err_t)n;
-    }
-    used = (size_t)n;
-    text[used] = '\0';
-
-    p = text;
-    while (*p) {
-        const char *line = p;
-        const char *eol = strchr(p, '\n');
-        size_t      len = eol ? (size_t)(eol - p) : strlen(p);
-        char        buf[192];
-        char        raw[192];
-        char       *s;
-        char       *eq;
-        int         drop = 0;
-        size_t      copy_len;
-
-        if (len >= sizeof(buf)) {
-            len = sizeof(buf) - 1u;
-        }
-        memcpy(raw, line, len);
-        raw[len] = '\0';
-        memcpy(buf, raw, len + 1u);
-        if (len > 0 && buf[len - 1u] == '\r') {
-            buf[len - 1u] = '\0';
-        }
-
-        s = buf;
-        while (*s == ' ' || *s == '\t') {
-            s++;
-        }
-        if (*s == '[') {
-            char *end = strchr(s, ']');
-            if (end != NULL) {
-                *end = '\0';
-                in_modules = (ag_path_icmp(s + 1, "modules") == 0);
-            } else {
-                in_modules = 0;
-            }
-        } else if (in_modules && *s != ';' && *s != '#' && *s != '\0') {
-            eq = strchr(s, '=');
-            if (eq != NULL) {
-                char *key = s;
-                /*
-                 * Where the value starts, taken before anything moves.  It
-                 * used to be computed as eq + 1 *after* the loop below had
-                 * walked eq backwards over the spaces in front of the '=', so
-                 * for the one spelling this file is actually written in -
-                 * `device = path`, with spaces - it pointed at the byte that
-                 * had just been set to nul.  Every value read as empty, no
-                 * line ever matched, and `drv install` of a driver that was
-                 * already installed added it again: SYSTEM.CFG grew a second
-                 * copy of the same module and loaded it twice on every boot.
-                 */
-                char *val = eq + 1;
-
-                *eq = '\0';
-                while (eq > key && (eq[-1] == ' ' || eq[-1] == '\t')) {
-                    eq--;
-                    *eq = '\0';
-                }
-                while (*val == ' ' || *val == '\t') {
-                    val++;
-                }
-                if (ag_path_icmp(key, "device") == 0 &&
-                    ag_path_icmp(val, dos_path) == 0) {
-                    drop = 1;
-                    changed = 1;
-                }
-            }
-        }
-
-        copy_len = eol ? (size_t)(eol - line + 1) : strlen(line);
-        if (!drop) {
-            if (out_used + copy_len + 1u > DRV_CFG_MAX) {
-                ag_port_free(text);
-                return -AG_ENOSPC;
-            }
-            memcpy(out + out_used, line, copy_len);
-            out_used += copy_len;
-        }
-        if (eol == NULL) {
-            break;
-        }
-        p = eol + 1;
-    }
-
-    if (!changed) {
-        ag_port_free(text);
+    if (found == add) {
         return AG_OK;
     }
 
-    h = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
-    if (h < 0) {
-        ag_port_free(text);
-        return (ag_err_t)h;
+    const ag_handle_t out = cfg_begin();
+    if (out < 0) {
+        return (ag_err_t)out;
     }
-    n = ag_vfs_write(h, out, out_used);
-    (void)ag_vfs_close(h);
-    ag_port_free(text);
-    if (n < 0) {
-        return (ag_err_t)n;
+    cfg_dev_t         d = {.dos_path = dos_path, .out = out};
+    const ag_handle_t in = ag_vfs_open(DRV_CFG_PATH, NULL, AG_O_RDONLY);
+    if (in >= 0) {
+        err = cfg_each_line(in, cfg_dev_line, &d);
+        (void)ag_vfs_close(in);
     }
-    return AG_OK;
+    if (err == AG_OK && add) {
+        /* Its own [modules] block is fine: ag_cfg_next walks every device=. */
+        char      line[192];
+        const int n = snprintf(line, sizeof(line), "[modules]\ndevice = %s\n",
+                               dos_path);
+        err = (n > 0 && (size_t)n < sizeof(line))
+                  ? cfg_write_all(out, line, (size_t)n)
+                  : -AG_EINVAL;
+    }
+    return cfg_commit(out, err);
+}
+
+static ag_err_t cfg_ensure_device(const char *dos_path)
+{
+    return cfg_set_device(dos_path, true);
+}
+
+static ag_err_t cfg_remove_device(const char *dos_path)
+{
+    return cfg_set_device(dos_path, false);
 }
 
 static ag_err_t drv_copy_file(const char *src_abs, const char *dst_abs)
@@ -3685,10 +4149,12 @@ static int cmd_wifi(int argc, char **argv)
          * out loud again, on a screen, in a room with people in it.
          */
         const char *pass = args[1];
+        static char saved[65];
         if (pass == NULL) {
-            const char *known = ag_cfg_get(ag_sysconfig(), "wifi.ssid", NULL);
-            if (known != NULL && ag_path_icmp(known, ssid) == 0) {
-                pass = ag_cfg_get(ag_sysconfig(), "wifi.pass", "");
+            /* From the file, not the boot's copy in memory: see
+             * wifi_saved_key. */
+            if (wifi_saved_key(ssid, saved, sizeof(saved))) {
+                pass = saved;
                 ag_console_puts("using the key in SYSTEM.CFG\n");
             } else {
                 pass = "";
@@ -3835,6 +4301,140 @@ static int cmd_wifi(int argc, char **argv)
 #endif /* AG_PORT_WIFI_HAS_AP */
     }
 
+#if AG_PORT_WIFI_HAS_AP
+    /*
+     * QUIET FOR A WHILE, THEN BACK BY ITSELF.
+     *
+     * On the ESP32-A1S the point costs the audio input more than twenty
+     * decibels of noise floor and is heard as a knock at the beacon rate, so a
+     * board that is both controlled from a phone and played through wants the
+     * radio off exactly while somebody is playing - and nobody can turn it
+     * back on from a phone that has just been disconnected.
+     *
+     * So the command does both halves.  It runs on the shell's own task, which
+     * keeps running when the console it was typed on goes away with the
+     * network, and it puts the point back from SYSTEM.CFG afterwards.  A reset
+     * does the same thing if it goes wrong.
+     */
+    /*
+     * The transmitter's power, in dBm, on the radio as it stands.
+     *
+     * This is an audio command on this board.  The transmitter's current is
+     * measurable in the codec's analogue input - the loopback reads a floor of
+     * peak 455 with the point up against 16 with the radio off - and it is
+     * heard as a click on every packet, one per key pressed on the phone that
+     * is driving the pedal.  Turning it down is the one thing that can be
+     * tried without a soldering iron and without taking the radio away, and
+     * trying it used to mean raising the point again, which drops the client
+     * and twice left the board not answering its console at all.
+     */
+    if (ag_path_icmp(argv[1], "power") == 0) {
+        int now = 0;
+        if (argc < 3) {
+            const ag_err_t rerr = ag_port_wifi_tx_power_get(&now);
+            if (rerr != AG_OK) {
+                ag_console_printf("wifi power: %s\n",
+                                  ag_loader_api()->sys->strerror(rerr));
+                return 1;
+            }
+            ag_console_printf("transmitter at %d.%d dBm (%d quarter-dBm)\n",
+                              now / 4, (now % 4) * 25, now);
+            return 0;
+        }
+
+        int want = 0;
+        for (const char *c = argv[2]; *c >= '0' && *c <= '9'; c++) {
+            want = want * 10 + (*c - '0');
+        }
+        /* Given in dBm, because that is how a radio is spoken about; the
+         * driver counts in quarters. */
+        if (want < 2 || want > 20) {
+            ag_console_puts("wifi power: 2 to 20 dBm\n");
+            return 1;
+        }
+        const ag_err_t serr = ag_port_wifi_tx_power_set(want * 4);
+        if (serr != AG_OK) {
+            ag_console_printf("wifi power: %s\n",
+                              ag_loader_api()->sys->strerror(serr));
+            return 1;
+        }
+        if (ag_port_wifi_tx_power_get(&now) == AG_OK) {
+            ag_console_printf("transmitter at %d.%d dBm (asked %d)\n",
+                              now / 4, (now % 4) * 25, want);
+        }
+
+        /*
+         * And keep it, because a setting that has to be typed again after
+         * every boot is a setting that will be forgotten on the boot that
+         * matters.  The whole [ap] section is rewritten from what is in
+         * effect now - the six keys below are all of them.
+         */
+        char body[256];
+        const char *p_ssid = ag_cfg_get(ag_sysconfig(), "ap.ssid", "");
+        const char *p_pass = ag_cfg_get(ag_sysconfig(), "ap.pass", "");
+        const int   p_chan = ag_cfg_get_int(ag_sysconfig(), "ap.channel", 0);
+        const int   p_hide = ag_cfg_get_int(ag_sysconfig(), "ap.hidden", 0);
+        const int   p_beac = ag_cfg_get_int(ag_sysconfig(), "ap.beacon_ms", 0);
+        int         n = snprintf(body, sizeof(body), "ssid = %s\n", p_ssid);
+        if (p_pass[0] != '\0') {
+            n += snprintf(body + n, sizeof(body) - (size_t)n,
+                          "pass = %s\n", p_pass);
+        }
+        if (p_chan > 0) {
+            n += snprintf(body + n, sizeof(body) - (size_t)n,
+                          "channel = %d\n", p_chan);
+        }
+        if (p_hide != 0) {
+            n += snprintf(body + n, sizeof(body) - (size_t)n, "hidden = 1\n");
+        }
+        if (p_beac > 0) {
+            n += snprintf(body + n, sizeof(body) - (size_t)n,
+                          "beacon_ms = %d\n", p_beac);
+        }
+        (void)snprintf(body + n, sizeof(body) - (size_t)n,
+                       "txpower = %d\n", want * 4);
+        const ag_err_t cerr = cfg_replace_section("ap", body);
+        if (cerr != AG_OK) {
+            ag_console_printf("set for now, but not saved (%s)\n",
+                              ag_loader_api()->sys->strerror(cerr));
+        }
+        return 0;
+    }
+
+    if (ag_path_icmp(argv[1], "quiet") == 0) {
+        uint32_t secs = 60;
+        if (argc > 2) {
+            uint32_t v = 0;
+            for (const char *c = argv[2]; *c >= '0' && *c <= '9'; c++) {
+                v = v * 10u + (uint32_t)(*c - '0');
+            }
+            if (v >= 1u && v <= 3600u) {
+                secs = v;
+            }
+        }
+        ag_console_printf("radio off for %u s; this console goes with it\n",
+                          (unsigned)secs);
+        (void)ag_port_wifi_stop();
+        ag_port_task_delay(ag_port_ms_to_ticks(secs * 1000u));
+
+        const ag_err_t rerr = ag_net_init();
+        if (rerr != AG_OK) {
+            ag_console_printf("radio back: %d\n", (int)rerr);
+            return 1;
+        }
+        const char *q_ssid = ag_cfg_get(ag_sysconfig(), "ap.ssid", NULL);
+        if (q_ssid != NULL && q_ssid[0] != '\0') {
+            ag_port_wifi_ap_tune(
+                ag_cfg_get_int(ag_sysconfig(), "ap.beacon_ms", 0),
+                ag_cfg_get_int(ag_sysconfig(), "ap.txpower", 0));
+            (void)ag_port_wifi_ap_start(
+                q_ssid, ag_cfg_get(ag_sysconfig(), "ap.pass", ""), 0, false);
+            ag_console_printf("access point %s again\n", q_ssid);
+        }
+        return 0;
+    }
+#endif /* AG_PORT_WIFI_HAS_AP */
+
     if (ag_path_icmp(argv[1], "off") == 0) {
         /* As with `on`: the kilobytes are this chip's, so only count them when
          * the radio being stopped is this chip's. */
@@ -3849,6 +4449,9 @@ static int cmd_wifi(int argc, char **argv)
             const size_t after = ag_port_mem_free(AG_MEM_FAST);
             ag_console_printf("radio off, %u KB back\n",
                               (unsigned)((after - before) / 1024u));
+            /* the radio's memory is back: buffers made while it held the
+             * rest can move into it (argon/memshape.h) */
+            (void)ag_mem_reshape("wifi off");
         } else {
             ag_console_printf("radio off on %s\n", ag_netprov_active());
         }
@@ -4686,6 +5289,7 @@ static int cmd_bt(int argc, char **argv)
         const size_t after = ag_port_mem_free(AG_MEM_FAST);
         ag_console_printf("radio off, %u KB back\n",
                           (unsigned)((after - before) / 1024u));
+        (void)ag_mem_reshape("bt off");
         return 0;
     }
 
@@ -6155,8 +6759,10 @@ static const ag_command_t k_commands[] = {
     {"help", "", "list these commands", cmd_help},
     {"ver", "", "version and hardware", cmd_ver},
     {"battery", "", "the battery: volts, charge, charging", cmd_battery},
-    {"mem", "[/t|/p|/x]", "memory usage; /t: every task and its stack; /p: [memory] placement; /x: extended memory block by block", cmd_mem},
+    {"mem", "[/t|/p|/x|/i|compact]", "memory usage; /t: every task and its stack; /p: [memory] placement; /x: extended memory block by block; /i: what cuts internal memory up; compact: buffers that can move, moved", cmd_mem},
     {"cpu", "[secs]", "who spends the processor, per core", cmd_cpu},
+    {"flash", "[strict [on|off]]", "flash traffic while sound plays", cmd_flash},
+    {"tick", "", "what the system tick itself costs", cmd_tick},
     {"guard", "[watch [off]]", "application data guards", cmd_guard},
     {"boot", "[recovery|normal]", "boot report; set/clear recovery marker",
      cmd_boot},
@@ -6189,7 +6795,7 @@ static const ag_command_t k_commands[] = {
     {"power", "[full|eco|doze|screen on|off|auto on|off]",
      "the clock, the screen, and what applications make of it", ag_cmd_power},
 #if ARGON_SHELL_HAS_WIFI
-    {"wifi", "[on|off|scan|connect <#n|ssid> [pass]|ap <ssid> [pass]|forget]",
+    {"wifi", "[on|off|scan|connect <#n|ssid> [pass]|ap <ssid> [pass]|power <dBm>|forget]",
      "the radio", cmd_wifi},
 #endif
 #if AG_PORT_HAS_ESPNOW
@@ -6816,6 +7422,27 @@ static void prompt_loop(void)
 
         sync_cwd_from_session();
         ag_shell_clear_interrupted();
+
+        /*
+         * What a program left for this slot to run after it (proc->then,
+         * ABI 0.79): the file manager on a board without PSRAM leaves "run
+         * MD" and itself, and goes - its 44 KB were the Mega Drive's video
+         * memory.  Run as if typed, one at a time, each when the one before
+         * has given the slot back.
+         */
+        {
+            const int slot = (sh()->slot == AG_SESSION_FOLLOW)
+                                 ? ag_session_focused()
+                                 : sh()->slot;
+            char then[AG_THEN_LINE];
+            if (ag_session_take_then(slot, then, sizeof(then))) {
+                s_last_status = ag_shell_execute(then);
+                ag_log(AG_LOG_INFO, "shell", "slot %d ran '%s' (then) -> %d",
+                       ag_session_display_number(slot), then,
+                       (int)s_last_status);
+                continue;
+            }
+        }
 
         ag_lineedit_reset(&s_line);
         show_prompt();

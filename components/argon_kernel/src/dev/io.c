@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <argon/memshape.h>
 #include <argon/board.h>
 #include <argon/device.h>
 #include <argon/ioclaim.h>
@@ -471,6 +472,51 @@ static ag_err_t i2c_bring_up(int bus)
     return AG_OK;
 }
 
+/*
+ * Open a bus for something that is not going to talk on it through this
+ * device.  The audio codec is the case: it is programmed over I2C, but the
+ * thing that programs it lives in the port layer and is handed a bus number,
+ * not wires - and it runs at the moment sound is first played, which may be
+ * long before anything else has touched the bus.  Without this the first
+ * write would fail with -AG_ENODEV on a board that is wired perfectly.
+ *
+ * It is idempotent, it takes the same lock every other caller here takes, and
+ * it reserves the pins exactly as a scan would, so a bus brought up this way
+ * is indistinguishable afterwards from one brought up by use.
+ */
+ag_err_t ag_io_i2c_up(int bus)
+{
+    lock();
+    ag_err_t err = i2c_bring_up(bus);
+    unlock();
+    return err;
+}
+
+/*
+ * The lock for bringing the bus up, not for the transfer: the port keeps a
+ * lock per I2C bus for that.  Held across the wire, one read of the CYD's
+ * Mega Drive pad - eight transfers at 50 kHz, every 8 ms - stopped every SPI
+ * write on the panel's bus behind it for up to 8 ms, and the glass got rows
+ * at 140 us each where the wire takes 64 (6 Nov 2026).
+ *
+ * And not even that once the bus is up - `up` is set once and never cleared.
+ * The panel's SPI writes hold the lock for a row or a band at a time, and a
+ * read of a 6-button pad is eight transfers each of which waited its turn
+ * behind them: the pad forgets its count after ~400 us without SELECT moving
+ * (the one on the CYD, at 3.3 V), and a third of its reads lost it while MD
+ * drew (9 Nov 2026).
+ */
+static ag_err_t i2c_ready(int bus)
+{
+    if (bus >= 0 && bus < AG_I2C_BUSES && s_i2c[bus].up) {
+        return AG_OK;
+    }
+    lock();
+    const ag_err_t err = i2c_bring_up(bus);
+    unlock();
+    return err;
+}
+
 static ag_err_t io_i2c_write(int bus, uint8_t addr, const void *buf, size_t len,
                              uint32_t timeout_ms)
 {
@@ -478,13 +524,9 @@ static ag_err_t io_i2c_write(int bus, uint8_t addr, const void *buf, size_t len,
         return -AG_EINVAL;
     }
 
-    lock();
-    ag_err_t err = i2c_bring_up(bus);
-    if (err == AG_OK) {
-        err = ag_port_i2c_write(bus, addr, buf, len, timeout_ms);
-    }
-    unlock();
-    return err;
+    const ag_err_t err = i2c_ready(bus);
+    return (err != AG_OK) ? err
+                          : ag_port_i2c_write(bus, addr, buf, len, timeout_ms);
 }
 
 static ag_err_t io_i2c_read(int bus, uint8_t addr, void *buf, size_t len,
@@ -494,13 +536,9 @@ static ag_err_t io_i2c_read(int bus, uint8_t addr, void *buf, size_t len,
         return -AG_EINVAL;
     }
 
-    lock();
-    ag_err_t err = i2c_bring_up(bus);
-    if (err == AG_OK) {
-        err = ag_port_i2c_read(bus, addr, buf, len, timeout_ms);
-    }
-    unlock();
-    return err;
+    const ag_err_t err = i2c_ready(bus);
+    return (err != AG_OK) ? err
+                          : ag_port_i2c_read(bus, addr, buf, len, timeout_ms);
 }
 
 static ag_err_t io_i2c_wrrd(int bus, uint8_t addr, const void *wbuf,
@@ -511,13 +549,31 @@ static ag_err_t io_i2c_wrrd(int bus, uint8_t addr, const void *wbuf,
         return -AG_EINVAL;
     }
 
-    lock();
-    ag_err_t err = i2c_bring_up(bus);
-    if (err == AG_OK) {
-        err = ag_port_i2c_wrrd(bus, addr, wbuf, wlen, rbuf, rlen, timeout_ms);
+    const ag_err_t err = i2c_ready(bus);
+    return (err != AG_OK) ? err
+                          : ag_port_i2c_wrrd(bus, addr, wbuf, wlen, rbuf, rlen,
+                                             timeout_ms);
+}
+
+/* Steps back to back under repeated STARTs (ABI 0.78, abi.h). */
+static ag_err_t io_i2c_steps(int bus, uint8_t addr, const ag_i2c_step_t *steps,
+                             size_t n, uint32_t timeout_ms)
+{
+    if (steps == NULL || n == 0) {
+        return -AG_EINVAL;
     }
-    unlock();
-    return err;
+    for (size_t i = 0; i < n; i++) {
+        if (steps[i].wlen > AG_I2C_STEP_WMAX ||
+            (steps[i].wlen != 0 && steps[i].wbuf == NULL) ||
+            (steps[i].rlen != 0 && steps[i].rbuf == NULL) ||
+            (steps[i].wlen == 0 && steps[i].rlen == 0)) {
+            return -AG_EINVAL;
+        }
+    }
+
+    const ag_err_t err = i2c_ready(bus);
+    return (err != AG_OK) ? err
+                          : ag_port_i2c_steps(bus, addr, steps, n, timeout_ms);
 }
 
 /*
@@ -535,15 +591,10 @@ static ag_err_t io_i2c_wrrd(int bus, uint8_t addr, const void *wbuf,
  */
 static ag_err_t io_i2c_probe(int bus, uint8_t addr)
 {
-    lock();
-    ag_err_t err = i2c_bring_up(bus);
-    if (err == AG_OK) {
-        /* 10 ms: a chip that is there answers in microseconds, and this is
-         * multiplied by every address a scan asks about. */
-        err = ag_port_i2c_probe(bus, addr, 10);
-    }
-    unlock();
-    return err;
+    const ag_err_t err = i2c_ready(bus);
+    /* 10 ms: a chip that is there answers in microseconds, and this is
+     * multiplied by every address a scan asks about. */
+    return (err != AG_OK) ? err : ag_port_i2c_probe(bus, addr, 10);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -574,6 +625,21 @@ static int spi_index(int bus) { return bus - AG_SPI_FIRST; }
  * spi_take_cs), while a slave hands its one select to the driver at init and
  * has no transfer call to carry another.
  */
+/*
+ * A master bus keeps a staging buffer between transfers (16 KB on the ESP32)
+ * and needs none of what is in it: asked to, it lets the buffer go, and the
+ * next long transfer makes it again wherever the heap then has room.
+ */
+static void spi_reshape(void *ctx)
+{
+    (void)ctx;
+    for (int idx = 0; idx < AG_SPI_BUSES; idx++) {
+        if (s_spi[idx].up && !s_spi[idx].slave) {
+            ag_port_spi_shed(idx + AG_SPI_FIRST);
+        }
+    }
+}
+
 static ag_err_t spi_bring_up(int bus, bool slave, int cs)
 {
     const int idx = spi_index(bus);
@@ -646,6 +712,9 @@ static ag_err_t spi_bring_up(int bus, bool slave, int cs)
     s_spi[idx].up = true;
     s_spi[idx].slave = slave;
     s_spi[idx].cs = slave ? cs : AG_PIN_NONE;
+    if (!slave) {
+        (void)ag_mem_reshaper_add("spi staging", spi_reshape, NULL);
+    }
 
     if (cfg->drive >= 0) {
         const ag_err_t drv = ag_port_spi_set_drive(bus, cfg->drive);
@@ -744,6 +813,41 @@ static ag_err_t io_spi_xfer(int bus, int cs, const void *tx, void *rx,
     }
     unlock();
     return err;
+}
+
+/*
+ * The same write, queued out of the caller's memory and not waited for (ABI
+ * 0.73).  The checks are spi_xfer's - the bus, and the select as the caller's
+ * - and the wait needs none: it only reaps what this bus already has out.
+ */
+static ag_err_t io_spi_write_start(int bus, int cs, const void *tx, size_t len)
+{
+    if (len == 0 || len > AG_PORT_SPI_MAX_XFER || tx == NULL) {
+        return -AG_EINVAL;
+    }
+
+    lock();
+    ag_err_t err = spi_bring_up(bus, false, AG_PIN_NONE);
+    if (err == AG_OK) {
+        err = spi_take_cs(bus, cs);
+    }
+    if (err == AG_OK) {
+        err = ag_port_spi_write_start(bus, cs, tx, len);
+    }
+    unlock();
+    return err;
+}
+
+static ag_err_t io_spi_write_wait(int bus)
+{
+    const int idx = spi_index(bus);
+    if (idx < 0 || idx >= AG_SPI_BUSES) {
+        return -AG_ERANGE;
+    }
+    if (!s_spi[idx].up) {
+        return AG_OK; /* never brought up: nothing can be out */
+    }
+    return ag_port_spi_write_wait(bus);
 }
 
 /*
@@ -1575,6 +1679,9 @@ const ag_io_api_t ag_io_api_table = {
     .spi_link_recv2 = ag_spilink_recv2,
     .uart_link_send2 = ag_uartlink_send2,
     .uart_link_recv2 = ag_uartlink_recv2,
+    .spi_write_start = io_spi_write_start,
+    .spi_write_wait = io_spi_write_wait,
+    .i2c_steps = io_i2c_steps,
 };
 
 ag_err_t ag_io_init(void)

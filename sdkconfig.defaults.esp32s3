@@ -17,6 +17,38 @@ CONFIG_SPIRAM_SPEED_80M=y
 # per-process arenas and the executable app-text arena.
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 
+# The radios' buffers decide where they live when they are made, not here per
+# board: PSRAM first while there is any, internal SRAM otherwise.  Wi-Fi and
+# lwIP do it themselves with this; the NimBLE host's pools do it through
+# components/argon_port/idf/src/btmem_hw.c.  Internal SRAM is what runs out -
+# on the KVM dongle Bluetooth could not start beside Wi-Fi (18 Nov 2026,
+# BLE_INIT "hci inits failed", 20 KB internal free).  The controller's own
+# memory is internal by the chip's rules either way.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# mDNS's task and its records: PSRAM too.  Its 4 KB stack had 3 KB never
+# touched, and on the KVM dongle with both radios up internal SRAM was short
+# by about that much for Bluetooth to send (18 Nov 2026: 44 bytes of a
+# machine's output went out, then the controller had no buffer).
+# CONFIG_MDNS_TASK_CREATE_FROM_INTERNAL is not set
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+# CONFIG_MDNS_MEMORY_ALLOC_INTERNAL is not set
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+# The esp_timer task used 450 bytes of its 3584 (mem /t).
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
+# With the line above IDF's default block-ack window jumps from 6 to 16, and it
+# must stay within twice the static receive buffers - which boards trim to 4
+# (sdkconfig.esp32s3.board).  6 is what every board ran with before.
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+
+# TLS's AES in software.  With mbedTLS's buffers in PSRAM (MBEDTLS_EXTERNAL_MEM_
+# ALLOC) the hardware AES cannot DMA from them as they are and bounces every
+# record through two ~1.6 KB buffers it allocates in internal DMA memory per
+# call - which is what the KVM dongle with both radios up does not reliably
+# have: "esp-aes: Failed to allocate memory", then the TLS read fails, every
+# other relay update after a boot (20 Nov 2026).  In software AES needs no
+# memory at all, and a radio link is slower than it either way.
+# CONFIG_MBEDTLS_HARDWARE_AES is not set
+
 # Deliberately NOT enabled: these copy the kernel's own code and constants into
 # PSRAM at boot, which costs boot time and PSRAM and buys nothing here - both
 # flash and PSRAM are reached through the same cache.  They are also unrelated

@@ -10,6 +10,24 @@
 #ifndef ARGON_ARGON_H
 #define ARGON_ARGON_H
 
+/*
+ * The oldest ABI minor the image runs on, which is what its header says and
+ * what the loader checks it against (a kernel refuses a newer minor, loads any
+ * older one).  By default the baseline (AG_ABI_BASELINE in abi.h, 0.63), NOT
+ * the SDK's own minor: a rebuild must not by itself shut out every board that
+ * is a version behind.  Anything appended after the baseline is reached
+ * through AG_HAS/AG_GET - the wrappers below all do - and naming it directly
+ * is a compile error that says which minor to raise this to.  A program that
+ * cannot work without such a call says so here, before this header:
+ *
+ *     #define AG_APP_ABI_MINOR 77u   // MD: needs fs->media
+ *
+ * and firmware older than that refuses it by version instead of running it.
+ */
+#ifndef AG_APP_ABI_MINOR
+#define AG_APP_ABI_MINOR AG_ABI_BASELINE
+#endif
+
 #include <argon/abi.h>
 
 #ifdef __cplusplus
@@ -74,6 +92,8 @@ extern "C" {
  * The stack is clamped to 2..64 KB and comes out of internal SRAM for as long as
  * the process lives; the arena comes from extended memory.
  */
+/* AG_APP_ABI_MINOR: see the top of this header. */
+
 #define AG_APP_SIZED(app_name, app_version, app_author, app_flags,           \
                      app_stack, app_heap)                                    \
     AG_LINKAGE const ag_api_t *g_ag_api = NULL;                              \
@@ -81,7 +101,7 @@ extern "C" {
     const ag_app_header_t __ag_app_header = {                                \
         .magic = AG_AXE_MAGIC,                                               \
         .abi_major = AG_ABI_MAJOR,                                           \
-        .abi_minor = AG_ABI_MINOR,                                           \
+        .abi_minor = AG_APP_ABI_MINOR,                                       \
         .flags = (app_flags),                                                \
         .stack_size = (app_stack),                                           \
         .heap_size = (app_heap),                                             \
@@ -100,6 +120,16 @@ extern "C" {
  *
  *     AG_HOT_RODATA const uint8_t k_gamma[256] = { ... };
  *
+ * Word-aligned and word-wide only, on the chips whose code part is instruction
+ * RAM (ESP32, ESP32-S3).  That memory is the same SRAM seen through two buses,
+ * and the address the image is linked at is the instruction-bus one: it answers
+ * 32-bit accesses and raises a load/store error for a byte or halfword one, so
+ * `k_gamma[3]` compiled to an `l8ui` ends the program.  Measured on an S3 on
+ * 22 Oct 2026 - a word read of the same address returned the right four bytes,
+ * the byte read faulted.  A table read a byte at a time - most fonts and
+ * bitmaps - belongs in the data part, which is PSRAM; this is for the small
+ * word-wise exception, and the program reads it with `((const uint32_t *)k)[i]`.
+ *
  * It says nothing in a built-in build: that code is already inside the kernel
  * image, which has its own linker script and no .hot_rodata in it, and a section
  * nobody places is a section the linker puts wherever it likes.
@@ -108,6 +138,49 @@ extern "C" {
 #define AG_HOT_RODATA
 #else
 #define AG_HOT_RODATA __attribute__((used, section(".hot_rodata")))
+#endif
+
+/*
+ * Keeps one function in the arena when the rest of the image goes to flash.
+ *
+ * An image that outgrows the code arena does not fail to load.  It relocates
+ * into flash and runs, and on the ESP32-A1S that was measured at half the
+ * speed - 168% of an audio block against 79% - with no sign of it except one
+ * line at load time.  Most of an image is not why it is slow: of STOMP's 53 KB
+ * the twenty largest functions are all the command line, the model build and
+ * the curve baking, which run once.
+ *
+ * So mark the loop, not the program:
+ *
+ *     AG_HOT void mix_block(float *dst, const float *src, size_t n) { ... }
+ *
+ * Everything unmarked is cold and is executed from flash.  That is the right
+ * default because the cold set is the larger one, and because a function
+ * nobody has measured has no business in the arena.
+ *
+ * The literals go with it.  On Xtensa an address is fetched with l32r from a
+ * pool that must sit within 256 KB behind the instruction, and the compiler
+ * puts the pool in a section named after this one - .hot.literal beside
+ * .hot.text - so the two stay together whatever the linker does with the rest.
+ *
+ * Calls across the seam cost nothing to write: applications are compiled
+ * -mlongcalls (Xtensa) or with absolute addressing (RISC-V), so a call already
+ * goes through an address the loader relocates, and the two parts may be
+ * anywhere.  They cost a flash read on the way in, which is why this marks a
+ * loop and not one function inside it.
+ *
+ * Says nothing in a built-in build, for the same reason AG_HOT_RODATA does not.
+ */
+#if defined(AG_BUILTIN) || !defined(__GNUC__)
+/*
+ * Nothing in a built-in build, for the reason AG_HOT_RODATA gives, and nothing
+ * under a compiler that is not GNU C: the DSP sources this marks are also
+ * built for the host test suite, where the compiler may be MSVC and where
+ * there is no arena and no flash to be divided between.
+ */
+#define AG_HOT
+#else
+#define AG_HOT __attribute__((section(".hot.text")))
 #endif
 
 /* ---- sys ---------------------------------------------------------------- */
@@ -149,6 +222,17 @@ static inline bool ag_module_task(void (*fn)(void *), void *arg,
 }
 
 #define ag_log(lvl, tag, ...) (g_ag_api->sys->log((lvl), (tag), __VA_ARGS__))
+
+/*
+ * True while a converter is clocking frames out.  Anything that was about to
+ * touch the flash should ask: reading it stops both cores for as long as the
+ * read takes.  See the note on audio_live in abi.h.
+ */
+static inline bool ag_audio_live(void)
+{
+    bool (*live)(void) = AG_GET(g_ag_api->sys, audio_live);
+    return live != NULL && live();
+}
 
 /* ---- memory ------------------------------------------------------------- */
 
@@ -298,6 +382,13 @@ static inline int64_t ag_seek(ag_handle_t h, int64_t off, int whence)
 static inline ag_err_t ag_map(const char *p, const void **out, uint64_t *len)
 {
     return g_ag_api->fs->map(p, out, len);
+}
+
+/* The card let go (false) or mounted again (true); -AG_ENOSYS before 0.77. */
+static inline ag_err_t ag_media(bool present)
+{
+    ag_err_t (*media)(bool) = AG_GET(g_ag_api->fs, media);
+    return media != NULL ? media(present) : -AG_ENOSYS;
 }
 
 static inline ag_err_t ag_unmap(const void *p)
@@ -465,6 +556,17 @@ static inline ag_err_t ag_i2c_wrrd(int bus, uint8_t addr, const void *wbuf,
                                   timeout_ms);
 }
 
+/* Writes and reads back to back under repeated STARTs (see i2c_steps in
+ * abi.h); -AG_ENOSYS before 0.78. */
+static inline ag_err_t ag_i2c_steps(int bus, uint8_t addr,
+                                    const ag_i2c_step_t *steps, size_t n,
+                                    uint32_t timeout_ms)
+{
+    ag_err_t (*fn)(int, uint8_t, const ag_i2c_step_t *, size_t, uint32_t) =
+        AG_GET(g_ag_api->io, i2c_steps);
+    return fn != NULL ? fn(bus, addr, steps, n, timeout_ms) : -AG_ENOSYS;
+}
+
 /* cs < 0 leaves the chip select to the caller.  At most 1024 bytes at a time. */
 static inline ag_err_t ag_spi_xfer(int bus, int cs, const void *tx, void *rx,
                                    size_t len)
@@ -497,6 +599,13 @@ static inline ag_err_t ag_pwm_set(int pin, uint32_t duty)
 static inline int32_t ag_exec(const char *path, int argc, const char **argv)
 {
     return g_ag_api->proc->exec(path, argc, argv);
+}
+/* A command line for this slot to run after this process ends (see then in
+ * abi.h); -AG_ENOSYS before 0.79. */
+static inline ag_err_t ag_then(const char *cmdline)
+{
+    ag_err_t (*then)(const char *) = AG_GET(g_ag_api->proc, then);
+    return then != NULL ? then(cmdline) : -AG_ENOSYS;
 }
 static inline ag_pid_t ag_spawn(const char *path, int argc, const char **argv,
                                 uint32_t flags)
@@ -953,30 +1062,24 @@ static inline ag_err_t ag_ble_adv_notify(const void *data, uint32_t len)
  * is waiting.  -AG_ENOSYS on an older kernel or without the peripheral. */
 static inline int32_t ag_ble_adv_recv(uint8_t *out, uint32_t max)
 {
-    if (!AG_HAS(g_ag_api->ble, adv_recv)) {
-        return -AG_ENOSYS;
-    }
-    return g_ag_api->ble->adv_recv(out, max);
+    int32_t (*fn)(uint8_t *, uint32_t) = AG_GET(g_ag_api->ble, adv_recv);
+    return fn != NULL ? fn(out, max) : -AG_ENOSYS;
 }
 
 /* Bytes one ag_ble_adv_notify carries to the client there now (ABI 0.64); 0
  * with nobody connected and subscribed, or on a kernel that cannot say. */
 static inline uint32_t ag_ble_adv_mtu(void)
 {
-    if (!AG_HAS(g_ag_api->ble, adv_mtu)) {
-        return 0u;
-    }
-    return g_ag_api->ble->adv_mtu();
+    uint32_t (*fn)(void) = AG_GET(g_ag_api->ble, adv_mtu);
+    return fn != NULL ? fn() : 0u;
 }
 
 /* Whether the system has the Bluetooth radio up (ABI 0.64).  False on a kernel
  * that cannot say - a driver then leaves the radio alone, which is right. */
 static inline bool ag_ble_radio_on(void)
 {
-    if (!AG_HAS(g_ag_api->ble, radio_on)) {
-        return false;
-    }
-    return g_ag_api->ble->radio_on();
+    bool (*fn)(void) = AG_GET(g_ag_api->ble, radio_on);
+    return fn != NULL && fn();
 }
 
 /* ---- BLE general: observer + GATT client (ABI 0.38) --------------------- */
@@ -1233,6 +1336,73 @@ static inline ag_err_t ag_net_resolve(const char *host, uint32_t *addr_out)
         return -AG_ENOSYS;
     }
     return g_ag_api->net->resolve(host, addr_out);
+}
+
+/*
+ * ABI 0.74: a TLS connection to host:port, handed back as an ordinary handle -
+ * ag_net_send/recv/close/set_nonblock/reset all work on it.  By host NAME, so
+ * the certificate can be checked against it.  -AG_ENOSYS on a system whose net
+ * table predates this slot or whose build has no TLS; a negative handle on any
+ * connect/handshake/certificate failure.
+ */
+static inline ag_handle_t ag_tls_connect(const char *host, uint16_t port,
+                                         uint32_t timeout_ms)
+{
+    ag_handle_t (*fn)(const char *, uint16_t, uint32_t) =
+        AG_GET(g_ag_api->net, tls_connect);
+    return fn != NULL ? fn(host, port, timeout_ms) : (ag_handle_t)(-AG_ENOSYS);
+}
+
+/* ABI 0.75: restart the board (does not return when the system has it). */
+static inline void ag_reboot(void)
+{
+    void (*fn)(void) = AG_GET(g_ag_api->sys, reboot);
+    if (fn != NULL) {
+        fn();
+    }
+}
+
+/* ABI 0.75: a system image fed piece by piece into the spare app slot. */
+static inline void *ag_ota_begin(uint32_t size)
+{
+    void *(*fn)(uint32_t) = AG_GET(g_ag_api->sys, ota_begin);
+    return fn != NULL ? fn(size) : NULL;
+}
+static inline ag_err_t ag_ota_write(void *h, const void *buf, size_t len)
+{
+    ag_err_t (*fn)(void *, const void *, size_t) =
+        AG_GET(g_ag_api->sys, ota_write);
+    return fn != NULL ? fn(h, buf, len) : -AG_ENOSYS;
+}
+static inline ag_err_t ag_ota_end(void *h, bool activate)
+{
+    ag_err_t (*fn)(void *, bool) = AG_GET(g_ag_api->sys, ota_end);
+    return fn != NULL ? fn(h, activate) : -AG_ENOSYS;
+}
+static inline void ag_ota_abort(void *h)
+{
+    void (*fn)(void *) = AG_GET(g_ag_api->sys, ota_abort);
+    if (fn != NULL) {
+        fn(h);
+    }
+}
+
+/* ABI 0.76: rewrite the "usbdisk" partition from an image fed piece by piece. */
+static inline void *ag_disk_begin(uint32_t size)
+{
+    void *(*fn)(uint32_t) = AG_GET(g_ag_api->sys, disk_begin);
+    return fn != NULL ? fn(size) : NULL;
+}
+static inline ag_err_t ag_disk_write(void *h, const void *buf, size_t len)
+{
+    ag_err_t (*fn)(void *, const void *, size_t) =
+        AG_GET(g_ag_api->sys, disk_write);
+    return fn != NULL ? fn(h, buf, len) : -AG_ENOSYS;
+}
+static inline ag_err_t ag_disk_end(void *h)
+{
+    ag_err_t (*fn)(void *) = AG_GET(g_ag_api->sys, disk_end);
+    return fn != NULL ? fn(h) : -AG_ENOSYS;
 }
 
 /* ---- power helpers (ABI 0.35+) ------------------------------------------ */
@@ -1632,6 +1802,166 @@ static inline ag_err_t ag_usbd_status(ag_usbd_status_t *out)
         return -AG_ENOSYS;
     }
     return g_ag_api->usbd->status(out);
+}
+
+/* ---- the board as a USB network card (ABI 0.80+) ------------------------ */
+
+/*
+ * api->usbnet is NULL unless the build has CONFIG_ARGON_USB_NET, and absent
+ * from a kernel older than 0.80 - both read as -AG_ENOSYS here.  start() moves
+ * the console onto the device's own serial port (a new COM port on the
+ * computer), so the shell survives the session and `netusb off` can end it.
+ */
+static inline const ag_usbnet_api_t *ag_usbnet__api(void)
+{
+    return AG__QUIET(AG__HAS(g_ag_api, usbnet) ? g_ag_api->usbnet : NULL);
+}
+static inline bool ag_usbnet_available(void) { return ag_usbnet__api() != NULL; }
+static inline ag_err_t ag_usbnet_start(void)
+{
+    const ag_usbnet_api_t *u = ag_usbnet__api();
+    return (u == NULL) ? -AG_ENOSYS : u->start();
+}
+static inline ag_err_t ag_usbnet_stop(void)
+{
+    const ag_usbnet_api_t *u = ag_usbnet__api();
+    return (u == NULL) ? -AG_ENOSYS : u->stop();
+}
+static inline ag_err_t ag_usbnet_status(ag_usbnet_status_t *out)
+{
+    const ag_usbnet_api_t *u = ag_usbnet__api();
+    return (u == NULL) ? -AG_ENOSYS : u->status(out);
+}
+/* Join a network and remember it, as `wifi connect` does. */
+static inline ag_err_t ag_usbnet_join(const char *ssid, const char *pass)
+{
+    const ag_usbnet_api_t *u = ag_usbnet__api();
+    return (u == NULL || u->join == NULL) ? -AG_ENOSYS : u->join(ssid, pass);
+}
+
+/* ---- crypto (ABI 0.71) --------------------------------------------------- */
+/*
+ * Ed25519 (RFC 8032) and SHA-256/SHA-512 (FIPS 180-4), done by the kernel.
+ *
+ * An image cannot carry its own: Monocypher is 46 KB of C and an image has
+ * 64 KB of code for everything it does.  The shop used to keep a copy - 11 KB
+ * of its 39 KB - to check three signatures, and this is the same maths, once,
+ * for every program that needs it.
+ *
+ * The state is yours, so a hash can go over a file in chunks:
+ *
+ *     ag_sha512_t ctx;
+ *     ag_sha512_init(&ctx);
+ *     while (read(chunk)) { ag_sha512_update(&ctx, chunk, n); }
+ *     ag_sha512_final(&ctx, digest);
+ *
+ * A build with CONFIG_ARGON_ENABLE_CRYPTO=n has no table at all, so probe with
+ * ag_crypto_ready() and say so rather than computing with nothing.
+ */
+static inline const ag_crypto_api_t *ag__crypto(void)
+{
+    return AG_GET(g_ag_api, crypto);
+}
+static inline bool ag_crypto_ready(void)
+{
+    const ag_crypto_api_t *c = ag__crypto();
+    return c != NULL && AG_HAS(c, ed25519_verify);
+}
+
+static inline void ag_sha256_init(ag_sha256_t *c)
+{
+    ag__crypto()->sha256_init(c);
+}
+static inline void ag_sha256_update(ag_sha256_t *c, const void *data,
+                                    size_t len)
+{
+    ag__crypto()->sha256_update(c, data, len);
+}
+static inline void ag_sha256_final(ag_sha256_t *c, uint8_t out[32])
+{
+    ag__crypto()->sha256_final(c, out);
+}
+static inline void ag_sha256(const void *data, size_t len, uint8_t out[32])
+{
+    ag_sha256_t c;
+    ag_sha256_init(&c);
+    ag_sha256_update(&c, data, len);
+    ag_sha256_final(&c, out);
+}
+
+static inline void ag_sha512_init(ag_sha512_t *c)
+{
+    ag__crypto()->sha512_init(c);
+}
+static inline void ag_sha512_update(ag_sha512_t *c, const void *data,
+                                    size_t len)
+{
+    ag__crypto()->sha512_update(c, data, len);
+}
+static inline void ag_sha512_final(ag_sha512_t *c, uint8_t out[64])
+{
+    ag__crypto()->sha512_final(c, out);
+}
+static inline void ag_sha512(const void *data, size_t len, uint8_t out[64])
+{
+    ag_sha512_t c;
+    ag_sha512_init(&c);
+    ag_sha512_update(&c, data, len);
+    ag_sha512_final(&c, out);
+}
+
+/* True when `sig` is `pub`'s signature over the len bytes at `msg`. */
+static inline bool ag_ed25519_verify(const uint8_t sig[64], const void *msg,
+                                     size_t len, const uint8_t pub[32])
+{
+    return ag__crypto()->ed25519_verify(sig, msg, len, pub);
+}
+
+/* ---- settings of this application (ABI 0.71) ----------------------------- */
+/*
+ * What this program must remember between runs, in `C:\CFG\<APP>.CFG` - one
+ * file per program, named from the program's own name, so no program can name
+ * another's and every program's settings are where a person would look.
+ *
+ * The format is the system's: `key = value`, comments with `;`.  A write
+ * rewrites the file through a temporary, so a power cut leaves the old settings
+ * rather than half of the new ones.
+ *
+ *     char dir[AG_PATH_MAX];
+ *     if (ag_setting_get("install.dir", dir, sizeof(dir)) != AG_OK) {
+ *         ag_strlcpy(dir, "C:\\APPS", sizeof(dir));
+ *         (void)ag_setting_set("install.dir", dir);
+ *     }
+ */
+static inline bool ag_settings_ready(void)
+{
+    return AG_HAS(g_ag_api->cfg, app_get) && AG_HAS(g_ag_api->cfg, app_set);
+}
+
+static inline ag_err_t ag_setting_get(const char *key, char *buf, size_t len)
+{
+    ag_err_t (*fn)(const char *, char *, size_t) =
+        AG_GET(g_ag_api->cfg, app_get);
+    return fn != NULL ? fn(key, buf, len) : -AG_ENOTSUP;
+}
+
+static inline int32_t ag_setting_get_int(const char *key, int32_t def)
+{
+    int32_t (*fn)(const char *, int32_t) = AG_GET(g_ag_api->cfg, app_get_int);
+    return fn != NULL ? fn(key, def) : def;
+}
+
+static inline ag_err_t ag_setting_set(const char *key, const char *value)
+{
+    ag_err_t (*fn)(const char *, const char *) = AG_GET(g_ag_api->cfg, app_set);
+    return fn != NULL ? fn(key, value) : -AG_ENOTSUP;
+}
+
+/* Where those settings are, for a message a person can act on. */
+static inline ag_err_t ag_settings_path(char *buf, size_t len)
+{
+    ag_err_t (*fn)(char *, size_t) = AG_GET(g_ag_api->cfg, app_path);
+    return fn != NULL ? fn(buf, len) : -AG_ENOTSUP;
 }
 
 #ifdef __cplusplus

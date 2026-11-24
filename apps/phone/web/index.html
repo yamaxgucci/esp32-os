@@ -172,6 +172,61 @@
     white-space: pre-line;
   }
   #splash[hidden] { display: none; }
+
+  /*
+   * The game pad (the 🎮 button, or #pad in the address).  The game is on the
+   * board's own screen, so the phone shows only the controls and tells the
+   * board to send it no picture (IN_PADONLY) - a picture nobody looks at
+   * would be the drawing application waiting on Wi-Fi.  Keys go as the
+   * keyboard's: arrows, Z X C, Enter for Start, Esc for the game's menu, which
+   * the board's pad layer already reads as the pad.
+   */
+  #pad {
+    flex: 1 1 auto; display: none; position: relative; overflow: hidden;
+    background: #14171c; user-select: none; -webkit-user-select: none;
+  }
+  #app.pad #pad { display: block; }
+  #app.pad #screen, #app.pad #keys, #app.pad #kbd, #app.pad #bar { display: none; }
+  #app.pad #kb, #app.pad #native { display: none; }
+  #dpad {
+    position: absolute; left: 4%; top: 50%; transform: translateY(-50%);
+    width: min(44vmin, 46vw); height: min(44vmin, 46vw); border-radius: 50%;
+    background: radial-gradient(circle, #242832 0 30%, #1c2028 31% 100%);
+    border: 1px solid #2c3240;
+  }
+  #dpad .arm {
+    position: absolute; background: #2c3240; border-radius: 8px;
+  }
+  #dpad .arm.on { background: #5d6b80; }
+  #dpad .u { left: 34%; top: 4%; width: 32%; height: 34%; }
+  #dpad .d { left: 34%; bottom: 4%; width: 32%; height: 34%; }
+  #dpad .l { top: 34%; left: 4%; width: 34%; height: 32%; }
+  #dpad .r { top: 34%; right: 4%; width: 34%; height: 32%; }
+  .pb {
+    position: absolute; border-radius: 50%; display: flex;
+    align-items: center; justify-content: center; font-weight: 700;
+    font-size: min(6vmin, 26px); color: #d8dee9; background: #2c3240;
+    border: 1px solid #39414f; width: min(18vmin, 19vw); height: min(18vmin, 19vw);
+  }
+  .pb.on { background: #5d6b80; }
+  .pb.a { right: calc(4% + 2 * min(19vmin, 20vw)); top: 52%; }
+  .pb.b { right: calc(4% + min(19vmin, 20vw)); top: 40%; }
+  .pb.c { right: 4%; top: 28%; }
+  .pb.small {
+    border-radius: 14px; width: min(20vmin, 22vw); height: min(9vmin, 10vw);
+    font-size: min(3.6vmin, 15px); font-weight: 600;
+  }
+  .pb.start { left: 50%; transform: translateX(-50%); bottom: 8%; }
+  .pb.menu { left: 50%; transform: translateX(-50%); top: 6%; }
+  @media (orientation: portrait) {
+    #dpad { top: auto; bottom: 16%; transform: none; width: 50vw; height: 50vw; }
+    .pb { width: 19vw; height: 19vw; font-size: 6vw; }
+    .pb.a { right: 50vw; top: 36%; }
+    .pb.b { right: 27vw; top: 29%; }
+    .pb.c { right: 4vw; top: 22%; }
+    .pb.small { width: 26vw; height: 10vw; font-size: 3.6vw; }
+    .pb.start { bottom: 5%; }
+  }
 </style>
 
 <div id="app">
@@ -179,6 +234,7 @@
     <span id="dot"></span>
     <span id="name">ArgonOS</span>
     <span id="note">connecting…</span>
+    <button id="padbtn">🎮</button>
     <button id="kb">⌨</button>
     <button id="native">abc</button>
   </header>
@@ -199,6 +255,14 @@
   </div>
   <div id="keys"></div>
   <div id="kbd"></div>
+  <div id="pad">
+    <div id="dpad"><div class="arm u"></div><div class="arm d"></div><div class="arm l"></div><div class="arm r"></div></div>
+    <div class="pb a" data-hid="29">A</div>
+    <div class="pb b" data-hid="27">B</div>
+    <div class="pb c" data-hid="6">C</div>
+    <div class="pb small start" data-hid="40">START</div>
+    <div class="pb small menu" data-hid="41">MENU</div>
+  </div>
 </div>
 <textarea id="sink" autocapitalize="off" autocorrect="off" autocomplete="off"
           spellcheck="false"></textarea>
@@ -669,13 +733,16 @@ function connect() {
   const ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
   st.ws = ws;
+  st.heard = Date.now();   /* the connect itself is timed too, see below */
 
   ws.onopen = () => {
     if (ws !== st.ws) { ws.close(); return; }
     ui.dot.classList.add("on");
     ui.note.textContent = BOARD;
     setBar("");
+    st.heard = Date.now();
     ws.send(new Uint8Array([IN_HELLO]));
+    if (pad.on) ws.send(new Uint8Array([IN_PADONLY, 1]));
   };
   ws.onclose = (ev) => {
     /*
@@ -725,9 +792,27 @@ function connect() {
   ws.onerror = () => ws.close();
   ws.onmessage = (ev) => {
     if (ws !== st.ws) return;
+    st.heard = Date.now();
     onMessage(new DataView(ev.data));
   };
 }
+
+/*
+ * A game pad hears the board once a second (OP_ALIVE).  Quiet for 3 s and the
+ * link is dead though the socket says open - the board restarted under it, and
+ * the keys were going nowhere while the dot stayed green (3 Nov 2026).
+ */
+setInterval(() => {
+  const ws = st.ws;
+  if (!pad.on || !ws || ws.readyState > 1) return;
+  /* open and quiet 3 s, or still connecting after 6 s (seen: 25 s) */
+  if (Date.now() - (st.heard || 0) < (ws.readyState === 1 ? 3000 : 6000)) return;
+  st.ws = null;
+  ui.dot.classList.remove("on");
+  try { ws.close(); } catch (e) { /* already gone */ }
+  setBar("connecting…");
+  connect();
+}, 1000);
 
 function onMessage(v) {
   if (v.byteLength < 1) return;
@@ -1144,6 +1229,29 @@ const BY_CODE = {
 };
 for (let i = 1; i <= 12; i++) BY_CODE["F" + i] = K["f" + i];
 
+/*
+ * The keys that are not letters and not digits, by the key itself: its usage
+ * id and what it prints on a US layout, unshifted and shifted.
+ *
+ * Same reason as the letters above, and found the same way - a full stop that
+ * would not type.  On a Russian layout the key marked `.` prints a Cyrillic
+ * character, and a path or a decimal point cannot be typed at all, which on a
+ * machine driven from a command line is most of what a keyboard is for.
+ */
+const BY_PUNCT = {
+  Minus:        [K.minus,     "-",  "_"],
+  Equal:        [K.equal,     "=",  "+"],
+  BracketLeft:  [K.lbracket,  "[",  "{"],
+  BracketRight: [K.rbracket,  "]",  "}"],
+  Backslash:    [K.backslash, "\\", "|"],
+  Semicolon:    [K.semicolon, ";",  ":"],
+  Quote:        [K.quote,     "'",  "\""],
+  Backquote:    [K.grave,     "`",  "~"],
+  Comma:        [K.comma,     ",",  "<"],
+  Period:       [K.period,    ".",  ">"],
+  Slash:        [K.slash,     "/",  "?"],
+};
+
 window.addEventListener("keydown", (e) => {
   /*
    * Not while the person is typing into a field of this page's own.  This
@@ -1167,10 +1275,78 @@ window.addEventListener("keydown", (e) => {
   mods |= st.sticky;
 
   let hid = BY_CODE[e.code] || 0;
-  if (!hid && /^Key[A-Z]$/.test(e.code)) hid = K[e.code[3].toLowerCase()];
-  if (!hid && /^Digit[0-9]$/.test(e.code)) hid = K[e.code[5]];
+  let plain = "", shifted = "", letter = false;
+  if (!hid && /^Key[A-Z]$/.test(e.code)) {
+    hid = K[e.code[3].toLowerCase()];
+    plain = e.code[3].toLowerCase();
+    shifted = e.code[3];
+    letter = true;
+  }
+  if (!hid && /^Digit[0-9]$/.test(e.code)) {
+    hid = K[e.code[5]];
+    plain = e.code[5];
+    shifted = ")!@#$%^&*("[+e.code[5]];
+  }
+  if (!hid && BY_PUNCT[e.code]) {
+    hid = BY_PUNCT[e.code][0];
+    plain = BY_PUNCT[e.code][1];
+    shifted = BY_PUNCT[e.code][2];
+  }
 
-  const uni = (e.key && e.key.length === 1) ? e.key.codePointAt(0) : 0;
+  let uni = (e.key && e.key.length === 1) ? e.key.codePointAt(0) : 0;
+  /*
+   * The letter of the key that was pressed, not the letter the layout prints.
+   *
+   * On a Russian layout `e.key` for the key marked A is a Cyrillic character,
+   * which goes on the wire as its own codepoint and arrives at a console that
+   * cannot take it - so the digits worked and the letters did nothing, which
+   * is exactly how it was reported.  `e.code` names the physical key and is
+   * layout independent, so a letter key always sends its Latin letter and the
+   * shell can be typed at from any layout.  Anything a layout composes that is
+   * NOT on a letter key - accents, punctuation, a phone's own keyboard - still
+   * goes through as what it composed.
+   */
+  /*
+   * Once a letter key has been seen to print something that is not ASCII, the
+   * layout is not a Latin one and every marked key sends what is painted on
+   * it from then on.
+   *
+   * Without that second half, a Russian layout can type `.` (its own key is
+   * Cyrillic, so the override applies) but not `$`: shift and the 4 key
+   * compose `;` there, which IS ASCII, so the character the layout made would
+   * be trusted and a dollar could not be typed at all.  On a machine driven
+   * from a command line that is not a detail.  A German or French layout
+   * keeps its own characters, because its letter keys are Latin and nothing
+   * here ever fires.
+   */
+  /*
+   * A LETTER key, and only a letter key, says what alphabet this layout is.
+   *
+   * Taking any non-ASCII character as the sign was wrong and would have
+   * broken the layouts it was supposed to leave alone: German puts `ß` on the
+   * minus key, French `é` on a digit, and neither makes the alphabet
+   * Cyrillic.  Their letter keys print Latin letters, so nothing here fires
+   * and they keep every character their layout composes.
+   */
+  if (letter && uni && (uni < 32 || uni > 126)) st.nonlatin = 1;
+  /*
+   * Two cases, and only two.
+   *
+   * A letter key that printed something not ASCII: send its Latin letter,
+   * because that is what the key is marked with and what a command line is
+   * made of.  And once such a key has been seen - the alphabet is not Latin -
+   * every marked key sends what is painted on it, including the ones whose
+   * character IS ASCII: on a Russian layout shift and 4 compose `;`, and
+   * without this a dollar could not be typed at all.
+   *
+   * Everything else keeps what the layout composed: German's `ß` on the minus
+   * key and `ö` on the semicolon are that layout's own characters, not a
+   * failure to be corrected.
+   */
+  if (plain && (st.nonlatin || (letter && (!uni || uni < 32 || uni > 126)))) {
+    const ch = e.shiftKey ? shifted : plain;
+    uni = ch ? ch.codePointAt(0) : uni;
+  }
   if (!hid && !uni) return;
 
   e.preventDefault();
@@ -1290,7 +1466,124 @@ document.addEventListener("visibilitychange", () => {
   if (st.ws.readyState === 1) send([IN_HELLO]);
 });
 
+
+/* ---- the game pad ------------------------------------------------------ */
+
+const IN_PADONLY = 0x4a;
+const pad = {
+  on: false,
+  held: new Map(),      /* hid -> how many touches hold it */
+  touches: new Map(),   /* pointerId -> hids it holds */
+  timer: 0,
+};
+
+function padSendHeld() {
+  /* the board's pad layer forgets a key not heard of for 150 ms */
+  for (const hid of pad.held.keys()) {
+    send([IN_KEY, 1, 0, hid & 255, hid >> 8, 0, 0, 1]);
+  }
+}
+
+function padHold(hid, down) {
+  const n = pad.held.get(hid) || 0;
+  if (down) {
+    pad.held.set(hid, n + 1);
+    if (n === 0) {
+      send([IN_KEY, 1, 0, hid & 255, hid >> 8, 0, 0, 0]);
+      if (navigator.vibrate) navigator.vibrate(8);
+    }
+  } else if (n > 0) {
+    if (n === 1) {
+      pad.held.delete(hid);
+      send([IN_KEY, 2, 0, hid & 255, hid >> 8, 0, 0, 0]);
+    } else {
+      pad.held.set(hid, n - 1);
+    }
+  }
+}
+
+const PAD_UP = 82, PAD_DOWN = 81, PAD_LEFT = 80, PAD_RIGHT = 79;
+
+/* the directions a touch on the cross means: eight of them, by its angle
+ * from the middle, nothing in the middle itself */
+function dpadDirs(el, x, y) {
+  const r = el.getBoundingClientRect();
+  const dx = x - (r.left + r.width / 2), dy = y - (r.top + r.height / 2);
+  if (Math.hypot(dx, dy) < r.width * 0.12) return [];
+  const a = Math.atan2(dy, dx) * 180 / Math.PI;   /* 0 = right, 90 = down */
+  const out = [];
+  if (a > -67.5 && a < 67.5) out.push(PAD_RIGHT);
+  if (a > 22.5 && a < 157.5) out.push(PAD_DOWN);
+  if (a > 112.5 || a < -112.5) out.push(PAD_LEFT);
+  if (a > -157.5 && a < -22.5) out.push(PAD_UP);
+  return out;
+}
+
+function padShowDirs() {
+  const map = {u: PAD_UP, d: PAD_DOWN, l: PAD_LEFT, r: PAD_RIGHT};
+  for (const k in map) {
+    document.querySelector("#dpad ." + k).classList.toggle("on", pad.held.has(map[k]));
+  }
+  for (const b of document.querySelectorAll("#pad .pb")) {
+    b.classList.toggle("on", pad.held.has(+b.dataset.hid));
+  }
+}
+
+function padTouch(id, hids) {
+  const before = pad.touches.get(id) || [];
+  for (const h of before) if (!hids.includes(h)) padHold(h, false);
+  for (const h of hids) if (!before.includes(h)) padHold(h, true);
+  if (hids.length) pad.touches.set(id, hids); else pad.touches.delete(id);
+  padShowDirs();
+}
+
+function padTarget(x, y) {
+  const el = document.elementFromPoint(x, y);
+  if (!el) return [];
+  const dp = el.closest("#dpad");
+  if (dp) return dpadDirs(dp, x, y);
+  const b = el.closest(".pb");
+  return b ? [+b.dataset.hid] : [];
+}
+
+(() => {
+  const area = document.getElementById("pad");
+  const at = (e) => padTouch(e.pointerId, padTarget(e.clientX, e.clientY));
+  area.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    try { area.setPointerCapture(e.pointerId); } catch (_) {}
+    at(e);
+  });
+  area.addEventListener("pointermove", (e) => {
+    if (pad.touches.has(e.pointerId) || e.buttons) at(e);
+  });
+  const up = (e) => padTouch(e.pointerId, []);
+  area.addEventListener("pointerup", up);
+  area.addEventListener("pointercancel", up);
+  area.addEventListener("contextmenu", (e) => e.preventDefault());
+})();
+
+function setPad(on) {
+  pad.on = on;
+  document.getElementById("app").classList.toggle("pad", on);
+  for (const id of [...pad.touches.keys()]) padTouch(id, []);
+  clearInterval(pad.timer);
+  pad.timer = on ? setInterval(padSendHeld, 40) : 0;
+  send([IN_PADONLY, on ? 1 : 0]);
+  try { localStorage.setItem("argon.pad", on ? "1" : "0"); } catch (_) {}
+  if (on && screen.orientation && screen.orientation.lock) {
+    screen.orientation.lock("landscape").catch(() => {});
+  }
+}
+
+document.getElementById("padbtn").onclick = () => setPad(!pad.on);
+
 resizeText();
 setBar("connecting…");
 connect();
+{
+  let want = location.hash === "#pad";
+  try { want = want || localStorage.getItem("argon.pad") === "1"; } catch (_) {}
+  if (want) setPad(true);
+}
 </script>

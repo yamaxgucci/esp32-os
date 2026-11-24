@@ -20,6 +20,7 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_tls.h"
+#include "esp_log.h"
 
 struct ag_port_tls {
     esp_tls_t *tls;
@@ -84,6 +85,9 @@ int32_t ag_port_tls_recv_now(ag_port_tls_t h, void *buf, size_t len)
     if (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) {
         return -AG_EAGAIN; /* nothing decrypted yet, come back later */
     }
+    /* Which error, in the journal: -AG_EIO alone hid why a relay update died
+     * after the first 20 KB (20 Nov 2026). */
+    ESP_LOGW("tls", "read failed: %d (-0x%04x)", (int)n, (unsigned)(-n));
     return -AG_EIO;
 }
 

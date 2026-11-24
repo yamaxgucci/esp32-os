@@ -17,8 +17,10 @@
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <argon/port/execmem.h>
+#include <argon/port/flash.h>
 
 #include "sdkconfig.h"
+#include "soc/soc_caps.h"
 
 #if defined(CONFIG_SPIRAM) && defined(SOC_MMU_PAGE_SIZE)
 #define AG_EXECMEM_HAVE 1
@@ -56,8 +58,43 @@ static size_t align_up(size_t v, size_t a)
     return (v + a - 1u) & ~(a - 1u);
 }
 
+static ag_err_t execmem_map_here(size_t bytes, void **exec, void **writable,
+                                 ag_port_map_t *out);
+
+typedef struct {
+    size_t         bytes;
+    void         **exec;
+    void         **writable;
+    ag_port_map_t *out;
+    ag_err_t       result;
+} map_req_t;
+
+static void map_call(void *arg)
+{
+    map_req_t *r = (map_req_t *)arg;
+    r->result = execmem_map_here(r->bytes, r->exec, r->writable, r->out);
+}
+
+/*
+ * On an internal stack (18 Nov 2026).  esp_mmu_map rewrites the MMU with the
+ * cache off, and the first program to load makes this arena - from its own
+ * task, whose stack is in PSRAM when internal SRAM was short.  With the cache
+ * off that stack cannot be reached: on the KVM dongle and the S3-CAM the load
+ * stopped right here ("loading" for good, the console with it), found with
+ * markers printed straight to the UART.  Same door as mapping flash.
+ */
 ag_err_t ag_port_execmem_map(size_t bytes, void **exec, void **writable,
                              ag_port_map_t *out)
+{
+    map_req_t r = {bytes, exec, writable, out, -AG_EIO};
+    if (!ag_port_flash_run_internal(map_call, &r)) {
+        map_call(&r);
+    }
+    return r.result;
+}
+
+static ag_err_t execmem_map_here(size_t bytes, void **exec, void **writable,
+                                 ag_port_map_t *out)
 {
     if (exec == NULL || writable == NULL || out == NULL || bytes == 0) {
         return -AG_EINVAL;
@@ -107,31 +144,18 @@ ag_err_t ag_port_execmem_map(size_t bytes, void **exec, void **writable,
     return AG_OK;
 }
 
-void ag_port_execmem_sync(void *writable, size_t bytes)
+static void unmap_call(void *arg)
 {
-    if (writable == NULL || bytes == 0) {
-        return;
-    }
-    /*
-     * Two steps, and both matter.  The bytes were written through the data
-     * cache, so push them to PSRAM (C2M); then the instruction cache may hold
-     * the old contents of these addresses, so drop them (INVALIDATE).  The
-     * range is whatever the loader wrote and is not cache-line aligned, so
-     * allow the unaligned form rather than rejecting it.
-     */
-    (void)esp_cache_msync(writable, bytes,
-                          ESP_CACHE_MSYNC_FLAG_DIR_C2M |
-                          ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-    (void)esp_cache_msync(writable, bytes,
-                          ESP_CACHE_MSYNC_FLAG_INVALIDATE |
-                          ESP_CACHE_MSYNC_FLAG_TYPE_INST |
-                          ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    (void)esp_mmu_unmap(arg);
 }
 
 void ag_port_execmem_unmap(ag_port_map_t h)
 {
     if (h != 0) {
-        (void)esp_mmu_unmap((void *)(uintptr_t)h);
+        /* MMU work, so on an internal stack - see ag_port_execmem_map. */
+        if (!ag_port_flash_run_internal(unmap_call, (void *)(uintptr_t)h)) {
+            unmap_call((void *)(uintptr_t)h);
+        }
     }
     if (s_writable_base != NULL) {
         heap_caps_free(s_writable_base);
@@ -151,15 +175,107 @@ ag_err_t ag_port_execmem_map(size_t bytes, void **exec, void **writable,
     return -AG_ENOTSUP;
 }
 
+void ag_port_execmem_unmap(ag_port_map_t h) { (void)h; }
+
+#endif /* CONFIG_SPIRAM */
+
+/*
+ * Making written code fetchable.  The loader calls this for every image it
+ * places in memory, wherever that is, and this decides whether there is any
+ * work: there is for PSRAM (behind the cache on every chip), and for internal
+ * memory only where the L1 caches stand in front of it too - the P4, whose L2
+ * memory is reached through them, data and instruction separately.  The S3's,
+ * the ESP32's and the C6's SRAM have no cache before them, and esp_cache_msync
+ * would refuse such an address with an error in the log.
+ */
+#if defined(CONFIG_SPIRAM) || SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
+#include "esp_cache.h"
+#include "esp_memory_utils.h"
+#if SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
+#include "freertos/FreeRTOS.h"
+#include "hal/cache_ll.h"
+
+static portMUX_TYPE s_icache_lock = portMUX_INITIALIZER_UNLOCKED;
+#endif
+
+typedef struct {
+    void  *writable;
+    size_t bytes;
+} sync_req_t;
+
+static void execmem_sync_here(void *arg);
+
+/*
+ * Run where the stack is internal (18 Nov 2026).  The write-back below holds
+ * the cache's way to PSRAM while it works, and a caller whose own stack is in
+ * PSRAM - a program's task, loading itself, when internal SRAM was short -
+ * then waits on its next push for something only it can finish: on the KVM
+ * dongle the task spun at 100% inside ag_loader_load and never ran.  Same door
+ * as mapping (ag_port_flash_run_internal), which calls straight through when
+ * the stack is internal already.
+ */
+void ag_port_execmem_sync(void *writable, size_t bytes)
+{
+    if (writable == NULL || bytes == 0) {
+        return;
+    }
+    sync_req_t r = {writable, bytes};
+    if (!ag_port_flash_run_internal(execmem_sync_here, &r)) {
+        execmem_sync_here(&r);
+    }
+}
+
+static void execmem_sync_here(void *arg)
+{
+    const sync_req_t *r = (const sync_req_t *)arg;
+    void *const       writable = r->writable;
+    const size_t      bytes = r->bytes;
+#if !SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
+    if (!esp_ptr_external_ram(writable)) {
+        return;
+    }
+#endif
+    /*
+     * Two steps, and both matter.  The bytes were written through the data
+     * cache, so push them out of it (C2M); then the instruction cache may hold
+     * the old contents of these addresses - on the P4 the arena is one block
+     * that every program is loaded into in turn - so drop those lines.
+     *
+     * The second step is not esp_cache_msync.  It was, as INVALIDATE|TYPE_INST,
+     * and IDF refuses that combination ("C2M direction doesn't support
+     * instruction type", seen on the Stamp-P4 on 28 Oct 2026) - so the
+     * instruction cache was never dropped on any chip, the S3's PSRAM arena
+     * included, and a stale line went unnoticed only because nothing had
+     * happened to hold one.  C2M|INVALIDATE would drop the instruction lines
+     * but the data lines with them, and the range is not cache-line aligned: a
+     * neighbour's byte written by the other core between the two steps would be
+     * lost.  So the instruction cache alone, level 1, every core's.  On the P4
+     * a miss there is filled from L2 memory, or for PSRAM from the L2 cache,
+     * which is what the first step wrote into.
+     *
+     * The P4 only.  The S3's cache_ll_invalidate_addr ignores the type and
+     * drops data lines too (Cache_Invalidate_Addr), which is the race above;
+     * and its PSRAM arena runs through a second mapping, so the lines to drop
+     * are at the executable alias, an address this contract does not carry.
+     * The S3 keeps what it has always effectively had: the write-back alone.
+     */
+    (void)esp_cache_msync(writable, bytes,
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M |
+                          ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+#if SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
+    portENTER_CRITICAL_SAFE(&s_icache_lock);
+    cache_ll_invalidate_addr(1, CACHE_TYPE_INSTRUCTION, CACHE_LL_ID_ALL,
+                             (uint32_t)(uintptr_t)writable, (uint32_t)bytes);
+    portEXIT_CRITICAL_SAFE(&s_icache_lock);
+#endif
+}
+#else
 void ag_port_execmem_sync(void *writable, size_t bytes)
 {
     (void)writable;
     (void)bytes;
 }
-
-void ag_port_execmem_unmap(ag_port_map_t h) { (void)h; }
-
-#endif /* CONFIG_SPIRAM */
+#endif
 
 /*
  * CODE FROM THE INTERNAL HEAP (9 Oct 2026).

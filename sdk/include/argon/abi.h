@@ -10,7 +10,9 @@
  *   - every sub-table starts with `size`, so callers can feature-probe;
  *   - new functions are appended to the END of a sub-table  -> minor + 1;
  *   - new sub-tables are appended to the END of ag_api_t     -> minor + 1;
- *   - anything else (signature change, removal, reorder)     -> major + 1.
+ *   - anything else (signature change, removal, reorder)     -> major + 1;
+ *   - an appended member is marked AG_SINCE_<minor> (see AG_ABI_BASELINE):
+ *     applications are stamped with the baseline, not the newest minor.
  *
  * This header is Apache-2.0 (see LICENSING.md).  Using only this ABI does not
  * make an application a derivative of the GPL kernel.
@@ -459,14 +461,106 @@ extern "C" {
  *      when an application takes the screen and when it lets it go, so a
  *      screen at the end of a wire says "picture" or "console" from the board
  *      instead of guessing from traffic.  Optional; NULL is the old behaviour.
- * 0.69 appended ag_gfx_api_t::glass, glass_back, glass_show: the two buffers
- *      of a panel the chip scans out itself (the 640x480 RGB glass of the
- *      Touch-LCD-2.8B), for an application that draws its frame straight
- *      into the one not on show - no system picture, one pass over PSRAM.
- *      Optional; an older application never asks.
+ *
+ * 0.69 the USB-KVM branch landing on main at last - renumbered from the
+ *      0.43-0.45 it used on its own line, which main had long since spent.
+ *      The board as a keyboard and absolute pointer for another computer
+ *      (/dev/usbhid0, ag_usbhid_frame_t, AG_IOC_USBHID_STATUS); a WinUSB
+ *      vendor pipe beside it that carries the far machine's picture back
+ *      (/dev/usbcdc0, AG_IOC_USBCDC_STATUS); and an MSC flash drive that
+ *      carries the agent onto a machine that has never seen the device.  No
+ *      relative mouse - a relative step becomes an absolute one a layer up
+ *      (apps/common/kvm).  No new api-table slot: these are character devices
+ *      and ioctls, so nothing an existing image calls has moved.
+ *
+ * 0.70 the amplifier's branch, which had numbered its own additions 0.69
+ *      before the USB-KVM branch landed on main with that number first.
+ *      Two things: AG_DEV_FX, a device class for anything that processes a
+ *      block of sound, so an effect is found, held and revoked the way every
+ *      other device already is; and sys->audio_live, which answers whether a
+ *      converter is clocking frames right now.  The second exists because
+ *      reading the flash switches the cache off for both cores, so anything
+ *      about to touch a file can ask first instead of taking a block of
+ *      somebody's audio with it.  Both optional: an image that never asks is
+ *      unaffected.
+ *
+ * 0.70 on the shop's line (cyd-sdfix), which numbered its additions on its
+ *      own until the two lines met on 1 Nov 2026 - the same number, a
+ *      different table, so both stand and an image of either 0.70 loads:
+ *      appended net->http_request: one HTTP(S) exchange through the kernel's
+ *      own client, as the shop's board half needs it.
+ *
+ *      `ag_http_fetch` is a kernel function and applications do not have it;
+ *      what they have is raw TCP (api->net), and an HTTP client written a
+ *      second time inside a .AXE is a second set of timeouts and a second
+ *      chance to lose the first kilobyte of a body.  So the client the kernel
+ *      already has - redirects, chunked bodies, "open the file only after 2xx",
+ *      TLS - is published as one call rather than compiled again.
+ *
+ *      The response body goes to `dest`, an absolute path; `dest` NULL means
+ *      the caller wants the status and not the answer, and the body is counted
+ *      and discarded.  `status` gets the last status code seen (0 when the
+ *      request never reached a server).  `method` is "GET" or "POST" and
+ *      nothing else, because a typo here goes out on the wire; `headers` is a
+ *      run of "Name: value\r\n" lines, which is what the Authorization header
+ *      the shop needs is spelled as.  A POST that is redirected becomes a GET
+ *      unless the server answered 307 or 308, so a form post cannot press its
+ *      own button twice.
+ *
+ *      Silent on the console: this is the path an application polls with, and
+ *      a poll that prints is a program typing over somebody else's screen.  An
+ *      application that wants to say something says it itself.
+ *
+ *      APPENDED past resolve for the reason written out at 0.54: an image from
+ *      the build before leaves it NULL, and AG_HAS answers "no".  Unlike the
+ *      optional members elsewhere, the slot is never NULL in a build that has
+ *      the network at all: without CONFIG_ARGON_ENABLE_NET the whole table is
+ *      absent, and api->net being NULL is how a caller learns that.
+ *
+ * 0.72 AG_AXE_LICENSED (27 Oct 2026): a program bought in the shop, its parts
+ *      XORed for one account's key (argon/licence.h), undone by the loader
+ *      with C:\STORE\OWNER.KEY.  The shop stamps such a copy 0.72, so a kernel
+ *      that does not know the flag refuses it by version instead of running
+ *      the keystream as code.  Nothing in the api table moves.
+ *
+ * 0.73 io->spi_write_start / spi_write_wait (30 Oct 2026): a write out of the
+ *      caller's buffer that is on the wire while the caller carries on.  The
+ *      CYD's panel driver sends from one half of its row buffer while the
+ *      next rows are copied into the other; synchronous, the core that draws
+ *      MD's picture sat out every bit of it.  APPENDED past uart_link_recv2.
+ *
+ *      Merged 1 Nov 2026 at 0.73: every addition above is in its own table or
+ *      a flag of its own, so nothing moved for either line's images.
+ *
+ * 0.77 fs->media (3 Nov 2026): an application lets the card go and mounts it
+ *      again - the Mega Drive picks a game from the card and then needs the
+ *      card's memory for the machine.  APPENDED past unmap.
+ *
+ * 0.78 io->i2c_steps (9 Nov 2026): writes and reads to one chip back to back
+ *      under repeated STARTs, as many in one transaction as the controller
+ *      holds - a 6-button pad behind a PCF8574 forgets its count in ~400 us
+ *      and eight transfers had a program's gap between each.  APPENDED past
+ *      spi_write_wait.
+ *
+ * 0.79 proc->then (10 Nov 2026): a command line the caller's slot runs after
+ *      the caller has ended - so a launcher need not stay in memory under
+ *      what it launched.  APPENDED past migrate_restore.
+ *
+ * 0.80 api->usbnet (21 Nov 2026): the board as a USB network card for a PC,
+ *      its cable the board's Wi-Fi station (NETUSB.AXE).  APPENDED past crypto;
+ *      NULL in every build without CONFIG_ARGON_USB_NET.
+ *
+ * 0.81 appended ag_gfx_api_t::glass, glass_back, glass_show (the lcd28b line,
+ *      which numbered them 0.69 on its own until it took main in on
+ *      24 Nov 2026): the two buffers of a panel the chip scans out itself
+ *      (the 640x480 RGB glass of the Touch-LCD-2.8B), for an application
+ *      that draws its frame straight into the one not on show - no system
+ *      picture, one pass over PSRAM.  APPENDED past present, so an image
+ *      built on that line at 0.69 finds them where it left them.  Optional;
+ *      an older application never asks.
  */
 #define AG_ABI_MAJOR 0u
-#define AG_ABI_MINOR 69u
+#define AG_ABI_MINOR 81u
 
 /* ------------------------------------------------------------------------ */
 /* Basic types                                                              */
@@ -514,14 +608,119 @@ enum ag_errno {
 /* ------------------------------------------------------------------------ */
 
 /*
+ * Which firmware an application runs on, and what it may call without asking.
+ *
+ * An image's header carries the OLDEST minor it runs on (AG_APP_ABI_MINOR, see
+ * argon.h), and a kernel loads any image whose minor is not newer than its own.
+ * Until 18 Nov 2026 that stamp defaulted to the SDK's current minor, so every
+ * rebuild claimed the newest firmware there was: a program that called nothing
+ * past 0.9 was refused by a board one minor behind, and from the board's side
+ * that looked like "old programs stop running on new firmware" - the program
+ * was old, its stamp was not.
+ *
+ * Now the stamp defaults to AG_ABI_BASELINE, and every table member appended
+ * after the baseline carries the minor that brought it (AG_SINCE_nn).  Naming
+ * such a member directly from an image stamped older is a compile ERROR,
+ * because on firmware that predates it the read goes past the end of the table
+ * and calls whatever is there.  Two ways out, both deliberate:
+ *   - ask first: AG_HAS(tbl, fn), or AG_GET(tbl, fn) for the pointer itself
+ *     (NULL when absent).  Both read the table's own size and are safe on
+ *     every firmware;
+ *   - or say the program needs it: `#define AG_APP_ABI_MINOR 77u` before
+ *     argon.h, and firmware older than that refuses it by version.
+ *
+ * The baseline is 0.63 because that is the first number with one meaning:
+ * below it main and the cluster line numbered on their own, and 0.53-0.62
+ * are refused outright (ag_axe_validate).  0.70 was spent twice with different
+ * members, so what came in either 0.70 is marked 0.71, the first number that
+ * has both.
+ *
+ * Appending a member: mark it AG_SINCE_<new minor>, adding that minor's line
+ * below if it has none.  Only api tables an application CALLS are marked; ops
+ * tables a driver fills in (ag_display_ops_t and the rest) are not, because
+ * filling in a slot an older kernel never reads is harmless.  The kernel does
+ * not define AG_APP_ABI_MINOR and sees no marks at all.
+ */
+#define AG_ABI_BASELINE 63u
+
+#if defined(AG_APP_ABI_MINOR) && defined(__GNUC__)
+#define AG__LATE(n)                                                         \
+    __attribute__((deprecated("appended in ABI 0." #n                       \
+                              ": ask with AG_HAS/AG_GET, or #define "       \
+                              "AG_APP_ABI_MINOR " #n "u before argon.h")))
+/* An error and not a warning: the warning is what a build log hides. */
+#pragma GCC diagnostic error "-Wdeprecated-declarations"
+#define AG__QUIET(expr)                                                     \
+    (__extension__({                                                        \
+        _Pragma("GCC diagnostic push")                                      \
+        _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"")     \
+        __typeof__(expr) ag__quiet_v = (expr);                              \
+        _Pragma("GCC diagnostic pop")                                       \
+        ag__quiet_v;                                                        \
+    }))
+#else
+#define AG__LATE(n)
+#define AG__QUIET(expr) (expr)
+#endif
+
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 64
+#define AG_SINCE_64 AG__LATE(64)
+#else
+#define AG_SINCE_64
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 71
+#define AG_SINCE_71 AG__LATE(71)
+#else
+#define AG_SINCE_71
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 73
+#define AG_SINCE_73 AG__LATE(73)
+#else
+#define AG_SINCE_73
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 76
+#define AG_SINCE_76 AG__LATE(76)
+#else
+#define AG_SINCE_76
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 77
+#define AG_SINCE_77 AG__LATE(77)
+#else
+#define AG_SINCE_77
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 78
+#define AG_SINCE_78 AG__LATE(78)
+#else
+#define AG_SINCE_78
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 79
+#define AG_SINCE_79 AG__LATE(79)
+#else
+#define AG_SINCE_79
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 80
+#define AG_SINCE_80 AG__LATE(80)
+#else
+#define AG_SINCE_80
+#endif
+
+/*
  * True when `tbl` exists, is new enough to contain `fn`, and `fn` is non-NULL.
  * Usage:  if (AG_HAS(ag_api()->fs, rename)) { ... }
+ *
+ * AG_GET is the same question answered with the pointer: the member, or NULL
+ * when this firmware does not have it.  For a member past the image's own
+ * minor it is the way to call it:
+ *     ag_err_t (*media)(bool) = AG_GET(g_ag_api->fs, media);
+ *     if (media != NULL) media(false);
  */
-#define AG_HAS(tbl, fn)                                                     \
+#define AG__HAS(tbl, fn)                                                    \
     ((tbl) != NULL &&                                                       \
      (tbl)->size >= (uint32_t)(__builtin_offsetof(__typeof__(*(tbl)), fn) + \
                                sizeof((tbl)->fn)) &&                        \
      (tbl)->fn != NULL)
+#define AG_HAS(tbl, fn) AG__QUIET(AG__HAS(tbl, fn))
+#define AG_GET(tbl, fn) AG__QUIET(AG__HAS(tbl, fn) ? (tbl)->fn : NULL)
 
 /* ------------------------------------------------------------------------ */
 /* sys - identity, logging, lifetime                                        */
@@ -623,6 +822,56 @@ typedef struct ag_sys_api {
      */
     bool (*module_task)(void (*fn)(void *), void *arg, const char *name,
                         uint32_t stack, int priority, uint32_t flags);
+
+    /*
+     * ABI 0.70: is a converter clocking frames right now?
+     *
+     * Asked by anything that was about to touch the flash.  Every read, write
+     * and erase of it switches the cache off for the whole chip - both cores,
+     * instructions and data - so a file opened while sound is playing is
+     * blocks of audio lost, and the program that lost them is never the one
+     * that opened the file.
+     *
+     * It is a question and not a lock: the caller decides what to do about
+     * it.  The page driver answers it by serving what it already has in
+     * memory instead of asking the filesystem whether the file changed; a
+     * logger answers it by keeping the line until later.  The system's own
+     * refusal, when it is switched on, is `[flash] strict`.
+     */
+    bool (*audio_live)(void) AG_SINCE_71;
+
+    /*
+     * ABI 0.75: restart the board.  Does not return.  For an application that
+     * has just installed an update of itself or of the system and has nobody at
+     * a console to type `reboot` for it.
+     */
+    void (*reboot)(void) AG_SINCE_76;
+
+    /*
+     * ABI 0.75: install a system image fed piece by piece, into the spare app
+     * slot (the bootloader keeps the running one until the new one is set to
+     * boot).  For an image that arrives over a channel the caller already
+     * trusts - the KVM relay pushes one down its own TLS connection - so there
+     * is no URL and no second certificate to check.  begin returns NULL when the
+     * partition table has no spare slot or the image would not fit; end
+     * validates the image and, with `activate`, makes it the one that boots.
+     * -AG_ENOSYS in a build without OTA.
+     */
+    void *(*ota_begin)(uint32_t size) AG_SINCE_76;
+    ag_err_t (*ota_write)(void *h, const void *buf, size_t len) AG_SINCE_76;
+    ag_err_t (*ota_end)(void *h, bool activate) AG_SINCE_76;
+    void (*ota_abort)(void *h) AG_SINCE_76;
+
+    /*
+     * ABI 0.76: rewrite the "usbdisk" partition - the FAT volume a KVM dongle
+     * shows the machine it is plugged into, with the agent on it - from an image
+     * fed piece by piece, the same way as ota_*.  That partition and no other:
+     * begin erases it (size must fit) and NULL means there is none.  The host
+     * sees the new contents after the board restarts and re-enumerates.
+     */
+    void *(*disk_begin)(uint32_t size) AG_SINCE_76;
+    ag_err_t (*disk_write)(void *h, const void *buf, size_t len) AG_SINCE_76;
+    ag_err_t (*disk_end)(void *h) AG_SINCE_76;
 } ag_sys_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -755,6 +1004,16 @@ typedef struct ag_fs_api {
      */
     ag_err_t (*map)(const char *path, const void **out, uint64_t *out_len);
     ag_err_t (*unmap)(const void *ptr);
+
+    /*
+     * ABI 0.77: the removable card let go (false) or mounted again (true), as
+     * the shell's `eject` and `mount a:` do.  For an application that needs
+     * the card's memory back once it has what it wanted from it - the Mega
+     * Drive on the CYD, whose cartridge is staged into flash by map() and
+     * whose machine does not fit beside the card's 44 KB.  -AG_ENODEV with no
+     * card.
+     */
+    ag_err_t (*media)(bool present) AG_SINCE_77;
 } ag_fs_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -1052,7 +1311,7 @@ typedef struct {
     int16_t y;
 } ag_point_t;
 
-/* The two buffers of a panel scanned out by the chip (ABI 0.69, gfx->glass). */
+/* The two buffers of a panel scanned out by the chip (ABI 0.81, gfx->glass). */
 typedef struct {
     void    *buf[2];
     uint16_t glass_w;
@@ -1207,7 +1466,7 @@ typedef struct ag_gfx_api {
     ag_err_t (*present)(const ag_blit_t *b);
 
     /*
-     * ABI 0.69: the glass itself, where the display is a panel the chip scans
+     * ABI 0.81: the glass itself, where the display is a panel the chip scans
      * out of two buffers of its own and there is no system picture
      * ([display] driver = panel on such a board).
      *
@@ -1422,7 +1681,20 @@ typedef enum {
      * which deadline they have - see ag_link_ops_t.
      */
     AG_DEV_LINK,
+    /*
+     * ABI 0.70: something that processes a block of sound - a reverb, a
+     * delay, a cabinet somebody else wrote.
+     *
+     * A class rather than a new kind of thing, because everything an effect
+     * needs the device registry already does: a name, a list, an owner that
+     * revokes it when the module goes, and a hold across a call so the code
+     * cannot be unloaded while the audio thread is inside it.  It also means
+     * an effect on the board next door is reachable the same way its devices
+     * already are - the wire does not care that the device makes sound.
+     */
+    AG_DEV_FX,
 } ag_dev_class_t;
+
 
 enum ag_dev_flags {
     AG_DEVF_EXCLUSIVE = 1u << 0, /* one holder at a time; second open is EBUSY */
@@ -1493,7 +1765,177 @@ enum ag_ioctl_cmd {
     AG_IOC_AUDIO_SETFMT = AG_IOC(AG_DEV_AUDIO, 2),
     /* Optional: arg ag_audio_stats_t (pcmvirt/pcmmix; pcmnull returns zeros). */
     AG_IOC_AUDIO_GETSTATS = AG_IOC(AG_DEV_AUDIO, 3),
+
+    /*
+     * The USB HID gadget (/dev/usbhid0): what the machine at the other end of
+     * the cable makes of us.  arg: ag_usbhid_status_t.
+     */
+    AG_IOC_USBHID_STATUS = AG_IOC(AG_DEV_CHAR, 1),
+
+    /*
+     * The USB serial pipe (/dev/usbcdc0): whether the far machine has opened
+     * it, and how much has gone each way.  arg: ag_usbcdc_status_t.
+     */
+    AG_IOC_USBCDC_STATUS = AG_IOC(AG_DEV_CHAR, 2),
+    /*
+     * Throw away what was written to /dev/usbcdc0 and the far machine has not
+     * read yet (arg NULL).  Bytes for a machine whose port is closed wait in
+     * the board; when the port opens again they arrive as if typed now - into
+     * whatever is reading it then, a login or a root shell (20 Nov 2026).  A
+     * program that forwards a client's bytes calls this when that client goes.
+     * An older kernel answers -AG_ENOTSUP; one USB packet already handed to
+     * the controller cannot be called back either way.
+     */
+    AG_IOC_USBCDC_DISCARD = AG_IOC(AG_DEV_CHAR, 3),
+    /*
+     * The largest block this converter can actually serve, in frames
+     * (arg uint32_t).  Not a preference - a limit.
+     *
+     * It is here because the lack of it cost an afternoon.  A converter
+     * holds a ring of a few DMA buffers; a read for more frames than half
+     * that ring cannot be answered without blocking past the block it is
+     * supposed to fill, so every block is born late however fast the
+     * processing is.  On the A1S with a 128-frame ring and an application
+     * asking for 256, the pedal spent 7.4 ms of an 11.6 ms block waiting,
+     * reported 126% cpu with 48% of real work, and read as a board too slow
+     * for the amplifier it was running.
+     *
+     * A driver that has no such limit - a file, a null sink - answers
+     * -AG_ENOTSUP, which is not an error but the answer.
+     */
+    AG_IOC_AUDIO_GETPERIOD = AG_IOC(AG_DEV_AUDIO, 4),
+    /*
+     * The block this stream means to work in, in frames (arg uint32_t).
+     *
+     * Said before the first write, it decides how deep the converter cuts its
+     * ring - two of this block, one playing while the next is filled.  Said
+     * after, it takes the converter down and brings it back, the way a rate
+     * change does, because a ring cannot be re-cut while DMA is walking it.
+     *
+     * A board may still refuse to spend that much DMA memory, so ask with
+     * GETPERIOD afterwards and work in what came back rather than in what was
+     * asked for.
+     */
+    AG_IOC_AUDIO_SETPERIOD = AG_IOC(AG_DEV_AUDIO, 5),
 };
+
+/* ------------------------------------------------------------------------ */
+/* usbhid - the keyboard and mouse this board pretends to be                 */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * The other direction of USB.  Everywhere else in this system USB is a host
+ * with a keyboard plugged into it; here the board is the keyboard, plugged into
+ * somebody else's computer, and what an application writes to /dev/usbhid0 is
+ * what that computer believes a person typed.
+ *
+ * Two interfaces, because they are two different promises:
+ *
+ *   AG_USBHID_KBD    boot keyboard, the fixed eight-byte report
+ *   AG_USBHID_ABS    a pointer that names a position rather than a step
+ *
+ * The keyboard is a boot-protocol device on purpose.  A BIOS, a boot menu and a
+ * bootloader speak boot protocol and nothing else, and the whole reason to be a
+ * keyboard on a wire rather than a program on the far machine is to be able to
+ * type where no program of ours can run.
+ *
+ * The pointer is the opposite trade and there is only one of it.  There used to
+ * be a relative boot mouse beside this, and it went because the S3 has five
+ * device IN endpoints and no more: the keyboard, the pointer, the serial pipe's
+ * two, and the flash drive that carries the agent to the far machine are all
+ * five.  What that costs is a mouse in a BIOS, which few have and fewer use;
+ * what it buys is that the program the far machine needs is *on* the device.
+ * A relative step is not lost - it is added to a remembered position and sent
+ * as an absolute one (apps/common/kvm), which is what a phone's trackpad wants
+ * anyway.
+ *
+ * Two is therefore a hole rather than a renumbering: a frame built by something
+ * older must not quietly become a pointer report.
+ *
+ * A write is a whole number of AG_USBHID_FRAME-byte frames and returns how many
+ * bytes it took, so a caller can send a chord and its release in one call.  A
+ * frame naming an interface this build does not publish is refused rather than
+ * dropped: silence and success look identical from the far end.
+ */
+typedef enum {
+    AG_USBHID_KBD = 1,
+    /* 2 was the relative boot mouse, removed in 0.45 - see above. */
+    AG_USBHID_ABS = 3,
+} ag_usbhid_kind_t;
+
+#define AG_USBHID_FRAME 16u    /* one frame on the way to the device        */
+#define AG_USBHID_DATA_MAX 14u /* the report inside it                      */
+
+/* Report lengths, fixed by the descriptors the gadget publishes. */
+#define AG_USBHID_KBD_LEN 8u /* mods, reserved, six key slots               */
+#define AG_USBHID_ABS_LEN 6u /* buttons, x lo/hi, y lo/hi, wheel            */
+
+/*
+ * The absolute pointer's axes, full scale: a position is 0..AG_USBHID_ABS_MAX
+ * across whatever screen the far machine turns out to have.
+ */
+#define AG_USBHID_ABS_MAX 32767
+
+typedef struct {
+    uint8_t kind; /* ag_usbhid_kind_t                                       */
+    uint8_t len;  /* bytes of `data` that are the report                    */
+    uint8_t data[AG_USBHID_DATA_MAX];
+} ag_usbhid_frame_t;
+
+typedef enum {
+    AG_USBHID_OFF = 0,  /* the gadget is not running                        */
+    AG_USBHID_ATTACHED, /* a cable with power on it, but nobody has asked   */
+    AG_USBHID_READY,    /* configured: reports go somewhere                 */
+} ag_usbhid_state_t;
+
+typedef struct {
+    uint32_t state;    /* ag_usbhid_state_t                                 */
+    uint32_t sent;     /* reports handed to the endpoint since it came up   */
+    uint32_t dropped;  /* reports refused because the endpoint was busy     */
+    uint8_t  leds;     /* the host's lamps: bit0 num, bit1 caps, bit2 scroll */
+    uint8_t  protocol; /* 0 the host asked for boot, 1 for report           */
+    uint8_t  reserved[2];
+} ag_usbhid_status_t;
+
+/* ------------------------------------------------------------------------ */
+/* usbcdc - the serial pipe back from the machine we are plugged into        */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * /dev/usbcdc0 is a byte stream to and from the computer at the other end of
+ * the cable, and it exists for one reason: that computer will not send its
+ * screen out over USB by itself (there is no USB display class - see
+ * docs/14-usb-kvm.md), so the only way to a picture is a program running over
+ * there, and that program needs a way to talk back down the same wire.
+ *
+ * It is a serial port and nothing more.  What goes over it is a stream of
+ * messages this system does not interpret: the board reads them, finds their
+ * boundaries and forwards them, and the pixels inside are decoded by the phone.
+ * That is deliberate - an ESP32 that never touches a pixel costs no frame
+ * buffer, no codec and no CPU, and the wire is the limit rather than we are.
+ *
+ * A CDC device on the far machine is a COM port with no driver to install:
+ * Windows binds usbser.sys to it by class, and Linux and macOS give a tty.
+ * That is the whole reason it is CDC rather than a vendor pipe.
+ */
+typedef enum {
+    AG_USBCDC_OFF = 0,   /* the gadget is not running                       */
+    AG_USBCDC_IDLE,      /* enumerated, but nobody has opened the port      */
+    AG_USBCDC_OPEN,      /* a program over there has it open (DTR asserted) */
+} ag_usbcdc_state_t;
+
+typedef struct {
+    uint32_t state; /* ag_usbcdc_state_t                                    */
+    uint32_t rx;    /* bytes from the far machine since it came up          */
+    uint32_t tx;    /* bytes to it                                          */
+} ag_usbcdc_status_t;
+
+/*
+ * There is deliberately no "bytes lost" here.  A serial port cannot tell you:
+ * when the receive buffer fills, the bytes are gone and nothing counted them.
+ * What *can* be counted is a message that did not frame, and that belongs to
+ * whoever owns the framing - see apps/common/kvm.
+ */
 
 typedef struct {
     uint32_t sector_size; /* smallest unit the media reads and writes      */
@@ -1535,6 +1977,37 @@ typedef struct ag_dev_ops {
     ag_err_t (*ioctl_session)(ag_device_t *dev, void *session, uint32_t cmd,
                               void *arg, size_t arglen);
 } ag_dev_ops_t;
+
+/*
+ * What an effect does, published as class_ops on an AG_DEV_FX device.
+ *
+ * In place, interleaved 16-bit, because that is what every sink and source in
+ * this system already carries and a conversion at each end would cost more
+ * than most effects do.
+ *
+ * `prepare` is told the rate and the largest block it will be handed, so an
+ * effect that needs memory takes it once and never between two blocks.  It
+ * may be called again when either changes.  `process` is called from an audio
+ * thread with a deadline: it must not allocate, must not log, and must not
+ * block.  `reset` drops whatever is ringing - a delay line, a tail - without
+ * giving the memory back.
+ */
+typedef struct ag_fx_ops {
+    uint32_t size;
+    ag_err_t (*prepare)(ag_device_t *dev, uint32_t rate, uint32_t max_frames,
+                        uint8_t channels);
+    ag_err_t (*process)(ag_device_t *dev, int16_t *buf, uint32_t frames);
+    void (*reset)(ag_device_t *dev);
+    /*
+     * One number a person can turn, 0..100, and what it is called.  An effect
+     * with nothing to adjust leaves both out; one with more than a single
+     * control is a job for a later ABI, and saying so here is cheaper than
+     * pretending this covers it.
+     */
+    ag_err_t (*set_amount)(ag_device_t *dev, uint8_t percent);
+    const char *(*amount_name)(ag_device_t *dev);
+} ag_fx_ops_t;
+
 
 /*
  * How a .SYS publishes a device from ag_driver_init.  The owner is filled in by
@@ -1990,6 +2463,20 @@ typedef struct {
     uint8_t  rsv[3];
 } ag_spilink_block_t;
 
+/*
+ * One step of ag_io_api_t.i2c_steps: wlen bytes written to the chip, then
+ * rlen read back into rbuf.  Either length may be 0; wlen at most
+ * AG_I2C_STEP_WMAX.
+ */
+#define AG_I2C_STEP_WMAX 15u
+typedef struct {
+    const uint8_t *wbuf;
+    uint8_t       *rbuf;
+    uint8_t        wlen;
+    uint8_t        rlen;
+    uint8_t        rsv[2];
+} ag_i2c_step_t;
+
 typedef struct ag_io_api {
     uint32_t size;
 
@@ -2217,6 +2704,34 @@ typedef struct ag_io_api {
     int32_t (*uart_link_recv2)(int port, void *head, size_t hcap, void *buf,
                                size_t cap, ag_spilink_block_t *info,
                                uint32_t timeout_ms);
+    /*
+     * ABI 0.73: spi_xfer's write, queued and not waited for.  `tx` is the
+     * caller's own memory - DMA-capable and word-aligned, or -AG_EINVAL - and
+     * it is the wire's until spi_write_wait returns: write into it before then
+     * and the panel gets whatever is there when the engine reaches it.  Two
+     * can be out at once; a third waits for the oldest.  Anything else on the
+     * bus, and any gpio_write, waits for them first, so a driver that shares
+     * its bus needs no care beyond the buffer - but a driver that toggles a
+     * pin between writes (a panel's D/C line) waits at every toggle, and
+     * should skip the toggles that change nothing.
+     */
+    ag_err_t (*spi_write_start)(int bus, int cs, const void *tx, size_t len) AG_SINCE_73;
+    ag_err_t (*spi_write_wait)(int bus) AG_SINCE_73;
+
+    /*
+     * ABI 0.78: n steps to one chip, each written and read under a repeated
+     * START right after the one before - as many in one transaction as the
+     * controller's command list holds (three of one byte out and one in on
+     * the ESP32, one on the S3), and the bus held between transactions.  For
+     * a chip whose state runs out between transfers: a 6-button Mega Drive
+     * pad behind a PCF8574 counts SELECT's edges and forgets the count after
+     * ~400 us without one (the CYD's, at 3.3 V), and a transfer each with the
+     * program's own time between them lost it in a third of the reads while
+     * a game drew.  A step's write lands at its last byte's ACK, so several
+     * bytes in one step are several edges ~22 us apart at 400 kHz.
+     */
+    ag_err_t (*i2c_steps)(int bus, uint8_t addr, const ag_i2c_step_t *steps,
+                          size_t n, uint32_t timeout_ms) AG_SINCE_78;
 } ag_io_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -2499,7 +3014,21 @@ typedef struct ag_proc_api {
      * program, and worth failing loudly rather than truncating.
      */
     int32_t (*migrate_restore)(void *out, uint32_t cap);
+
+    /*
+     * ABI 0.79: a command line for this process's slot to run once it has
+     * ended, as if typed at the slot's prompt - "run c:\md.axe", then the
+     * caller itself again.  Up to AG_THEN_MAX of them wait, in order, each at
+     * most AG_THEN_LINE bytes; -AG_ENOSPC past that, -AG_ENOENT for a process
+     * that has no slot.  For a program that starts another and need not be in
+     * memory while it runs: the file manager on a board without PSRAM, whose
+     * 44 KB left the Mega Drive short of its video memory.
+     */
+    ag_err_t (*then)(const char *cmdline) AG_SINCE_79;
 } ag_proc_api_t;
+
+#define AG_THEN_MAX  2u
+#define AG_THEN_LINE 192u
 
 /* The most that travels with a migrating program.  See migrate_save. */
 #define AG_MIGRATE_MAX 1024u
@@ -2517,6 +3046,30 @@ typedef struct ag_cfg_api {
     bool (*get_bool)(const char *key, bool def);
     ag_err_t (*set_str)(const char *key, const char *value);
     ag_err_t (*commit)(void);
+
+    /*
+     * ABI 0.71: this application's OWN settings, in `C:\CFG\<APP>.CFG`.
+     *
+     * The system's file above is the board's - a network, a driver, a screen -
+     * and an application has no business writing it.  What an application does
+     * have is a handful of things it must remember between runs: where the shop
+     * keeps programs, which session it was paired with, whether the user likes
+     * green.  That lives in a file of its own, named from the application's own
+     * name in its image header, so the name is not an argument and one program
+     * cannot reach another's settings by asking for them.
+     *
+     * The format is SYSTEM.CFG's: `key = value`, `;` for comments.  A person may
+     * open it, and the shop's answer to "where do my programs go" is one line in
+     * it.  app_path() is there so a program can tell the user where to look.
+     *
+     * Nothing here is required to be fast - a settings read is a small file read
+     * and a write is a whole-file rewrite through a temporary - because the
+     * calls are rare by nature.
+     */
+    ag_err_t (*app_get)(const char *key, char *buf, size_t len) AG_SINCE_71;
+    int32_t (*app_get_int)(const char *key, int32_t def) AG_SINCE_71;
+    ag_err_t (*app_set)(const char *key, const char *value) AG_SINCE_71;
+    ag_err_t (*app_path)(char *buf, size_t len) AG_SINCE_71;
 } ag_cfg_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -2628,6 +3181,38 @@ typedef struct ag_net_api {
      * nothing for half a minute.  Everything else should close.
      */
     ag_err_t (*reset)(ag_handle_t sock);
+
+    /*
+     * ABI 0.69: one HTTP(S) exchange through the kernel's own client.
+     *
+     * The body goes to `dest` (an already resolved absolute path) and `status`
+     * gets the last status code; `dest` NULL discards the body and `status`
+     * NULL discards the code.  `method` is "GET" or "POST"; `headers` is extra
+     * "Name: value\r\n" lines or NULL; `body`/`body_len` are the request body
+     * for a POST.
+     *
+     * No console output at all - this is the path an application polls with.
+     * -AG_ENOTSUP for https in a build without TLS; -AG_ENOENT/-AG_EACCES for
+     * 404-410/401-403, so a caller can tell "no such file" from "the server is
+     * broken"; -AG_ETIMEDOUT when the server accepted and then said nothing.
+     */
+    ag_err_t (*http_request)(const char *method, const char *url,
+                             const char *headers, const void *body,
+                             uint32_t body_len, const char *dest,
+                             uint16_t *status) AG_SINCE_71;
+
+    /*
+     * ABI 0.74: a TLS client socket.  Connect to host:port, verify the peer
+     * against the built-in root bundle, and hand back an ordinary handle that
+     * send/recv/close/set_nonblock/reset work on exactly as a plain socket -
+     * so an application reaches a server over TLS without learning a second
+     * API.  By host NAME (the certificate is checked against it), not an
+     * address.  Non-blocking from the start.  -AG_ENOSYS in a build without
+     * TLS; a negative handle (an -AG_E* code) on any failure - name, connect,
+     * or a certificate that does not check out.
+     */
+    ag_handle_t (*tls_connect)(const char *host, uint16_t port,
+                               uint32_t timeout_ms) AG_SINCE_76;
 } ag_net_api_t;
 
 /*
@@ -2925,9 +3510,9 @@ typedef struct ag_ble_api {
      * over BLE asks it rather than calling adv_start, which raises the radio:
      * the radio is the system's to raise (`bt on`, `[bt] on`), as Wi-Fi is.
      */
-    int32_t  (*adv_recv)(uint8_t *out, uint32_t max);
-    uint32_t (*adv_mtu)(void);
-    bool     (*radio_on)(void);
+    int32_t  (*adv_recv)(uint8_t *out, uint32_t max) AG_SINCE_64;
+    uint32_t (*adv_mtu)(void) AG_SINCE_64;
+    bool     (*radio_on)(void) AG_SINCE_64;
 } ag_ble_api_t;
 
 /* ------------------------------------------------------------------------ */
@@ -3622,6 +4207,87 @@ typedef struct ag_usbd_api {
 } ag_usbd_api_t;
 
 /* ------------------------------------------------------------------------ */
+/* usbnet - the board as a USB network card for a PC (ABI 0.80)              */
+/* ------------------------------------------------------------------------ */
+/*
+ * The board plugged into a computer is a wired network adapter over there
+ * (CDC-NCM: Windows 10 and 11, Linux and macOS have the driver), and what is
+ * behind the adapter is this board's Wi-Fi station.  Frames pass both ways
+ * untouched, so the computer takes its address from the network the board
+ * joined, as if it were plugged into that router.  USB has no class for a
+ * wireless adapter - every Wi-Fi stick needs a vendor driver - and an Ethernet
+ * one needs none, which is why the network is chosen on the board (`wifi scan`,
+ * `wifi connect`) and the computer sees only a cable that is in or out.
+ *
+ * The session takes the board's one USB port from the USB-Serial-JTAG console,
+ * and the console moves onto a serial port the same device publishes beside
+ * the adapter, so the shell is still there - on a new COM port.  Opening that
+ * port at 1200 baud restarts the chip into its ROM download mode, which is how
+ * a board whose USB is now a network card is flashed without its BOOT button.
+ *
+ * While the session runs, the station belongs to the computer: frames for it
+ * go down the USB and none reach this board's own IP stack (the two would share
+ * one MAC address, and a router keeps one lease per address).  The board's own
+ * network services are therefore unreachable over the station until stop().
+ */
+typedef struct {
+    bool     up;        /* the session runs: the PHY is ours, not the console's */
+    bool     host;      /* a computer has enumerated and configured the device  */
+    bool     card;      /* that computer has the network adapter switched on    */
+    bool     link;      /* the adapter's cable is "in": the station associated  */
+    bool     console;   /* a program over there has the serial port open        */
+    uint8_t  mac[6];    /* the adapter's address - the station's                */
+    uint32_t to_air;     /* frames from the computer sent on the radio           */
+    uint32_t to_air_drop;/* ... refused: no network, or the radio's queue full   */
+    uint32_t to_usb;     /* frames from the radio passed to the computer         */
+    uint32_t to_usb_drop;/* ... dropped: adapter off, or the USB not keeping up  */
+    uint32_t bad_blocks; /* transfer blocks from the computer that did not parse */
+    /* The USB side of "to USB", for when it stops: blocks sent, transfers the
+     * stack refused to start, blocks waiting, whether one is out and whether
+     * the stack agrees, and how often the computer switched the adapter. */
+    uint32_t in_blocks;
+    uint32_t in_refused;
+    uint8_t  in_waiting;
+    bool     in_busy;
+    bool     in_ep_busy;
+    uint8_t  alt_sets;
+    /* The board's own address on the USB side - 192.168.7.1, where a page
+     * can be served whatever the radio is doing - or zeros when it has none.
+     * While no network is joined the board also hands the computer an
+     * address of its own (192.168.7.2-20); once one is, the computer's
+     * address comes from the router and 192.168.7.1 still answers. */
+    uint8_t  page_ip[4];
+} ag_usbnet_status_t;
+
+typedef struct ag_usbnet_api {
+    uint32_t size;
+
+    /*
+     * Take the USB from the console, become the adapter plus its serial port,
+     * and move the console onto that port.  Does not join a network: the
+     * adapter's cable follows the station.  -AG_EBUSY when already up,
+     * -AG_ENODEV when the radio is off (`wifi on` first).
+     */
+    ag_err_t (*start)(void);
+
+    /* Give the station's frames back, tear the device down, and put the
+     * console back on USB-Serial-JTAG.  A no-op when not up. */
+    ag_err_t (*stop)(void);
+
+    ag_err_t (*status)(ag_usbnet_status_t *out);
+
+    /*
+     * Join a network and remember it in SYSTEM.CFG, exactly as `wifi connect`
+     * does - the page that chooses the network is a second front end to the
+     * same setting, so it writes it the same way rather than an application
+     * being given the system's file.  `pass` NULL or "" on the network already
+     * written down means its key.  Returns when the attempt has started; the
+     * station's state says how it went.
+     */
+    ag_err_t (*join)(const char *ssid, const char *pass);
+} ag_usbnet_api_t;
+
+/* ------------------------------------------------------------------------ */
 /* Root table                                                               */
 
 /* ------------------------------------------------------------------------ */
@@ -3703,6 +4369,61 @@ typedef struct ag_store_api {
 } ag_store_api_t;
 
 /* ------------------------------------------------------------------------ */
+/* ABI 0.71: the maths behind a signature                                     */
+/* ------------------------------------------------------------------------ */
+/*
+ * An application cannot have a crypto library: Monocypher is 46 KB of C, and
+ * an image has 64 KB of code for everything it does.  The shop was carrying
+ * its own copy - 11 KB of the 39 KB it spent - to check three Ed25519
+ * signatures.  So the maths lives in the kernel, once, and this table is how
+ * an image reaches it.
+ *
+ * The state structs are the caller's, not the kernel's: a signature is checked
+ * over a file that does not fit in a buffer, so the hash has to go in chunks,
+ * and the kernel keeps no per-application memory.  Their layout is the ABI -
+ * these types are the ones the kernel itself hashes with, so a mismatch is a
+ * compile error inside the kernel rather than a wrong digest at run time.
+ *
+ * NULL when the build set CONFIG_ARGON_ENABLE_CRYPTO=n (a board with no room),
+ * so a caller must probe: AG_HAS(ag_api()->crypto, ed25519_verify).  What is
+ * checked is RFC 8032 Ed25519, and the two hashes of FIPS 180-4.
+ */
+typedef struct {
+    uint32_t h[8];
+    uint64_t bytes;   /* total input, for the length padding                 */
+    uint8_t  buf[64];
+    uint32_t have;    /* bytes sitting in buf                                */
+} ag_sha256_t;
+
+typedef struct {
+    uint64_t hash[8];
+    uint64_t input[16];
+    uint64_t input_size[2];
+    size_t   input_idx;
+} ag_sha512_t;
+
+typedef struct ag_crypto_api {
+    uint32_t size;
+
+    void (*sha256_init)(ag_sha256_t *c);
+    void (*sha256_update)(ag_sha256_t *c, const void *data, size_t len);
+    void (*sha256_final)(ag_sha256_t *c, uint8_t out[32]);
+
+    void (*sha512_init)(ag_sha512_t *c);
+    void (*sha512_update)(ag_sha512_t *c, const void *data, size_t len);
+    void (*sha512_final)(ag_sha512_t *c, uint8_t out[64]);
+
+    /*
+     * True when `sig` is `pub`'s signature over the `len` bytes at `msg`.
+     * Written in the order a person says it - the signature, the message, the
+     * key - and not in Monocypher's (sig, pub, msg, len), which is the sort of
+     * thing that gets passed backwards exactly once.
+     */
+    bool (*ed25519_verify)(const uint8_t sig[64], const void *msg, size_t len,
+                           const uint8_t pub[32]);
+} ag_crypto_api_t;
+
+/* ------------------------------------------------------------------------ */
 
 typedef struct ag_api {
     uint32_t size;
@@ -3765,6 +4486,14 @@ typedef struct ag_api {
     /* ABI 0.55+: the board as a USB mass-storage device, on demand.  NULL
      * unless CONFIG_ARGON_USB_MSC (off by default) - probe with AG_HAS. */
     const ag_usbd_api_t *usbd;
+
+    /* ABI 0.71+: the maths a signature needs, in the kernel rather than in
+     * every image that checks one.  NULL unless CONFIG_ARGON_ENABLE_CRYPTO. */
+    const ag_crypto_api_t *crypto AG_SINCE_71;
+
+    /* ABI 0.80+: the board as a USB network card whose cable is its Wi-Fi.
+     * NULL unless CONFIG_ARGON_USB_NET (off by default) - probe with AG_HAS. */
+    const ag_usbnet_api_t *usbnet AG_SINCE_80;
 } ag_api_t;
 /* ------------------------------------------------------------------------ */
 /* Executable image header                                                  */
@@ -3807,6 +4536,18 @@ enum ag_axe_flags {
      */
     AG_AXE_WANT_XIP = 1u << 7,
     /*
+     * Code from the PSRAM arena first, where this build has one.
+     *
+     * For a program that does not need internal SRAM's speed and does need it
+     * left whole for something else: the shop, whose `store -web` brings up a
+     * radio that wants one 30 KB block of internal RAM, measured short by
+     * exactly the shop's own 32 KB of code on the S3-CAM (24 Oct 2026).  Not
+     * flash (WANT_XIP): a run from flash costs a flash write and is slow.  When
+     * the PSRAM arena cannot take it the usual order applies.  An older loader
+     * ignores the bit and places the program as it always did.
+     */
+    AG_AXE_WANT_PSRAM = 1u << 9,
+    /*
      * ABI 0.53: this program can be moved to another node while it runs.
      *
      * It is a PROMISE, not a permission, and the system will not move anything
@@ -3828,6 +4569,26 @@ enum ag_axe_flags {
      *     it was holding and why.
      */
     AG_AXE_CAN_MIGRATE = 1u << 8,
+    /*
+     * Set by the build tool (mkaxe --fpu): this RISC-V image uses the
+     * single-precision float unit and its calling convention (rv32imafc,
+     * ilp32f).  Only the ESP32-P4 has one; the C3 and C6 do not, and an image
+     * like this would load there and die on its first float instruction, so
+     * their loader refuses it by name instead.  Without the flag an image is
+     * rv32imc and runs on all three - floats then cost a software routine
+     * each, which on the P4 made the valve model ten times slower than the
+     * S3's (28 Oct 2026).  No call in this ABI takes or returns a float, so
+     * an ilp32 image and an ilp32f kernel (the P4's) meet only at integers and
+     * pointers, and both kinds of image run on the P4.
+     */
+    AG_AXE_NEEDS_FPU = 1u << 9,
+    /*
+     * ABI 0.72: a copy the shop made for one account (argon/licence.h).  Set
+     * by the shop, never by a build: the code and data parts are XORed with a
+     * keystream from that account's key, and the loader refuses the file on a
+     * board without it.
+     */
+    AG_AXE_LICENSED = 1u << 10,
 };
 
 /*

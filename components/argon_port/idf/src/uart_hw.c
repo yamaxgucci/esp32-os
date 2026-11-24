@@ -144,8 +144,15 @@ static void fill(uart_config_t *out, const ag_port_uart_cfg_t *cfg)
      * cycles a bit (the most the receiver can use) at 40 MHz is 2.5 Mbaud, so
      * that is the line.
      */
+#if CONFIG_IDF_TARGET_ESP32P4
+    /* The P4 has no APB choice for its UARTs; its fast clock is PLL_F80M, the
+     * same 80 MHz, and it does not follow the processor down either. */
+    out->source_clk =
+        (cfg->baud <= 2500000u) ? UART_SCLK_XTAL : UART_SCLK_PLL_F80M;
+#else
     out->source_clk =
         (cfg->baud <= 2500000u) ? UART_SCLK_XTAL : UART_SCLK_APB;
+#endif
 #elif SOC_UART_SUPPORT_REF_TICK
     out->source_clk =
         (cfg->baud <= 115200u) ? UART_SCLK_REF_TICK : UART_SCLK_APB;
@@ -433,4 +440,18 @@ int ag_port_uart_host_present(int port)
 #endif
     (void)port;
     return -1;
+}
+
+ag_err_t ag_port_uart_rx_eager(int port)
+{
+    if (!valid(port)) {
+        return -AG_EINVAL;
+    }
+    if (is_jtag(port)) {
+        return -AG_ENOTSUP;
+    }
+    /* An interrupt per byte: the FIFO-full one, which is a level, rather than
+     * the idle-line timeout that otherwise brings in the last bytes of a burst
+     * (fewer than the default threshold of 120) - see uart_console.c. */
+    return from_esp(uart_set_rx_full_threshold(port, 1));
 }

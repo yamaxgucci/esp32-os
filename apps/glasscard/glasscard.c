@@ -1,5 +1,5 @@
 /*
- * ArgonOS - a test card drawn straight into the glass (gfx->glass, ABI 0.69).
+ * ArgonOS - a test card drawn straight into the glass (gfx->glass, ABI 0.81).
  *
  *   glasscard [seconds]     held that long (default 600), then the console
  *                           comes back

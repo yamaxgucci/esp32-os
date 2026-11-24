@@ -98,6 +98,44 @@ if(NOT CMAKE_SCRIPT_MODE_FILE AND ARGON_PORT STREQUAL "idf")
     endforeach()
 endif()
 
+# THE BLUETOOTH HOST'S MEMORY: PSRAM first, internal SRAM when there is none or
+# it is full, decided at each allocation (idf/src/btmem_hw.c) - the rule Wi-Fi
+# follows with CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, instead of ESP-IDF's
+# build-time either-or.
+if(NOT CMAKE_SCRIPT_MODE_FILE AND ARGON_PORT STREQUAL "idf" AND
+   CONFIG_BT_NIMBLE_ENABLED)
+    # -u as well: nothing else in btmem_hw.c is called, and an archive member no
+    # one names before libbt is reached is never pulled into the link.
+    foreach(fn nimble_mem_malloc nimble_mem_calloc)
+        idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=${fn}" APPEND)
+        idf_build_set_property(LINK_OPTIONS "-Wl,-u,__wrap_${fn}" APPEND)
+    endforeach()
+endif()
+
+# SMALL BLOCKS APART: every allocation and free in the image goes through these
+# five, and idf/src/smallzone_hw.c serves the small ones from a heap of their
+# own.  Calls inside heap_caps_base.c itself are not rewritten - the realloc
+# and calloc paths there are wrapped whole for that reason.
+if(NOT CMAKE_SCRIPT_MODE_FILE AND ARGON_PORT STREQUAL "idf" AND
+   CONFIG_ARGON_HEAP_TWOEND)
+    # THE TWO-ENDED HEAP: the same entry points, and the questions about the
+    # heap as well - free, largest, a walk - so that `mem` and the loader see
+    # its blocks and not the arenas it took from ESP-IDF (idf/src/twoend_hw.c).
+    foreach(fn heap_caps_malloc_base heap_caps_calloc_base heap_caps_realloc_base
+               heap_caps_aligned_alloc_base heap_caps_free
+               heap_caps_get_allocated_size heap_caps_get_free_size
+               heap_caps_get_largest_free_block heap_caps_get_minimum_free_size
+               heap_caps_walk)
+        idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=${fn}" APPEND)
+    endforeach()
+elseif(NOT CMAKE_SCRIPT_MODE_FILE AND ARGON_PORT STREQUAL "idf" AND
+   CONFIG_ARGON_SMALL_ZONE_KB GREATER 0)
+    foreach(fn heap_caps_malloc_base heap_caps_calloc_base heap_caps_realloc_base
+               heap_caps_free heap_caps_get_allocated_size)
+        idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=${fn}" APPEND)
+    endforeach()
+endif()
+
 set(ARGON_PORT_LDFRAGMENTS "")
 if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/${ARGON_PORT}/linker.lf")
     set(ARGON_PORT_LDFRAGMENTS "${ARGON_PORT}/linker.lf")
@@ -202,6 +240,33 @@ endif()
 if(CONFIG_ARGON_USB_HOST)
     idf_component_get_property(usb_lib usb COMPONENT_LIB)
     target_link_libraries(${COMPONENT_LIB} PRIVATE ${usb_lib})
+endif()
+
+# USB device (CONFIG_ARGON_USB_DEVICE): the same OTG peripheral the other way
+# round - this board as a keyboard and mouse for somebody else's computer
+# (usbdev_hw.c).  Mutually exclusive with the host above, and not by choice:
+# one controller, one internal PHY.  Named here rather than in REQUIRES for the
+# same reason the camera is - a build without it neither fetches the managed
+# component nor puts tinyusb.h on the include path.
+if(CONFIG_ARGON_USB_DEVICE)
+    idf_component_get_property(tusb_lib espressif__esp_tinyusb COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ${tusb_lib})
+endif()
+
+# The USB network card (CONFIG_ARGON_USB_NET, usbnet_hw.c): TinyUSB's device
+# stack driven bare - the port owns the PHY, the task and every descriptor, and
+# registers its own NCM class driver - but compiled with esp_tinyusb's
+# tusb_config.h, because esp_tinyusb is in every S3 build and always injects
+# that file into the tinyusb library.  A second config pushed in from here
+# cannot be: the library target does not exist yet when this file runs ("not
+# built by this project"), and two configs would disagree anyway.  So the
+# classes are chosen in sdkconfig (CONFIG_TINYUSB_CDC_*), and this links
+# esp_tinyusb only for its headers - its own code is never referenced.
+if(CONFIG_ARGON_USB_NET)
+    idf_component_get_property(usb_phy_lib usb COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ${usb_phy_lib})
+    idf_component_get_property(tusb_lib espressif__esp_tinyusb COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ${tusb_lib})
 endif()
 
 # USB device (CONFIG_ARGON_USB_MSC): the OTG peripheral as a mass-storage DEVICE

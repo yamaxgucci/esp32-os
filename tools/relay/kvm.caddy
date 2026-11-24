@@ -1,0 +1,17 @@
+kvm.170-168-150-42.sslip.io {
+    tls {
+        issuer acme {
+            disable_http_challenge
+        }
+    }
+    # The phone's Bluetooth console (www/ble.html): Web Bluetooth needs HTTPS,
+    # and the dongle's own page is plain HTTP, so it is served from here.
+    handle /ble {
+        root * /opt/argon-relay/www
+        rewrite * /ble.html
+        file_server
+    }
+    handle {
+        reverse_proxy 127.0.0.1:8080
+    }
+}

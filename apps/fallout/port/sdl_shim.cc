@@ -645,7 +645,7 @@ static const void *s_frame_px;
 static int s_frame_pitch;
 
 /*
- * ARGON: the glass (ABI 0.69, gfx->glass).  Where the display is a panel the
+ * ARGON: the glass (ABI 0.81, gfx->glass).  Where the display is a panel the
  * chip scans out of two buffers of its own and the system keeps no picture -
  * the Touch-LCD-2.8B, 640x480 on a portrait glass - the 16-bit surface the
  * engine presents through has no memory at all.  A blit into it only records
