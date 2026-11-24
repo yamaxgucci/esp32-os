@@ -86,3 +86,20 @@ CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 # suspend, and refuses to boot otherwise; this board's XMC (20 40 18) does.
 # NOT SPI_FLASH_FORCE_ENABLE_XMC_C_SUSPEND, which Espressif warns against.
 CONFIG_SPI_FLASH_AUTO_SUSPEND=y
+
+# TLS for the browser (24 Nov 2026).  A full handshake to ru.wikipedia.org
+# took ~2.1 s, ~1.7 s of it this chip checking ECDSA signatures and doing the
+# key exchange in software (no ECC unit on the S3).
+#   - session tickets: the port keeps the last ticket of a few hosts
+#     (tls_hw.c), and a resumed handshake skips all of that;
+#   - fixed-point tables: 3-4x on the multiplications by the curve's base
+#     point, ~29 KB of flash.
+#   - mbedTLS's memory in PSRAM, as on the KVM dongle: kept internal, a
+#     handshake made while the browser ran found 12.8 KB internal free in
+#     4 KB pieces and failed for want of its 16 KB record buffer (the second
+#     new host of a session, every time).  AES then runs in software
+#     (sdkconfig.defaults.esp32s3 says why).
+CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y
+CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
+# CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC is not set
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y

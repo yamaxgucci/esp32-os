@@ -6,6 +6,13 @@
  * kernel's buffered reader drives http and https through one branch.  The peer
  * is verified against the certificate bundle esp_crt_bundle compiles in.
  *
+ * Sessions are resumed (RFC 5077 tickets, CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS):
+ * a full handshake on the S3 is ~2.1 s to ru.wikipedia.org, ~1.7 s of it the
+ * chip checking three P-384 signatures up the chain and doing the key
+ * exchange in software; a resumed one skips all of that and costs the round
+ * trips.  The last ticket of a few hosts is kept here, in the kernel, so it
+ * outlives the program that dialled - the next run of the browser resumes.
+ *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "sdkconfig.h"
@@ -21,11 +28,108 @@
 #include "esp_crt_bundle.h"
 #include "esp_tls.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 
 struct ag_port_tls {
     esp_tls_t *tls;
     int        sockfd;
 };
+
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+/* A handful of hosts: a ticket with the peer's certificate is a couple of KB
+ * of internal memory, and a page's resources come from a few hosts at most. */
+#define TLS_SESSIONS 4
+#define TLS_HOST_MAX 64
+
+static struct {
+    char host[TLS_HOST_MAX];
+    uint16_t port;
+    uint32_t used;
+    esp_tls_client_session_t *session;
+} s_sessions[TLS_SESSIONS];
+static uint32_t s_session_clock;
+static StaticSemaphore_t s_session_lock_buf;
+static SemaphoreHandle_t s_session_lock;
+
+static void session_lock(void)
+{
+    /* first use is from a task, never from an interrupt; two tasks racing
+     * here both get the same static buffer initialised to the same state */
+    if (s_session_lock == NULL) {
+        s_session_lock = xSemaphoreCreateMutexStatic(&s_session_lock_buf);
+    }
+    xSemaphoreTake(s_session_lock, portMAX_DELAY);
+}
+
+static void session_unlock(void)
+{
+    xSemaphoreGive(s_session_lock);
+}
+
+static int session_find(const char *host, uint16_t port)
+{
+    for (int i = 0; i < TLS_SESSIONS; i++) {
+        if (s_sessions[i].session != NULL && s_sessions[i].port == port &&
+            strcmp(s_sessions[i].host, host) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Take the stored ticket out (a ticket is good for one resumption attempt
+ * at a time; a new one comes back with every handshake). */
+static esp_tls_client_session_t *session_take(const char *host, uint16_t port)
+{
+    session_lock();
+    esp_tls_client_session_t *s = NULL;
+    const int i = session_find(host, port);
+    if (i >= 0) {
+        s = s_sessions[i].session;
+        s_sessions[i].session = NULL;
+    }
+    session_unlock();
+    return s;
+}
+
+static void session_store(const char *host, uint16_t port, esp_tls_client_session_t *s)
+{
+    if (s == NULL) {
+        return;
+    }
+    if (strlen(host) >= TLS_HOST_MAX) {
+        esp_tls_free_client_session(s);
+        return;
+    }
+    esp_tls_client_session_t *old = NULL;
+    session_lock();
+    int slot = session_find(host, port);
+    if (slot < 0) {
+        slot = 0;
+        for (int i = 0; i < TLS_SESSIONS; i++) {
+            if (s_sessions[i].session == NULL) {
+                slot = i;
+                break;
+            }
+            if (s_sessions[i].used < s_sessions[slot].used) {
+                slot = i;
+            }
+        }
+    }
+    old = s_sessions[slot].session;
+    strcpy(s_sessions[slot].host, host);
+    s_sessions[slot].port = port;
+    s_sessions[slot].used = ++s_session_clock;
+    s_sessions[slot].session = s;
+    session_unlock();
+    if (old != NULL) {
+        esp_tls_free_client_session(old);
+    }
+}
+#endif /* CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS */
 
 ag_port_tls_t ag_port_tls_connect(const char *host, uint16_t port,
                                   uint32_t timeout_ms)
@@ -53,10 +157,36 @@ ag_port_tls_t ag_port_tls_connect(const char *host, uint16_t port,
         .crt_bundle_attach = esp_crt_bundle_attach, /* verify against the bundle */
         .timeout_ms = (int)timeout_ms,
     };
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+    esp_tls_client_session_t *resume = session_take(host, port);
+    cfg.client_session = resume;
+#endif
 
-    /* Blocking connect + handshake, bounded by timeout_ms.  1 = up. */
-    if (esp_tls_conn_new_sync(host, (int)strlen(host), (int)port, &cfg,
-                              h->tls) != 1) {
+    /* Blocking connect + handshake, bounded by timeout_ms.  1 = up.  A
+     * ticket the server no longer takes just means a full handshake. */
+    const int up = esp_tls_conn_new_sync(host, (int)strlen(host), (int)port,
+                                         &cfg, h->tls);
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+    if (resume != NULL) {
+        esp_tls_free_client_session(resume);
+    }
+    if (up == 1) {
+        session_store(host, port, esp_tls_get_client_session(h->tls));
+    }
+#endif
+    if (up != 1) {
+        /* Why, in the journal: an application only sees -AG_EIO. */
+        esp_tls_error_handle_t eh = NULL;
+        int tls_code = 0, tls_flags = 0;
+        esp_err_t last = ESP_OK;
+        if (esp_tls_get_error_handle(h->tls, &eh) == ESP_OK && eh != NULL) {
+            last = esp_tls_get_and_clear_last_error(eh, &tls_code, &tls_flags);
+        }
+        ESP_LOGW("tls", "%s:%u failed: esp-tls 0x%x, mbedtls %d, flags 0x%x, "
+                 "internal free %u largest %u", host, (unsigned)port,
+                 (unsigned)last, tls_code, (unsigned)tls_flags,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         esp_tls_conn_destroy(h->tls);
         free(h);
         return NULL;
