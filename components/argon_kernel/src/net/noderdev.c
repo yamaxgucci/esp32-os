@@ -858,16 +858,32 @@ static ag_err_t rd_gfxinfo(ag_handle_t h, ag_gfxinfo_t *out)
 {
     rdev_t *p = proxy_of(h);
     if (p == NULL || out == NULL) {
+        ag_log(AG_LOG_WARN, TAG, "gfxinfo: no screen chosen yet");
         return -AG_ENODEV;
     }
-    if (ensure_open(p) != AG_OK) {
+    const ag_err_t oe = ensure_open(p);
+    if (oe != AG_OK) {
+        ag_log(AG_LOG_WARN, TAG, "gfxinfo: %s would not open: %d", p->name,
+               (int)oe);
         return -AG_ENODEV;
     }
-    uint8_t  ans[16];
-    uint16_t got = 0;
+    uint8_t ans[16];
+    /*
+     * THE LENGTH GOES IN AS WELL AS OUT.  `ask` copies min(answered, *outlen)
+     * bytes, so a zero here means "room for nothing": the twelve bytes the
+     * neighbour sent were thrown away, the call said 0 bytes, and the caller
+     * read that as a screen that cannot say its size.  That is what kept a
+     * board whose only screen is a neighbour's from ever acquiring it - the
+     * amplifier on the Audio Kit drew its knobs as text with the CYD's glass
+     * one wire away (11 Nov 2026).  RD_READ and RD_SIZE always passed the
+     * room they had; these two did not.
+     */
+    uint16_t got = (uint16_t)sizeof(ans);
     const int32_t r = ask(p, RD_GFXINFO, (uint32_t)p->far_handle, 0, 0,
                           AG_LINK_CONTROL, NULL, 0, ans, &got);
     if (r < 0 || got < 12u) {
+        ag_log(AG_LOG_WARN, TAG, "gfxinfo: %s answered %d, %u bytes",
+               p->name, (int)r, (unsigned)got);
         return (r < 0) ? (ag_err_t)r : -AG_EIO;
     }
     memset(out, 0, sizeof(*out));
@@ -1204,7 +1220,8 @@ static ag_err_t rd_textinfo(ag_handle_t h, uint16_t *cols, uint16_t *rows)
         return -AG_ENODEV;
     }
     uint8_t  ans[8];
-    uint16_t got = 0;
+    /* The room this has, for the reason spelled out in rd_gfxinfo above. */
+    uint16_t got = (uint16_t)sizeof(ans);
     const int32_t r = ask(p, RD_TEXTINFO, (uint32_t)p->far_handle, 0, 0,
                           AG_LINK_CONTROL, NULL, 0, ans, &got);
     if (r < 0 || got < 4u) {
@@ -1901,7 +1918,25 @@ static void pour_report(void)
      * than once a second, which is a journal that can be read rather than a
      * journal that is a flood.
      */
-    if (s_pour_said && (uint32_t)(now - s_pour_said_ms) < 1000u) {
+    /*
+     * ONCE A SECOND WHILE SOMETHING IS WRONG, ONCE A MINUTE WHILE NOTHING IS.
+     *
+     * A screen never ends, so "repeat while the counters move" meant a line
+     * every second for as long as a neighbour was drawing - and on the board
+     * with the glass that is for ever.  Two things came of it.  The journal
+     * is four kilobytes: a hundred of these lines wrap it in under two
+     * minutes, so when the board restarted on its own, the one line that
+     * says WHY - boot's `reset: ...` - had already been overwritten by the
+     * report that nothing was lost (11 Nov 2026).  And a board whose panel
+     * belongs to a neighbour prints the journal over the picture, so the
+     * line was on the glass as well, four rows of it under the pedal.
+     *
+     * Losses still speak at once.  That is what the counter is for; the rest
+     * is a heartbeat, and a heartbeat does not need a line a second.
+     */
+    const bool  bad  = (s_pour_lost != s_pour_said_lost);
+    const uint32_t gap = bad ? 1000u : 60000u;
+    if (s_pour_said && (uint32_t)(now - s_pour_said_ms) < gap) {
         return;
     }
     if (s_pour_said && s_pour_periods == s_pour_said_periods &&
@@ -2628,6 +2663,7 @@ static void glass_lend(void)
          */
         ag_dev_lock_hold();
         ag_textpanel_enable(false);
+        ag_display_lend(true); /* and the console stops blitting over it */
         ag_dev_lock_release();
         ag_power_kernel_full(true); /* drawn at the full clock, not in cruise */
         ag_log(AG_LOG_INFO, TAG, "a neighbour is drawing on this screen");
@@ -2641,6 +2677,7 @@ static void glass_back(const char *why)
     }
     s_glass_lent = false;
     ag_power_kernel_full(false);
+    ag_display_lend(false);
     ag_textpanel_enable(true);
     s_glass_owed = true;
     ag_log(AG_LOG_INFO, TAG, "%s; the screen is this board's again", why);

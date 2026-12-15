@@ -361,8 +361,40 @@ static int build_direct(ag_ir_t *ir, const int16_t *mono, uint32_t frames)
         shift++;
     }
 
-    ir->h_dir = (int16_t *)ag_malloc(sizeof(int16_t) * frames);
-    ir->hist = (int16_t *)ag_malloc(sizeof(int16_t) * frames * 2u);
+    /*
+     * INTERNAL SRAM FOR THE DIRECT PATH TOO, and this is where the pedal's
+     * crackle was hiding.
+     *
+     * The partitioned path a hundred lines below has asked for internal
+     * memory since 14 Oct 2026, with the measurement written beside it: the
+     * whole of H against the whole of X every block, and in external memory
+     * every pass goes through the cache and shares the bus with whatever is
+     * painting a panel.  This path was left on the ordinary heap, and on a
+     * board with PSRAM the ordinary heap IS external memory.
+     *
+     * The direct path reads more, not less.  A 22 ms cabinet at 22050 Hz is
+     * 485 taps, and the inner loop walks the whole of h_dir and the whole of
+     * hist for EVERY sample: a 64-frame block pulls something like 120 KB
+     * through the cache.  While nothing else touches the bus the cache
+     * carries it and the stage costs about 800 us; the moment a panel is
+     * being drawn and compressed on the other core it does not, and the
+     * stage measured 1900-2200 us against a block budget of 2902 - which is
+     * a late block, and Maxim heard every one of them as a crackle when the
+     * slider or the menu opened on the far glass (11 Nov 2026).
+     *
+     * Three kilobytes for a cabinet this length.  Ordinary memory if there
+     * is none to spare: slower, and still right.
+     */
+    ir->h_dir = (int16_t *)ag_malloc_caps(sizeof(int16_t) * frames,
+                                          AG_MEM_FAST);
+    if (ir->h_dir == NULL) {
+        ir->h_dir = (int16_t *)ag_malloc(sizeof(int16_t) * frames);
+    }
+    ir->hist = (int16_t *)ag_malloc_caps(sizeof(int16_t) * frames * 2u,
+                                         AG_MEM_FAST);
+    if (ir->hist == NULL) {
+        ir->hist = (int16_t *)ag_malloc(sizeof(int16_t) * frames * 2u);
+    }
     if (ir->h_dir == NULL || ir->hist == NULL) {
         free_spectra(ir);
         return -1;

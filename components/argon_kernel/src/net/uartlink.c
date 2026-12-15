@@ -747,7 +747,34 @@ ag_err_t ag_uartlink_open(int port, uint32_t baud, uint32_t frame,
     w->open = true;
     unlock(u);
 
-    const int core = (int)ag_sysinfo()->app_core;
+    /*
+     * THE WIRE'S TWO TASKS LIVE ON THE SYSTEM CORE.
+     *
+     * They used to be pinned to the APPLICATION core, which is the one core
+     * on this machine that is promised to something else - and they run at
+     * UL_PRIO, five steps above an application, so every frame in either
+     * direction preempts whatever the application was doing, instantly.
+     *
+     * Measured on the pedal, 11 Nov 2026, with `cpu` while a panel was being
+     * drawn on the neighbour's glass:
+     *
+     *   core 0: 98.7% IDLE0,  1.1% stomp.paint   (the drawing: nearly free)
+     *   core 1: 58.4% STOMP,  0.6% uartlink, 0.5% uartltx
+     *
+     * That one per cent is not the cost; the interruption is.  The amplifier
+     * owes the codec a block every 2902 us and the two tasks above cut into
+     * whichever stage was running - the click log shows the valves or the
+     * cabinet at twice their average in every late block, never both, which
+     * is what being stopped mid-stage looks like.  The same amplifier with
+     * `noscreen`, nothing else changed, went sixty seconds with not one late
+     * block; with the picture it lost one to three a second, and Maxim heard
+     * every one of them as crackle.
+     *
+     * The console task has said this since it was written: "the application
+     * core is meant to stay free for the application".  A wire is the
+     * kernel's work, not the program's.
+     */
+    const int core = 0;
     /* [memory] link.tasks: internal first by default - these two carry the
      * wire's every frame.
      *

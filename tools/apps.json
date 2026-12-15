@@ -124,6 +124,16 @@
       "src": ["apps/trem/trem.c", "apps/common/libc/libc_shim.c"]
     },
     {
+      "out": "GLASS.AXE", "group": "core",
+      "_note": "says whether this board has a screen, how long a whole picture takes to reach it, and draws a square under every finger - the witness for a screen that is on another board",
+      "src": ["apps/glass/glass.c"]
+    },
+    {
+      "out": "KEYECHO.AXE", "group": "core",
+      "_note": "says what arrives at the keyboard; the only unambiguous witness that input crossed the wire",
+      "src": ["apps/keyecho/keyecho.c"]
+    },
+    {
       "out": "STOMP.AXE",
       "group": "core",
       "arena": true,

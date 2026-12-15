@@ -58,6 +58,7 @@ typedef struct {
     bool volatile           fresh;      /* the tick says: a new window      */
     bool                    demoted;
     bool                    fair;      /* an application's: next window by the last */
+    uint32_t                owner;     /* the process it belongs to (see budget.h) */
     uint8_t volatile        level;     /* a fair one's: 0 down, 1 ordinary, 2 up */
 } slot_t;
 
@@ -85,11 +86,6 @@ typedef struct {
 static cpu_table_t *volatile s_cpu;
 static volatile bool         s_cpu_on;
 static uint32_t s_window_tick; /* ticks into the current window            */
-/*
- * How many of the watched application tasks actually ran in the window that
- * just closed.  One of them is nobody to be fair to.
- */
-static uint32_t volatile s_fair_ran;
 static bool     s_hooked;
 
 /*
@@ -145,19 +141,16 @@ static void AG_PORT_IRAM budget_tick(int core, ag_port_task_t running)
      */
     if (core == 0) {
         if (++s_window_tick >= AG_BUDGET_WINDOW_MS) {
-            uint32_t ran = 0;
             s_window_tick = 0;
             for (uint32_t i = 0; i < s_nslots; i++) {
                 if (s_slots[i].task != NULL) {
                     s_slots[i].last_ms = s_slots[i].used_ms;
-                    if (s_slots[i].fair && s_slots[i].used_ms != 0u) {
-                        ran++;
-                    }
                     s_slots[i].used_ms = 0;
                     s_slots[i].fresh = true;
                 }
             }
-            s_fair_ran = ran;
+            /* Who ran, and whether any of them were rivals, is worked out
+               where the punishment is: ag_budget_service, in task context. */
         }
     }
 
@@ -261,7 +254,7 @@ void ag_budget_init(void)
 }
 
 static bool slot_take(ag_port_task_t task, const char *name, unsigned base_prio,
-                      uint32_t budget_ms, bool fair);
+                      uint32_t budget_ms, bool fair, uint32_t owner);
 
 bool ag_budget_watch(ag_port_task_t task, const char *name, unsigned base_prio,
                      uint32_t budget_ms)
@@ -270,11 +263,11 @@ bool ag_budget_watch(ag_port_task_t task, const char *name, unsigned base_prio,
         return false; /* it cannot outrank an application, so cannot starve one */
     }
 
-    return slot_take(task, name, base_prio, budget_ms, false);
+    return slot_take(task, name, base_prio, budget_ms, false, 0u);
 }
 
 static bool slot_take(ag_port_task_t task, const char *name, unsigned base_prio,
-                      uint32_t budget_ms, bool fair)
+                      uint32_t budget_ms, bool fair, uint32_t owner)
 {
     for (uint32_t i = 0; i < s_nslots; i++) {
         if (s_slots[i].task != NULL) {
@@ -297,6 +290,7 @@ static bool slot_take(ag_port_task_t task, const char *name, unsigned base_prio,
         s->fresh = false;
         s->demoted = false;
         s->fair = fair;
+        s->owner = owner;
         s->level = 1u;
         s->last_log = 0;
         s->task = task; /* last: this is what makes the slot live */
@@ -308,12 +302,13 @@ static bool slot_take(ag_port_task_t task, const char *name, unsigned base_prio,
     return false;
 }
 
-bool ag_budget_fair(ag_port_task_t task, const char *name)
+bool ag_budget_fair(ag_port_task_t task, const char *name, uint32_t owner)
 {
     if (task == NULL || ag_budget_watched(task)) {
         return false;
     }
-    return slot_take(task, name, AG_BUDGET_FAIR_PRIO, AG_BUDGET_FAIR_MS, true);
+    return slot_take(task, name, AG_BUDGET_FAIR_PRIO, AG_BUDGET_FAIR_MS, true,
+                     owner);
 }
 
 bool ag_budget_watched(ag_port_task_t task)
@@ -356,6 +351,27 @@ bool ag_budget_service(void)
 {
     bool changed = false;
 
+    /*
+     * Was there anybody to be fair TO in the window that just closed?  Two
+     * fair tasks of the same program are one program, and a program cannot
+     * starve itself.  Counted here, once, rather than per slot below.
+     */
+    bool     rivals = false;
+    bool     have_first = false;
+    uint32_t first_owner = 0;
+    for (uint32_t i = 0; i < s_nslots && !rivals; i++) {
+        const slot_t *s = &s_slots[i];
+        if (s->task == NULL || !s->fair || s->last_ms == 0u) {
+            continue;
+        }
+        if (!have_first) {
+            have_first = true;
+            first_owner = s->owner;
+        } else if (s->owner != first_owner) {
+            rivals = true;
+        }
+    }
+
     for (uint32_t i = 0; i < s_nslots; i++) {
         slot_t *s = &s_slots[i];
         ag_port_task_t task = s->task;
@@ -396,12 +412,28 @@ bool ag_budget_service(void)
         if (s->fair) {
             uint8_t want = s->level;
             if (s->fresh) {
+                /*
+                 * WHAT THE PROGRAM USED, AGAINST ANOTHER PROGRAM.
+                 *
+                 * Both halves were wrong per task.  A program's second
+                 * thread waking for a millisecond made "more than one fair
+                 * task ran" true, so the program was weighed against itself;
+                 * and that same millisecond made the sleepy thread "light",
+                 * so it was put a step ABOVE the thread doing the work.  The
+                 * pedal lived at both ends of that: see budget.h.
+                 */
+                uint32_t own = 0u;
+                for (uint32_t j = 0; j < s_nslots; j++) {
+                    if (s_slots[j].task != NULL && s_slots[j].fair &&
+                        s_slots[j].owner == s->owner) {
+                        own += s_slots[j].last_ms;
+                    }
+                }
                 s->fresh = false;
                 s->over = 0;
-                want = (s->last_ms > s->budget_ms && s_fair_ran > 1u)
-                           ? 0u
-                       : (s->last_ms <= AG_BUDGET_LIGHT_MS) ? 2u
-                                                            : 1u;
+                want = (own > s->budget_ms && rivals)  ? 0u
+                       : (own <= AG_BUDGET_LIGHT_MS)   ? 2u
+                                                       : 1u;
             } else if (s->over != 0u && s->level == 2u) {
                 want = 1u; /* light no longer: back to the ordinary */
             }

@@ -1436,13 +1436,36 @@ bool rdp_damage(const ag_blit_t *b, uint32_t handle, uint16_t room,
         if (s_p.wake == NULL) {
             s_p.wake = ag_port_sem_new_binary();
         }
-        /* At an application's priority, on either core: it is the frame
-         * rate, and below the application it would only paint when the
-         * application waited. */
+        /*
+         * AT AN APPLICATION'S PRIORITY, BUT ON THE SYSTEM CORE.
+         *
+         * The priority is right and the comment it used to carry was right
+         * about it: this is the frame rate, and below the application it
+         * would only compress when the application happened to wait.  The
+         * core was wrong.  AG_PORT_ANY_CORE let it be scheduled on the
+         * APPLICATION core, at the same priority as the application, where
+         * it wakes on every picture that changes, works about a millisecond,
+         * and sleeps again - and a millisecond is one tick, so the per-core
+         * census never catches it: that census samples whoever is running
+         * when a tick lands, and a task that always finishes inside a slice
+         * is invisible to it.
+         *
+         * What is not invisible is the pedal.  With a finger opening and
+         * closing the slider on the far glass, the per-sample clock on the
+         * Audio Kit counted seven to ten stops a second of about a
+         * millisecond each inside the block, with the application core 41%
+         * idle and no other task on it - the shape of being descheduled, not
+         * of arithmetic (11 Nov 2026).  Maxim heard every one of them.
+         *
+         * The wire's own tasks were moved off that core earlier the same day
+         * and for the same reason, and the console has said it since it was
+         * written: the application core is meant to stay free for the
+         * application.
+         */
         if (s_p.lock == NULL || s_p.wake == NULL ||
             !buffers(b->surf_w, b->surf_h, room, stable) ||
-            !ag_port_task_create(painter, "rdpaint", 3072, NULL, 5,
-                                 AG_PORT_ANY_CORE, 0, &s_p.task)) {
+            !ag_port_task_create(painter, "rdpaint", 3072, NULL, 5, 0, 0,
+                                 &s_p.task)) {
             s_p.failed = true;
             ag_log(AG_LOG_WARN, TAG,
                    "no memory for the %ux%u picture: the far screen gets "

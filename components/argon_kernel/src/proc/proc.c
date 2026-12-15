@@ -1192,7 +1192,7 @@ static void apply_task_priority(proc_t *p)
     ag_budget_forget(p->task);
     ag_port_task_prio_set(p->task, prio_for(p->sched_class));
     if (prio_for(p->sched_class) == AG_BUDGET_FAIR_PRIO) {
-        (void)ag_budget_fair(p->task, p->name);
+        (void)ag_budget_fair(p->task, p->name, (uint32_t)p->pid);
     }
 }
 

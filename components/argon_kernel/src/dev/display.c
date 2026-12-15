@@ -90,6 +90,18 @@ static uint16_t  s_h;
 static uint32_t  s_stride; /* bytes per row */
 static bool      s_ready;
 static bool      s_acquired;
+/*
+ * TRUE WHILE A NEIGHBOUR IS DRAWING ON THIS GLASS.
+ *
+ * Not the same thing as acquired: nothing on THIS board has taken the screen,
+ * the pixels arrive over a wire (noderdev's glass_lend).  But the console
+ * does not know that, so it went on blitting its text over a picture it had
+ * never heard of - and on the board in front of Maxim the pedal's panel was
+ * replaced by a console the moment anything printed a line (11 Nov 2026).
+ * The text keeps scrolling in memory and goes out of the serial port; it
+ * simply stops being painted over somebody else's picture.
+ */
+static bool      s_lent;
 /* whose screen was taken from it by force, to give back with its focus */
 static ag_pid_t  s_taken_from = AG_PID_KERNEL;
 static ag_pid_t  s_owner = AG_PID_KERNEL;
@@ -310,35 +322,38 @@ static void drivers_held(bool held)
     }
 }
 
-/* The panel's own size, for a system that has no surface of its own to size. */
+/*
+ * The panel's own size, for a system that has no surface of its own to size.
+ *
+ * THE DRIVER IS ASKED WITH THE REGISTRY'S LOCK LET GO, like every other call
+ * out of this file (collect_drivers says why).  This one asked while holding
+ * it, and on a board whose only screen is a NEIGHBOUR'S the question goes out
+ * on the wire: the answer comes back on the link's reader, the reader's next
+ * frame is the neighbour's device list, registering that list wants the same
+ * lock - and the reader stops behind a lock held by the task waiting for the
+ * reader.  The wait ends as a timeout, `info` is taken for "this screen
+ * cannot say its size", acquire answers -ENODEV, and a program told it has no
+ * display draws its knobs as text.  That is exactly what the amplifier did on
+ * the Audio Kit with the CYD's glass one wire away (11 Nov 2026).
+ */
 static bool panel_size(uint16_t *w, uint16_t *h)
 {
-    bool found = false;
+    const ag_display_ops_t *ops[AG_DISPLAY_MAX];
+    const unsigned          n = collect_drivers(ops);
 
-    ag_dev_lock_hold();
-    for (uint32_t i = 0; !found; i++) {
-        ag_devinfo_t info;
-        if (ag_dev_info(i, AG_DEV_DISPLAY, &info) != AG_OK) {
-            break;
-        }
-        ag_device_t *dev = ag_dev_find(info.name);
-        if (dev == NULL || dev->class_ops == NULL) {
-            continue;
-        }
-        const ag_display_ops_t *ops = (const ag_display_ops_t *)dev->class_ops;
-        if (ops->info == NULL) {
+    for (unsigned k = 0; k < n; k++) {
+        if (!AG_HAS(ops[k], info) || ops[k]->info == NULL) {
             continue;
         }
         ag_gfxinfo_t gi;
-        if (ops->info(0, &gi) != AG_OK || gi.width == 0 || gi.height == 0) {
+        if (ops[k]->info(0, &gi) != AG_OK || gi.width == 0 || gi.height == 0) {
             continue;
         }
         *w = gi.width;
         *h = gi.height;
-        found = true;
+        return true;
     }
-    ag_dev_lock_release();
-    return found;
+    return false;
 }
 
 static void driver_present_rect(int32_t x, int32_t y, int32_t w, int32_t h)
@@ -636,11 +651,34 @@ static void br_free(void)
     s_br_len = 0;
 }
 
+/*
+ * INTERNAL MEMORY FIRST FOR BOTH, AND EXTERNAL ONLY IF THERE IS NO CHOICE.
+ *
+ * These two - a four-kilobyte strip and an eight-kilobyte list - are not
+ * storage, they are the drawing's working set: every strip is cleared,
+ * written over by every primitive that touches it, and read out again, by a
+ * painter that runs continuously while anything on the screen moves.  In
+ * external RAM that is a stream through the cache the two cores share, and
+ * the other core pays for it.
+ *
+ * Measured on the pedal, 11 Nov 2026, with the per-sample clock (`gaps`):
+ * with the panel drawn, ONE SAMPLE A SECOND took 273-448 us where an
+ * ordinary one takes 20 - a core stopped dead, not arithmetic grown dearer -
+ * and that was the late block Maxim heard as a crackle.  The same amplifier
+ * with `noscreen` went sixty seconds without a single late block, and so did
+ * one with the wire flooded by `link ping` and no picture: not the wire, not
+ * the link tasks, not flash.  The drawing.
+ *
+ * Twelve kilobytes of internal memory is a real price on a small board,
+ * which is why it was the other way round.  It is the right price: a board
+ * with no internal memory to spare still draws, one strip slower, and a
+ * board that has it stops interrupting whatever else it is doing.
+ */
 static void *br_alloc(size_t bytes)
 {
-    void *p = ag_port_alloc(bytes, AG_MEM_SLOW | AG_MEM_BYTE);
+    void *p = ag_port_alloc(bytes, AG_MEM_FAST | AG_MEM_BYTE);
     if (p == NULL) {
-        p = ag_port_alloc(bytes, AG_MEM_FAST | AG_MEM_BYTE);
+        p = ag_port_alloc(bytes, AG_MEM_SLOW | AG_MEM_BYTE);
     }
     return p;
 }
@@ -2357,6 +2395,19 @@ bool ag_display_size(uint16_t *w, uint16_t *h)
 
 bool ag_display_acquired(void) { return s_acquired; }
 
+void ag_display_lend(bool lent)
+{
+    if (s_lent == lent) {
+        return;
+    }
+    s_lent = lent;
+    /* Coming back, the console has to be told to paint all of itself: what is
+       on the glass is a neighbour's picture, not the text we last drew. */
+    if (!lent) {
+        s_console_gen = 0;
+    }
+}
+
 ag_pid_t ag_display_owner(void) { return s_owner; }
 
 void ag_display_force_release(void)
@@ -2488,7 +2539,8 @@ void ag_display_console_dirty(void) { s_console_gen = 0; }
 
 void ag_display_render_console(const ag_screen_t *screen)
 {
-    if (!s_ready || s_acquired || s_front == NULL || screen == NULL) {
+    if (!s_ready || s_acquired || s_lent || s_front == NULL ||
+        screen == NULL) {
         return;
     }
 
