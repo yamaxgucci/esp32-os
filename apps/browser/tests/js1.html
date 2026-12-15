@@ -1,0 +1,69 @@
+<!doctype html>
+<html class="no-js">
+<head>
+<title>JS test 1</title>
+<style>.hidden { display: none } .js .needs-js { display: block }</style>
+<script>document.documentElement.className = document.documentElement.className.replace('no-js', 'js');</script>
+</head>
+<body>
+<h1 id="h">Static heading</h1>
+<noscript><p>NOSCRIPT: you should not see this</p></noscript>
+<p class="needs-js hidden">NEEDS-JS: shown only when the class swap ran</p>
+<div id="target">TARGET-BEFORE</div>
+<ul id="list"></ul>
+<p id="written">before-write</p>
+<script>document.write('<p id="dw">DOCWRITE-1</p>'); document.write('<p>DOCWRITE-2</p>');</script>
+<div id="later"></div>
+<div style="height: 3000px">tall spacer</div>
+<div id="sentinel"></div>
+<div id="lazy">LAZY-PLACEHOLDER</div>
+<p id="ev">event: none</p>
+<button id="btn" onclick="document.getElementById('ev').textContent='ONCLICK-ATTR'">press</button>
+<script>
+  'use strict';
+  document.getElementById('target').innerHTML = '<b>TARGET-AFTER</b> via <i>innerHTML</i>';
+  var ul = document.getElementById('list');
+  ['ONE', 'TWO', 'THREE'].forEach(function (t) {
+    var li = document.createElement('li');
+    li.textContent = 'ITEM-' + t;
+    li.classList.add('item');
+    ul.appendChild(li);
+  });
+  console.log('items', document.querySelectorAll('#list li.item').length,
+              'h1', document.querySelector('h1').textContent,
+              'matches', document.getElementById('h').matches('body > h1#h'));
+  document.addEventListener('DOMContentLoaded', function () {
+    document.getElementById('later').textContent = 'DCL-FIRED readyState=' + document.readyState;
+  });
+  window.addEventListener('load', function () {
+    var p = document.createElement('p');
+    p.textContent = 'LOAD-FIRED readyState=' + document.readyState;
+    document.body.appendChild(p);
+  });
+  setTimeout(function () {
+    var p = document.createElement('p');
+    p.textContent = 'TIMEOUT-FIRED';
+    document.body.insertBefore(p, document.body.firstChild);
+  }, 50);
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) {
+        document.getElementById('lazy').textContent = 'LAZY-LOADED at scrollY=' + window.scrollY;
+        io.disconnect();
+      }
+    });
+  }, {rootMargin: '100px'});
+  io.observe(document.getElementById('sentinel'));
+  fetch('https://httpbin.org/json').then(function (r) { return r.json(); }).then(function (j) {
+    var p = document.createElement('p');
+    p.textContent = 'FETCHED: ' + j.slideshow.title;
+    document.body.appendChild(p);
+  }).catch(function (e) { console.log('fetch failed', e.message); });
+  var s = document.createElement('script');
+  s.textContent = 'document.body.appendChild(document.createTextNode("DYNAMIC-SCRIPT-RAN"));';
+  document.head.appendChild(s);
+  console.log('style', getComputedStyle(document.querySelector('.needs-js')).display,
+              'rect', JSON.stringify(document.getElementById('h').getBoundingClientRect()));
+</script>
+</body>
+</html>
