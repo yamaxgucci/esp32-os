@@ -759,6 +759,26 @@ static ag_err_t api_set_codepage(uint16_t number)
     return AG_OK;
 }
 
+static ag_err_t api_wire_open(uint32_t baud)
+{
+    return ag_uart_wire_open(ag_proc_self(), baud);
+}
+
+static int32_t api_wire_read(void *buf, size_t len, uint32_t timeout_ms)
+{
+    return ag_uart_wire_read(ag_proc_self(), buf, len, timeout_ms);
+}
+
+static int32_t api_wire_write(const void *buf, size_t len)
+{
+    return ag_uart_wire_write(ag_proc_self(), buf, len);
+}
+
+static ag_err_t api_wire_close(void)
+{
+    return ag_uart_wire_close(ag_proc_self());
+}
+
 static const ag_con_api_t k_con = {
     .size = sizeof(ag_con_api_t),
     .write = api_con_write,
@@ -780,6 +800,10 @@ static const ag_con_api_t k_con = {
     .peek_row = api_peek_row,
     .peek_row_slot = api_peek_row_slot,
     .cursor_of_slot = api_cursor_of_slot,
+    .wire_open = api_wire_open,
+    .wire_read = api_wire_read,
+    .wire_write = api_wire_write,
+    .wire_close = api_wire_close,
 };
 
 /* ---------------------------------------------------------------------- */

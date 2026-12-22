@@ -5,8 +5,13 @@
  */
 #include "console/uart_console.h"
 
-#include <argon/console.h>
+#include <stdatomic.h>
 
+#include <argon/console.h>
+#include <argon/proc.h>
+
+#include <argon/port/task.h>
+#include <argon/port/time.h>
 #include <argon/port/uart.h>
 
 /*
@@ -92,4 +97,132 @@ void ag_uart_console_detach(int port)
     /* Detach by the same ctx we attached with; the driver is left installed so
      * the caller keeps a working port to read and write directly. */
     ag_console_detach(&s_ports[port]);
+}
+
+/*
+ * The console's cable, lent.
+ *
+ * AG_PID_KERNEL is "nobody": the kernel has no use for it.  The owner is a
+ * claim, taken with a compare-and-swap, because two programs may ask at once
+ * and the port must be detached by exactly one of them.
+ */
+#define AG_CONSOLE_BAUD 115200
+
+static _Atomic(uint32_t) s_wire_owner = (uint32_t)AG_PID_KERNEL;
+
+/*
+ * The task that is inside the port's driver for the wire right now.  The
+ * driver takes a mutex of its own for every read and write, and a task deleted
+ * holding it leaves a console nobody can type into: a kill waits this out, as
+ * it does the console's lock and a device's (holds_kernel_lock).  So the
+ * waiting is done outside, and the driver is entered only for bytes that are
+ * already there.
+ */
+static _Atomic(void *) s_wire_task;
+
+bool ag_uart_wire_task_in_port(const void *task)
+{
+    return task != NULL && atomic_load(&s_wire_task) == task;
+}
+
+static int32_t wire_take(void *buf, size_t len)
+{
+    atomic_store(&s_wire_task, (void *)ag_port_task_self());
+    const int32_t n = ag_port_uart_read(AG_PORT_UART_CONSOLE, buf, len, 0);
+    atomic_store(&s_wire_task, NULL);
+    return n;
+}
+
+static bool wire_is(ag_pid_t pid)
+{
+    return pid != AG_PID_KERNEL && atomic_load(&s_wire_owner) == (uint32_t)pid;
+}
+
+ag_err_t ag_uart_wire_open(ag_pid_t pid, uint32_t baud)
+{
+    if (AG_PORT_UART_CONSOLE < 0) {
+        return -AG_ENODEV;
+    }
+    if (pid == AG_PID_KERNEL) {
+        return -AG_EPERM;
+    }
+    uint32_t nobody = (uint32_t)AG_PID_KERNEL;
+    if (!atomic_compare_exchange_strong(&s_wire_owner, &nobody, (uint32_t)pid)) {
+        return -AG_EBUSY;
+    }
+
+    /* Off the console first: after this nothing draws on the port. */
+    ag_uart_console_detach(AG_PORT_UART_CONSOLE);
+    (void)ag_port_uart_tx_wait(AG_PORT_UART_CONSOLE, 200);
+
+    if (baud != 0 && baud != AG_CONSOLE_BAUD) {
+        const ag_port_uart_cfg_t cfg = {
+            .baud = baud, .data_bits = 8, .parity = 0, .stop_bits = 1,
+        };
+        const ag_err_t err = ag_port_uart_config(AG_PORT_UART_CONSOLE, &cfg);
+        if (err != AG_OK) {
+            (void)ag_uart_wire_close(pid);
+            return err;
+        }
+    }
+    return AG_OK;
+}
+
+int32_t ag_uart_wire_read(ag_pid_t pid, void *buf, size_t len,
+                          uint32_t timeout_ms)
+{
+    if (!wire_is(pid)) {
+        return -AG_EPERM;
+    }
+    if (buf == NULL || len == 0) {
+        return -AG_EINVAL;
+    }
+    const int64_t until = ag_port_us() + (int64_t)timeout_ms * 1000;
+    for (;;) {
+        const int32_t n = wire_take(buf, len);
+        if (n != 0) {
+            return n;
+        }
+        if (ag_port_us() >= until) {
+            return 0;
+        }
+        ag_port_task_delay(ag_port_ms_to_ticks(1));
+    }
+}
+
+int32_t ag_uart_wire_write(ag_pid_t pid, const void *buf, size_t len)
+{
+    if (!wire_is(pid)) {
+        return -AG_EPERM;
+    }
+    if (buf == NULL || len == 0) {
+        return -AG_EINVAL;
+    }
+    atomic_store(&s_wire_task, (void *)ag_port_task_self());
+    const int32_t n = ag_port_uart_write(AG_PORT_UART_CONSOLE, buf, len);
+    atomic_store(&s_wire_task, NULL);
+    return n;
+}
+
+ag_err_t ag_uart_wire_close(ag_pid_t pid)
+{
+    if (!wire_is(pid)) {
+        return -AG_EPERM;
+    }
+    /* The last answer leaves before the console starts drawing over it, and
+     * what is still arriving was not typed by anybody. */
+    (void)ag_port_uart_tx_wait(AG_PORT_UART_CONSOLE, 500);
+    (void)ag_port_uart_flush(AG_PORT_UART_CONSOLE);
+    /* The console before the claim: a second owner must find it attached. */
+    const ag_err_t err =
+        ag_uart_console_attach(AG_PORT_UART_CONSOLE, AG_CONSOLE_BAUD);
+    atomic_store(&s_wire_owner, (uint32_t)AG_PID_KERNEL);
+    return err;
+}
+
+void ag_uart_wire_proc_ended(ag_pid_t pid)
+{
+    if (wire_is(pid)) {
+        (void)ag_uart_wire_close(pid);
+    }
 }

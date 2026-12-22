@@ -558,9 +558,15 @@ extern "C" {
  *      picture, one pass over PSRAM.  APPENDED past present, so an image
  *      built on that line at 0.69 finds them where it left them.  Optional;
  *      an older application never asks.
+ *
+ * 0.82 con->wire_open, wire_read, wire_write, wire_close (22 Dec 2026): the
+ *      port the console is on, lent to one application as plain bytes.  A
+ *      file through the console is text - each byte escaped into two and a
+ *      half, decoded a key at a time, the line stopped by XOFF - and that was
+ *      1.8 KB/s of an 11.5 KB/s line.  APPENDED past cursor_of_slot.
  */
 #define AG_ABI_MAJOR 0u
-#define AG_ABI_MINOR 81u
+#define AG_ABI_MINOR 82u
 
 /* ------------------------------------------------------------------------ */
 /* Basic types                                                              */
@@ -702,6 +708,11 @@ enum ag_errno {
 #define AG_SINCE_80 AG__LATE(80)
 #else
 #define AG_SINCE_80
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 82
+#define AG_SINCE_82 AG__LATE(82)
+#else
+#define AG_SINCE_82
 #endif
 
 /*
@@ -1152,6 +1163,29 @@ typedef struct ag_con_api {
     /* ABI 0.46. */
     int32_t (*cursor_of_slot)(int slot, uint16_t *x, uint16_t *y);
 
+    /*
+     * ABI 0.82: the console's own cable, as a pipe of bytes.
+     *
+     * wire_open takes the port the console talks over (UART0, or the native
+     * USB) away from the console and gives it to the caller: nothing is
+     * echoed, decoded, stopped by XOFF or drawn on it until wire_close.  The
+     * screen, the keyboard and the network consoles go on as they were.
+     * `baud` 0 leaves the speed alone.  One owner at a time, -AG_EBUSY for a
+     * second one; when the owner ends, however it ends, the console has its
+     * port back.
+     *
+     * Say what has to be said to the far end BEFORE opening, and let it be
+     * drawn: what the console has not sent yet is not sent afterwards.
+     *
+     * wire_read waits up to `timeout_ms` for the first byte and returns what
+     * there is, 0 for nothing.  The port's buffer is two kilobytes, and
+     * writing to flash can hold up the interrupt that fills it: a protocol
+     * that waits for an answer before it sends more loses nothing.
+     */
+    ag_err_t (*wire_open)(uint32_t baud) AG_SINCE_82;
+    int32_t (*wire_read)(void *buf, size_t len, uint32_t timeout_ms) AG_SINCE_82;
+    int32_t (*wire_write)(const void *buf, size_t len) AG_SINCE_82;
+    ag_err_t (*wire_close)(void) AG_SINCE_82;
 } ag_con_api_t;
 
 /* ------------------------------------------------------------------------ */

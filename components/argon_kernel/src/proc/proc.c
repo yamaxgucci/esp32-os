@@ -39,6 +39,7 @@
 
 #include "core/sysconfig.h"
 #include <argon/cfg.h>
+#include "console/uart_console.h"
 #include "dev/io.h"
 #include "fs/storage.h"
 #include "proc/supervisor.h"
@@ -509,6 +510,10 @@ static void reap(proc_t *p)
      */
     ag_power_forget(p->pid);
 
+    /* And the console's cable, if it had borrowed it (wire_open): without
+     * this a killed program would leave the board with no console. */
+    ag_uart_wire_proc_ended(p->pid);
+
     if (held > 0 || files > 0 || pins > 0) {
         ag_log(AG_LOG_INFO, "proc",
                "%s (pid %u) left %u resource(s), %u open file(s) and %u pin(s); "
@@ -655,6 +660,7 @@ static bool holds_kernel_lock(ag_port_task_t task)
            ag_log_lock_holder() == (const void *)task ||
            ag_storage_vfs_lock_holder() == (void *)task ||
            ag_hostfs_rpc_holder() == (void *)task ||
+           ag_uart_wire_task_in_port((const void *)task) ||
            ag_dev_task_in_driver((const void *)task);
 }
 

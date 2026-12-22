@@ -24,4 +24,20 @@ ag_err_t ag_uart_console_attach(int port, int baud);
  */
 void ag_uart_console_detach(int port);
 
+/*
+ * The same port lent to one process as plain bytes, and taken back
+ * (ag_con_api_t::wire_open).  Read and write are the owner's alone: -AG_EPERM
+ * for anybody else.  proc_ended() is for the process table: whatever way the
+ * owner went, the console gets its port back.
+ */
+ag_err_t ag_uart_wire_open(ag_pid_t pid, uint32_t baud);
+int32_t  ag_uart_wire_read(ag_pid_t pid, void *buf, size_t len,
+                           uint32_t timeout_ms);
+int32_t  ag_uart_wire_write(ag_pid_t pid, const void *buf, size_t len);
+ag_err_t ag_uart_wire_close(ag_pid_t pid);
+void     ag_uart_wire_proc_ended(ag_pid_t pid);
+/* True while `task` is inside the port's driver on the wire's behalf, where
+ * deleting it would leave the driver's mutex taken for good. */
+bool     ag_uart_wire_task_in_port(const void *task);
+
 #endif /* ARGON_UART_CONSOLE_H */
