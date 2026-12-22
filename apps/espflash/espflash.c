@@ -13,7 +13,8 @@
  *               name it: esp8266 esp32 esp32s2 esp32s3 esp32c3 esp32c6 ...
  *     -p PORT   which UART the module is on (default 1; UART0 is the console and
  *               the io layer will not hand it out)
- *     -b BAUD   line rate for both ends (default 115200; keep them equal)
+ *     -b BAUD   the rate to try first (default 115200); when the module does not
+ *               answer at it, the rate it did take is looked for (find_rate)
  *     -a ADDR   flash offset, hex or decimal (default 0)
  *     -r G0 RST drive the module's GPIO0 and RST/EN to enter download mode
  *               automatically.  Omit it where those pins are not wired (the CYD)
@@ -39,7 +40,7 @@
 
 #include "esp8266/ag_espldr.h"
 
-AG_APP("ESPFLASH", "1.0", "argon", 0);
+AG_APP("ESPFLASH", "1.1", "argon", 0);
 
 /* ---- the chip table -------------------------------------------------- */
 
@@ -340,7 +341,7 @@ static void do_reset(int gpio0, int rst)
 
 /* ---- connect (SYNC handshake) ---------------------------------------- */
 
-static ag_err_t sync_once(void)
+static ag_err_t sync_wait(uint32_t wait_ms)
 {
     uint8_t payload[ESP_SYNC_PAYLOAD];
     ag_esp_sync_payload(payload, sizeof(payload));
@@ -353,9 +354,9 @@ static ag_err_t sync_once(void)
     }
 
     const uint32_t start = ag_millis();
-    while ((ag_millis() - start) < 200u) {
+    while ((ag_millis() - start) < wait_ms) {
         size_t flen = 0;
-        if (read_frame(100, &flen)) {
+        if (read_frame(wait_ms, &flen)) {
             ag_esp_resp_t r;
             if (ag_esp_resp_parse(s_rxframe, flen, &r) &&
                 r.op == ESP_CMD_SYNC) {
@@ -366,18 +367,100 @@ static ag_err_t sync_once(void)
     return -AG_ETIMEDOUT;
 }
 
+static ag_err_t set_rate(uint32_t baud)
+{
+    const ag_err_t e = g_ag_api->io->uart_config(s_port, baud, 8, 0, 1);
+    if (e == AG_OK) {
+        ag_delay(2);
+        flush_input();
+    }
+    return e;
+}
+
+/* Two tries: the first may land in the tail of what the last rate left. */
+static bool answers_at(uint32_t baud)
+{
+    if (set_rate(baud) != AG_OK) {
+        return false;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (sync_wait(60) == AG_OK) {
+            flush_input();
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * The rate the module's loader is really at.
+ *
+ * The ESP8266's ROM measures the line ONCE, from the first edges it sees after
+ * it starts, and keeps that until its power goes.  It measures roughly - 115200
+ * came out as 123000 three times in three, 7% off and too far to be heard -
+ * and it measures whatever is first: on a CYD whose pad driver polls the I2C
+ * bus on the same two pins it took the bus's clock and sat at 66000.  At 115200
+ * and nothing else, that module was "no answer" for ever, with good wires and
+ * the jumper on (22 Dec 2026).
+ *
+ * So: every rate from 38400 to 300000, 5% apart (a UART forgives about 4% each
+ * way), and from the one that answers out to both ends of what answers, to sit
+ * in the middle: a block of a kilobyte is less forgiving than a SYNC.
+ */
+#define RATE_LO 38400u
+#define RATE_HI 300000u
+
+static bool find_rate(void)
+{
+    uint32_t hit = 0;
+    for (uint32_t r = s_baud; hit == 0 && r <= RATE_HI; r += r / 20u) {
+        if (answers_at(r)) {
+            hit = r;
+        }
+        ag_heartbeat();
+    }
+    for (uint32_t r = s_baud - s_baud / 20u; hit == 0 && r >= RATE_LO;
+         r -= r / 20u) {
+        if (answers_at(r)) {
+            hit = r;
+        }
+        ag_heartbeat();
+    }
+    if (hit == 0) {
+        return false;
+    }
+
+    uint32_t lo = hit, hi = hit;
+    const uint32_t step = hit / 80u;
+    for (int i = 0; i < 8 && answers_at(hi + step); i++) {
+        hi += step;
+    }
+    for (int i = 0; i < 8 && answers_at(lo - step); i++) {
+        lo -= step;
+    }
+    s_baud = lo + (hi - lo) / 2u;
+    ag_heartbeat();
+    if (!answers_at(s_baud)) {
+        return false;
+    }
+    ag_printf("the module is at %u baud\n", (unsigned)s_baud);
+    return true;
+}
+
 static ag_err_t connect_rom(int attempts, int gpio0, int rst)
 {
     for (int a = 0; a < attempts; a++) {
         if (gpio0 >= 0 && rst >= 0) {
             do_reset(gpio0, rst);
         }
-        flush_input();
-        for (int i = 0; i < 7; i++) {
-            if (sync_once() == AG_OK) {
-                flush_input(); /* swallow the ROM's extra SYNC echoes */
-                return AG_OK;
+        (void)set_rate(s_baud);
+        for (int i = 0; i < 4; i++) {
+            if (sync_wait(100) == AG_OK) {
+                break; /* find_rate starts here, and finds the middle */
             }
+        }
+        if (find_rate()) {
+            return AG_OK;
         }
         ag_heartbeat();
         if (ag_kbhit()) {
@@ -409,6 +492,18 @@ static void say_download_mode(int gpio0, int rst)
     }
 }
 
+/* A round is every rate once, 5-6 s. */
+#define CONNECT_TRIES 4
+
+static void say_no_answer(ag_err_t e)
+{
+    ag_printf("no answer from the module at any rate: %s\n", ag_strerror(e));
+    ag_printf("- GPIO0 to GND when its power came on?\n");
+    ag_printf("- its TX to this board's RX, its RX to TX, GND to GND?\n");
+    ag_printf("- a driver on the same pins (CYD: the pad's)?  Reset this board,"
+              " drv unload SEGAPAD, and run this again\n");
+}
+
 /* ---- subcommands ----------------------------------------------------- */
 
 static int do_id(int gpio0, int rst)
@@ -418,9 +513,9 @@ static int do_id(int gpio0, int rst)
     }
     say_download_mode(gpio0, rst);
 
-    const ag_err_t c = connect_rom(gpio0 >= 0 ? 10 : 40, gpio0, rst);
+    const ag_err_t c = connect_rom(CONNECT_TRIES, gpio0, rst);
     if (c != AG_OK) {
-        ag_printf("no answer from the module: %s\n", ag_strerror(c));
+        say_no_answer(c);
         return 1;
     }
     ag_printf("connected\n");
@@ -468,11 +563,9 @@ static int do_write(const char *path, uint32_t addr, int gpio0, int rst)
     }
     say_download_mode(gpio0, rst);
 
-    const ag_err_t c = connect_rom(gpio0 >= 0 ? 10 : 40, gpio0, rst);
+    const ag_err_t c = connect_rom(CONNECT_TRIES, gpio0, rst);
     if (c != AG_OK) {
-        ag_printf("no answer from the module: %s\n", ag_strerror(c));
-        ag_printf("check the baud, that TX/RX are crossed, grounds tied,"
-                  " and that it really is in download mode.\n");
+        say_no_answer(c);
         ag_close(h);
         return 1;
     }
@@ -577,17 +670,18 @@ static int do_write(const char *path, uint32_t addr, int gpio0, int rst)
         return 0;
     }
 
-    /* FLASH_END payload int(not reboot); 0 reboots into the new image.  It may
-     * reset before its reply reaches us, so a timeout here is not a failure. */
+    /* FLASH_END payload int(not reboot); 0 reboots into the new image.  The
+     * ESP8266's ROM answers it with an error, or not at all, after every good
+     * write - and "input/output error" as the last line of a flashing that
+     * worked reads as a broken module.  Every block was acknowledged. */
     uint8_t end[4];
     ag_esp_put32(end, 0);
-    err = command(ESP_CMD_FLASH_END, end, 4, 0, 3000, NULL, status_len());
-    if (err == AG_OK || err == -AG_ETIMEDOUT) {
-        ag_printf("done - the module should be running the new firmware\n");
-        return 0;
+    (void)command(ESP_CMD_FLASH_END, end, 4, 0, 1000, NULL, status_len());
+    ag_printf("done: %u KB written, every block acknowledged\n",
+              (unsigned)((size + 1023u) / 1024u));
+    if (gpio0 < 0 || rst < 0) {
+        ag_printf("now take the jumper off GPIO0 and power-cycle the module\n");
     }
-    ag_printf("flash end reported %s; the data was written, but the module may "
-              "still be in the bootloader\n", ag_strerror(err));
     return 0;
 }
 
