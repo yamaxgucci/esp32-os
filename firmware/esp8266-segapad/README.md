@@ -47,7 +47,7 @@ driver, the bus and the keys into a program, but not how a real pad behaves.
 This builds in `D:\sp8266fw`, because the SDK cannot build from a path with a
 space in it. Flash from the CYD with `ESPFLASH.AXE`, the four images on the
 card (C: on a CYD has no room for them): GPIO0 to GND, power-cycle the CYD,
-then one command at a time, each after the one before has said `returned` -
+`drv unload SEGAPAD`, then one command at a time, each after the one before has said `returned` -
 two at once left the ESP8266's loader deaf until the next power-cycle:
 
 ```
@@ -60,9 +60,15 @@ run a:\espflash.axe write a:\pad.bin   -a 0x10000
 `pboot.bin`, `ppart.bin` and `pad.bin` are `build\bootloader\bootloader.bin`,
 `build\partition_table\partition-table.bin` and `build\segapad8266.bin`;
 `potad.bin` is 8 KB of 0xff, an empty OTA record, so the module boots the
-first slot. "flash end ... input/output error" after the last block is the
-ESP8266 loader's usual answer and the data is written. Then GPIO0 back to
-VCC and power-cycle the CYD again.
+first slot. Then GPIO0 back to VCC and power-cycle the CYD again. The shop's
+image is the four in one file, written at 0x0 in one command.
+
+`SEGAPAD.SYS` must be unloaded first: it polls I2C on the same two pins. If
+the module does not answer, press RST on the CYD and repeat both commands;
+leave the jumper and the wires. It takes ESPFLASH 1.1: the ESP8266's loader
+measures the line's rate once after power-on, and with the driver polling it
+took about 66000 instead of 115200, so ESPFLASH 1.0 never got an answer
+(22 December 2026). 1.1 looks for the rate itself.
 
 UART1 must receive on IO21 while flashing (`[uart1] rx = 21`). The board pack
 has it on IO35.
