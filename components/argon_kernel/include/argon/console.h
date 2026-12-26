@@ -157,6 +157,11 @@ void ag_console_detach(void *ctx);
 typedef int32_t (*ag_con_sink_fn)(void *ctx, const char *data, size_t len);
 void ag_console_redirect(ag_con_sink_fn sink, void *ctx);
 
+/* Whether what is written now goes into such a sink and not to a screen: a
+ * command that adds a line break for the prompt's sake must not add it to
+ * somebody's file. */
+bool ag_console_redirected(void);
+
 /*
  * While the shell is editing a line, it installs a redraw callback here.  Log
  * echo uses ag_console_write_log so a background message starts on a fresh row

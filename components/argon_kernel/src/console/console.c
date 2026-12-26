@@ -468,6 +468,16 @@ void ag_console_redirect(ag_con_sink_fn sink, void *ctx)
     ag_console_unlock();
 }
 
+bool ag_console_redirected(void)
+{
+    ag_con_sink_fn fn = NULL;
+    void          *ctx = NULL;
+    ag_console_lock();
+    const bool to_file = !ag_proc_out_sink(&fn, &ctx) && s_redirect != NULL;
+    ag_console_unlock();
+    return to_file;
+}
+
 void ag_console_set_live(ag_con_live_fn fn, void *ctx)
 {
     ag_console_lock();
@@ -544,9 +554,17 @@ void ag_console_write_log(const char *buf, size_t len)
         s_log_dropped++;
         return;
     }
+    /*
+     * A process's own sink takes its journal lines too - the loader's lines
+     * about a guest belong with the guest.  `command > file` does not: the
+     * file is the command's output, and the journal is not its output.  A
+     * line the flash driver logs once a second landed in the middle of
+     * `type a > b` and the copy was not a copy (26 Dec 2026).  It goes to the
+     * screen, where it would have gone without the `>`.
+     */
     ag_con_sink_fn sink = NULL;
     void          *sink_ctx = NULL;
-    if (sink_for_this_write(&sink, &sink_ctx)) {
+    if (ag_proc_out_sink(&sink, &sink_ctx)) {
         sink(sink_ctx, buf, len);
     } else if (s_live != NULL) {
         /*

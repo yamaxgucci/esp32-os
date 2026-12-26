@@ -295,7 +295,10 @@ int ag_cmd_type(int argc, char **argv)
         print_error(argv[1], n);
         return 1;
     }
-    ag_console_puts("\n");
+    /* For the prompt that follows; a file gets the bytes and nothing else. */
+    if (!ag_console_redirected()) {
+        ag_console_puts("\n");
+    }
     return 0;
 }
 
