@@ -35,6 +35,7 @@ set(ARGON_PORTABLE_SRCS
     "${ARGON_ROOT}/components/argon_kernel/src/core/cmdline.c"
     "${ARGON_ROOT}/components/argon_kernel/src/console/codepage.c"
     "${ARGON_ROOT}/components/argon_kernel/src/dev/hidrep.c"
+    "${ARGON_ROOT}/components/argon_port/idf/src/uac.c"
     "${ARGON_ROOT}/components/argon_kernel/src/console/screen.c"
     "${ARGON_ROOT}/components/argon_kernel/src/console/vtout.c"
     "${ARGON_ROOT}/components/argon_kernel/src/console/vtin.c"
@@ -153,6 +154,7 @@ add_executable(argon_tests
     test_licence.c
     test_codepage.c
     test_hidrep.c
+    test_uac.c
     test_probe.c
     test_cc.c
     test_draw.c

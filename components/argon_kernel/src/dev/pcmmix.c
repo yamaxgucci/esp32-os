@@ -4,7 +4,7 @@
  * Several apps may open this device at once.  Each open gets a private ring;
  * write() pushes interleaved s16 frames into that ring.  Whenever any client
  * has a full mix period, samples are summed (int32 → saturating s16) and
- * written to a single exclusive sink: pcmvirt if present, then pcmrem, then
+ * written to a single exclusive sink: pcmvirt if present, then pcmusb, pcmrem,
  * pcm0, else pcmnull.  Missing clients contribute silence for that period.
  *
  * Each of those is looked for HERE and then on the node next door, so a board
@@ -204,9 +204,12 @@ static void ring_clear(pcmmix_client_t *c)
  * machine whose amplifier is unsoldered is the only output there is - so it has
  * to come ahead of pcm0, which would otherwise win by existing and play to
  * nothing at all, indistinguishably from working.
+ *
+ * pcmusb is a sound card somebody has just plugged in (pcmusb.c), and nobody
+ * does that to go on listening to the amplifier.
  */
-static const char *const k_audio_prefer[] = {"pcmvirt", "pcmrem", "pcm0",
-                                             "pcmnull", NULL};
+static const char *const k_audio_prefer[] = {"pcmvirt", "pcmusb", "pcmrem",
+                                             "pcm0", "pcmnull", NULL};
 
 /*
  * HERE OR ON THE NODE NEXT DOOR, and the road back to that line was the whole

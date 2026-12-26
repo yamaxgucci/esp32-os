@@ -130,6 +130,41 @@ void     ag_port_usb_on_report(ag_port_usb_report_fn fn);
 size_t   ag_port_usb_arrival_bytes(void);
 void     ag_port_usb_on_descriptor(ag_port_usb_desc_fn fn);
 
+/*
+ * A USB sound card on the same host, for playing (USB Audio Class 1).
+ *
+ * It comes and goes with its plug: on_change is told, on the port's own task,
+ * and must not play from there.  open() takes the program's rate and finds the
+ * card's; a rate the card has not is changed on the way, so any from 8000 to
+ * 48000 plays.  write() takes 16-bit frames, one or two channels, and waits for
+ * room as the converter's does - up to a fifth of a second - so the card paces
+ * the program.  One thread at a time plays.  volume() is in dB, 0 the card's
+ * nominal, and is kept for a card plugged in later.
+ */
+typedef struct {
+    bool     present;
+    uint16_t vid, pid;
+    uint32_t rate_in, rate; /* the program's and the card's; rate 0: silent  */
+    uint32_t asked_mhz;     /* the card's clock as it reports it, in mHz     */
+    uint8_t  channels, bytes;
+    uint32_t frames;        /* played since it was plugged in                */
+    uint32_t dry;           /* times the sound ran out in its middle         */
+    uint32_t errors, skipped; /* transfers that failed, packets not sent     */
+    uint32_t feedbacks;     /* times it reported its clock                   */
+    bool     has_volume;
+    int      db;
+} ag_port_usbaudio_status_t;
+
+typedef void (*ag_port_usbaudio_fn)(bool present);
+
+void     ag_port_usbaudio_on_change(ag_port_usbaudio_fn fn);
+ag_err_t ag_port_usbaudio_open(uint32_t rate);
+void     ag_port_usbaudio_close(void);
+int32_t  ag_port_usbaudio_write(const int16_t *pcm, int32_t frames, uint32_t channels);
+int32_t  ag_port_usbaudio_space(void);
+void     ag_port_usbaudio_volume(int db);
+void     ag_port_usbaudio_status(ag_port_usbaudio_status_t *out);
+
 #endif /* AG_PORT_HAS_USB_HID */
 
 #endif /* ARGON_PORT_USB_H */

@@ -45,6 +45,8 @@
 #include "freertos/task.h"
 #include "usb/usb_host.h"
 
+#include "usbaudio_hw.h"
+
 static const char *TAG = "usb";
 
 /* HID class requests and the boot protocol value (USB HID 1.11, §7.2). */
@@ -876,6 +878,7 @@ static void cli_task(void *arg)
         const uint8_t addr = s_pending_new;
         if (addr != 0u) {
             s_pending_new = 0u;
+            s_ever_attached = true; /* a sound card is a device too: no restart under it */
             /*
              * The one line that separates "nothing is plugged in, or it is and
              * the bus never noticed" from "it was noticed and something after
@@ -1075,6 +1078,7 @@ ag_err_t ag_port_usb_start(void)
         (void)ag_port_usb_stop();
         return -AG_ENOMEM;
     }
+    ag_usbaudio_up();
     return AG_OK;
 }
 
@@ -1083,6 +1087,7 @@ ag_err_t ag_port_usb_stop(void)
     if (s_state == AG_USB_OFF) {
         return AG_OK;
     }
+    ag_usbaudio_down(); /* while the host still runs */
     s_running = false;
 
     if (s_dev != NULL) {

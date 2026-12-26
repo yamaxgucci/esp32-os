@@ -164,6 +164,12 @@ CONFIG_ARGON_USB_HOST=y
 # shared-VBUS current budget.
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
 
+# The host's 1 KB of packet memory, shared out for sound: a USB sound card
+# (/dev/pcmusb) takes 192 bytes and more every millisecond, and the default
+# split sends 128 at most.  What comes in may still be 128 bytes a packet,
+# twice what a keyboard, a mouse or a hub sends.
+CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT=y
+
 # USB host timing, tuned for a keyboard behind a passive hub on this board's OTG
 # port powered from the host PC.  The failure without these is an XFER error on
 # the first control transfer (usbh.c: "Dev 0 EP 0 Error", not STALL): the 5 V

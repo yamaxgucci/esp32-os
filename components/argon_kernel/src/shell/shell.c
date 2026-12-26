@@ -5875,9 +5875,51 @@ static int cmd_ble(int argc, char **argv)
 #endif /* AG_PORT_HAS_BT */
 
 #if AG_PORT_HAS_USB_HID
+/* The sound card, when there is one: what it plays and how well. */
+static void usb_sound(void)
+{
+    ag_port_usbaudio_status_t a;
+    ag_port_usbaudio_status(&a);
+    if (!a.present) {
+        return;
+    }
+    ag_console_printf("sound card %04x:%04x, %u channels of %u bits, ",
+                      a.vid, a.pid, (unsigned)a.channels,
+                      (unsigned)a.bytes * 8u);
+    if (a.rate != 0u) {
+        ag_console_printf("playing %u Hz at %u Hz\n", (unsigned)a.rate_in,
+                          (unsigned)a.rate);
+    } else {
+        ag_console_puts("silent\n");
+    }
+    ag_console_printf("  %u frames, ran dry %u times, %u errors, "
+                      "%u packets missed\n", (unsigned)a.frames,
+                      (unsigned)a.dry, (unsigned)a.errors,
+                      (unsigned)a.skipped);
+    if (a.feedbacks != 0u) {
+        ag_console_printf("  its clock: %u.%03u Hz (%u reports)\n",
+                          (unsigned)(a.asked_mhz / 1000u),
+                          (unsigned)(a.asked_mhz % 1000u),
+                          (unsigned)a.feedbacks);
+    }
+    if (a.has_volume) {
+        ag_console_printf("  volume %d dB (usb volume <dB>)\n", a.db);
+    }
+}
+
 static int cmd_usb(int argc, char **argv)
 {
     ag_port_usb_status_t st;
+
+    if (argc >= 3 && ag_path_icmp(argv[1], "volume") == 0) {
+        const int db = atoi(argv[2]);
+        if (db < -100 || db > 0) {
+            ag_console_puts("usage: usb volume <-100..0 dB>\n");
+            return 1;
+        }
+        ag_port_usbaudio_volume(db);
+        return 0;
+    }
 
     if (argc >= 2 && ag_path_icmp(argv[1], "off") == 0) {
         const size_t before = ag_port_mem_free(AG_MEM_FAST);
@@ -5910,7 +5952,7 @@ static int cmd_usb(int argc, char **argv)
         ag_console_puts("host off\n");
         break;
     case AG_USB_IDLE:
-        ag_console_puts("host up, nothing plugged in\n");
+        ag_console_puts("host up, no keyboard or mouse\n");
         break;
     case AG_USB_OPEN:
         /*
@@ -5951,6 +5993,7 @@ static int cmd_usb(int argc, char **argv)
     default:
         break;
     }
+    usb_sound();
     return 0;
 }
 #endif /* AG_PORT_HAS_USB_HID */
@@ -6858,7 +6901,7 @@ static const ag_command_t k_commands[] = {
 #endif
 #endif
 #if AG_PORT_HAS_USB_HID
-    {"usb", "[on|off]", "usb keyboard host", cmd_usb},
+    {"usb", "[on|off|volume <dB>]", "usb keyboard, mouse, sound card", cmd_usb},
 #endif
 #if AG_PORT_HAS_BT
     {"bt", "[on|off|scan|open <#|addr>|close|forget]", "bluetooth input", cmd_bt},

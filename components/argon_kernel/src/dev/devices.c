@@ -621,6 +621,7 @@ ag_err_t ag_devices_init(void)
      * the two tasks until asked (`usb on`).
      */
     if (ag_cfg_get_int(ag_sysconfig(), "usb.host", 1) != 0) {
+        (void)ag_pcmusb_init();
         const ag_err_t uerr = ag_port_usb_start();
         if (uerr != AG_OK) {
             ag_log(AG_LOG_WARN, "usb", "host did not start (%d)", (int)uerr);

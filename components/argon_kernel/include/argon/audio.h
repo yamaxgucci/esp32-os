@@ -15,6 +15,7 @@ extern "C" {
 ag_err_t ag_audio_init(void);
 ag_err_t ag_pcmmix_init(void); /* multi-open summing mixer → pcmvirt/pcm0/pcmnull */
 ag_err_t ag_pcmhw_init(void);  /* /dev/pcm0, when the port has an output */
+ag_err_t ag_pcmusb_init(void); /* /dev/pcmusb, while a USB sound card is in; only where the port has a USB host */
 /* Times /dev/pcm0 ran dry in the middle of a sound - each one a click - and
  * the longest of them in microseconds. */
 void ag_pcmhw_dry(uint32_t *times, uint32_t *longest_us);
