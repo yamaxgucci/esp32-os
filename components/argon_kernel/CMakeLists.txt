@@ -204,13 +204,20 @@ target_include_directories(${COMPONENT_LIB}
             "${CMAKE_CURRENT_LIST_DIR}/../../third_party/miniz")
 
 # Kernel unzip: no stdio, no archive writer (compressor stays in ZIP.AXE).
+#
+# tinfl_decompress under a name of our own: the ROM of the S3, C3, C6 and P4 has
+# a function of that name from an older miniz, their .rom.ld assigns the symbol
+# outright, and an assignment beats the object file.  The ROM one works on an
+# older, larger tinfl_decompressor and writes past the end of ours - the first
+# file with Huffman tables of its own stopped the machine (26 Dec 2026, S3 in
+# QEMU).  The first ESP32 only PROVIDEs it, so there ours was used all along.
 set_source_files_properties(
     "${CMAKE_CURRENT_LIST_DIR}/../../third_party/miniz/miniz.c"
     "${CMAKE_CURRENT_LIST_DIR}/../../third_party/miniz/miniz_tinfl.c"
     "${CMAKE_CURRENT_LIST_DIR}/../../third_party/miniz/miniz_zip.c"
     "${CMAKE_CURRENT_LIST_DIR}/src/shell/cmd_unzip.c"
     PROPERTIES COMPILE_DEFINITIONS
-        "MINIZ_NO_STDIO;MINIZ_NO_TIME;MINIZ_NO_DEFLATE_APIS")
+        "MINIZ_NO_STDIO;MINIZ_NO_TIME;MINIZ_NO_DEFLATE_APIS;tinfl_decompress=ag_tinfl_decompress")
 
 target_compile_options(${COMPONENT_LIB} PRIVATE
     -Wall -Wextra -Werror=implicit-function-declaration
