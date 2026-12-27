@@ -36,7 +36,7 @@
 AG_APP_SIZED("ESIM", "1.0", "argon", 0, 8 * 1024, 4 * 1024);
 
 #define DIR "C:\\ESIM"
-#ifdef MG_SMALL
+#if defined(MG_SMALL) || defined(ES_SMALL)
 #define BAND 8
 #else
 #define BAND 48 /* the statics are in external memory: fewer trips to the panel */

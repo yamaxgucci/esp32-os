@@ -116,7 +116,7 @@ class Board(Console):
 class Qemu(Console):
     wait = 6
 
-    def __init__(self, out, ident, ports, hands, chip, build):
+    def __init__(self, out, ident, ports, hands, chip, build, app=None):
         self.CON, self.MON = ports, ports + 1
         idf = os.environ.get("IDF_TOOLS_PATH", r"D:\Espressif\tools")
         self.exe = glob.glob(idf + r"\tools\qemu-xtensa\*\qemu\bin\qemu-system-xtensa.exe")[-1]
@@ -126,7 +126,7 @@ class Qemu(Console):
         table = "partitions_4mb.csv" if small else "partitions.csv"
         at = {l.split(",")[0]: int(l.split(",")[3], 0) for l in open(table) if l.count(",") > 3 and l[0] != "#"}
         cfg, img = os.path.join(out, "SYSTEM.CFG"), os.path.join(out, "sysfs.bin")
-        what = ["--add", ident + "=ESIM/IDENT.DAT", "--add", "build/apps/%s=ESIM.AXE" % ("ESIM32.AXE" if small else "ESIM.AXE")]
+        what = ["--add", ident + "=ESIM/IDENT.DAT", "--add", "%s=ESIM.AXE" % (app or "build/apps/ESIM" + ("32.AXE" if small else ".AXE"))]
         if hands:
             open(cfg, "w").write("[modules]\ndevice = c:\\drv\\kbdvirt.sys\ndevice = c:\\drv\\mousevirt.sys\n")
             what += ["--add", cfg + "=SYSTEM.CFG", "--add", "build/apps/KBDVIRT.SYS=drv/kbdvirt.sys", "--add", "build/apps/MOUSEVIRT.SYS=drv/mousevirt.sys"]
@@ -145,7 +145,7 @@ class Qemu(Console):
             self.machine[1] = "esp32s3,graphics=on" if hands else "esp32s3"
             self.machine += ["-m", "8M", "-global", "driver=ssi_psram,property=is_octal,value=true",
                              "-nic", "user,model=open_eth" + (f",hostfwd=tcp:127.0.0.1:{ports + 2}-:5560,hostfwd=tcp:127.0.0.1:{ports + 3}-:5561" if hands else "")]
-        self.q = None
+        self.q, self.seen = None, None
         self.reboot()
 
     def reboot(self):
@@ -166,9 +166,22 @@ class Qemu(Console):
             except OSError: time.sleep(.25)
         raise SystemExit("cannot reach QEMU on %d" % port)
 
-    def shot(self, name):
-        p = os.path.join(self.out, name + ".ppm").replace("\\", "/")
-        self.mon.sendall(f'screendump "{p}"\n'.encode()); time.sleep(1)
+    def look(self, name):
+        p = os.path.join(self.out, name + ".ppm")
+        self.mon.sendall('screendump "{}"\n'.format(p.replace("\\", "/")).encode()); self.heard(1)
+        return open(p, "rb").read()
+
+    def shot(self, name, sec=60):
+        """A panel with no window is brought up to date twice a second and the
+        guest waits for that at every rectangle: so the picture is taken when
+        it has become another one and is that no more."""
+        end = time.monotonic() + sec
+        while (now := self.look(name)) == self.seen and time.monotonic() < end: pass
+        while True:
+            self.heard(3)
+            was, now = now, self.look(name)
+            if was == now or time.monotonic() > end: break
+        self.seen = now
 
     def play(self, *what):
         """tools/inputplay.py, at this emulator's ports: another may hold the usual ones."""
@@ -364,7 +377,7 @@ def scenario(t):
 def pictures(t):
     at = t.at
     over = lambda: at.heard(30, rb"returned -?\d.*\\>")
-    at.link.write(b"esim\r"); at.heard(10); at.shot("1-empty")
+    at.look("start"); at.link.write(b"esim\r"); at.heard(25); at.shot("1-empty")
     at.play("key q"); over()
     for m in [A, B] + MORE: t.good(*t.get(m))
     ids = list(t.profiles())
@@ -408,6 +421,7 @@ def main():
     p.add_argument("--port", type=int, default=8017, help="the server's; the emulator takes the next four (default %(default)s)")
     p.add_argument("--chip", choices=("esp32s3", "esp32"), default="esp32s3", help="esp32: a build without external memory, `argon target esp32-cyd`, no screen")
     p.add_argument("--build", default="build", help="the build directory of the firmware (default %(default)s)")
+    p.add_argument("--app", help="another image of the program: the emulator's esp32 does not run code from flash, which is where ESIM32.AXE keeps it")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--only-shots", action="store_true")
     a = p.parse_args()
@@ -424,7 +438,7 @@ def main():
             try: socket.create_connection(("127.0.0.1", a.port), 1).close(); break
             except OSError: time.sleep(.5)
         else: raise SystemExit("the server did not start: " + os.path.join(out, "smdpp.log"))
-        at = Qemu(out, ident, a.port + 1, a.shots or a.only_shots, a.chip, os.path.abspath(a.build)) if a.qemu else HostCard(a.exec, out, ident) if a.exec else Board(a.serial, out)
+        at = Qemu(out, ident, a.port + 1, a.shots or a.only_shots, a.chip, os.path.abspath(a.build), a.app) if a.qemu else HostCard(a.exec, out, ident) if a.exec else Board(a.serial, out)
         t = Test(at, Between([f"{SERVER}=127.0.0.1:{a.port}"]), a.lpac, out)
         if not a.only_shots: scenario(t)
         if (a.shots or a.only_shots) and a.qemu: pictures(t)
