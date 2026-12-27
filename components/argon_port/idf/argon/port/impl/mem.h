@@ -111,6 +111,9 @@ void ag_port_twoend_take_rest(void);
 /* Allocations by the calling task stay for good until this is turned off:
  * place them with the long-lived (src/twoend_hw.c). */
 void ag_port_mem_keep(bool on);
+/* The bytes at that very address, for hardware that writes where it likes;
+ * NULL when any of them is in use.  Given back with ag_port_free. */
+void *ag_port_mem_take_at(uintptr_t at, size_t bytes);
 #endif
 
 #if CONFIG_ARGON_SMALL_ZONE_KB > 0

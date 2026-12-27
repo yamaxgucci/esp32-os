@@ -82,6 +82,7 @@ set(ARGON_KERNEL_SRCS
     "src/net/cluframe.c"
     "src/net/espnow.c"
     "src/net/wifimon.c"
+    "src/net/sdr.c"
     "src/net/netmsg.c"
     "src/net/netio.c"
     "src/net/spilink.c"

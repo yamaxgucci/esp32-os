@@ -354,13 +354,14 @@ menu "ArgonOS"
 
     config ARGON_SDR
         bool "...and can record raw samples from its own receiver (ESP32)"
-        depends on ARGON_NET_WIFI_MON && IDF_TARGET_ESP32
+        depends on ARGON_NET_WIFI && ARGON_HEAP_TWOEND && IDF_TARGET_ESP32
         default n
         help
-            The `sdr` command: snapshots of what the 2.4 GHz receiver's
-            converter saw, before any modem, through the chip's undocumented
-            test recorder.  Receive only.  It keeps 64 KB of internal memory
-            for good (0x3ffe8000-0x3fff8000), which no other build can spare.
+            api->sdr and the `sdr` command: snapshots of what the 2.4 GHz
+            receiver's converter saw, before any modem, through the chip's
+            undocumented test recorder.  Receive only.  Takes 32 KB at a
+            fixed address and the radio while somebody uses it, and nothing
+            otherwise.
 
     config ARGON_NET_WIFI_MON
         bool "...and can watch the air and inject raw frames"

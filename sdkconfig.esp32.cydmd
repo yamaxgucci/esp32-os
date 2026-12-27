@@ -26,3 +26,5 @@
 # the heap's functions in flash - each made the panel's present path slower
 # (the heap alone: 155 -> 270 us a row, 6 -> 3.4 pictures a second).
 CONFIG_ESP_PHY_IRAM_OPT=n
+
+CONFIG_ARGON_SDR=n

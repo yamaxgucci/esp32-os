@@ -53,3 +53,6 @@ CONFIG_BT_ENABLED=n
 # The shop's code never fits an arena this board can afford, so it always runs
 # from flash: the eight kilobytes are better spent on the heap.
 CONFIG_ARGON_APP_ARENA_KB=4
+
+# The receiver's raw samples, for WATERFAL.AXE.  Memory only while it runs.
+CONFIG_ARGON_SDR=y

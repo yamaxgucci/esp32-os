@@ -354,6 +354,14 @@
       "src": ["apps/gb/gb_main.c", "apps/common/libc/libc_shim.c"]
     },
 
+    {
+      "out": "WATERFAL.AXE", "group": "core", "gcc": "xtensa-esp32-elf-gcc",
+      "_note": "The 2.4 GHz band as a waterfall on a 320x240 screen; needs api->sdr, which only the original ESP32 has.",
+      "icon": "apps/waterfall/waterfall.icon",
+      "include": ["apps/common", "apps/common/libc"],
+      "cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin",
+      "src": ["apps/waterfall/waterfall.c", "apps/common/libc/libc_shim.c"]
+    },
     { "out": "GFXPIX.AXE", "group": "board", "src": ["apps/gfxpix/gfxpix.c"] },
     { "out": "OOPS.AXE", "group": "board", "src": ["apps/oops/oops.c"] },
 

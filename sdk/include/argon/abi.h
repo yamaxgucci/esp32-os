@@ -564,9 +564,13 @@ extern "C" {
  *      file through the console is text - each byte escaped into two and a
  *      half, decoded a key at a time, the line stopped by XOFF - and that was
  *      1.8 KB/s of an 11.5 KB/s line.  APPENDED past cursor_of_slot.
+ *
+ * 0.83 api->sdr (27 Dec 2026): snapshots of what the 2.4 GHz receiver's
+ *      converter saw, before any modem.  APPENDED past usbnet; NULL in every
+ *      build without CONFIG_ARGON_SDR.
  */
 #define AG_ABI_MAJOR 0u
-#define AG_ABI_MINOR 82u
+#define AG_ABI_MINOR 83u
 
 /* ------------------------------------------------------------------------ */
 /* Basic types                                                              */
@@ -713,6 +717,11 @@ enum ag_errno {
 #define AG_SINCE_82 AG__LATE(82)
 #else
 #define AG_SINCE_82
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 83
+#define AG_SINCE_83 AG__LATE(83)
+#else
+#define AG_SINCE_83
 #endif
 
 /*
@@ -3907,6 +3916,44 @@ typedef struct ag_wifi_api {
 } ag_wifi_api_t;
 
 /* ------------------------------------------------------------------------ */
+/* sdr - the receiver's raw samples (ABI 0.83)                              */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * What the converter behind the antenna saw, before any modem looked at it.
+ * Snapshots with gaps between them, not a stream, and receive only.
+ *
+ * One sample is one word: I in bits 0-9, Q in bits 10-19, both signed.  The
+ * original ESP32 hears the band mirrored: a signal x MHz above the channel's
+ * centre is at -x MHz in the samples.
+ */
+#define AG_SDR_MAX_SAMPLES 8188u
+
+static inline int32_t ag_sdr_i(uint32_t w) { return (int32_t)(w << 22) >> 22; }
+static inline int32_t ag_sdr_q(uint32_t w) { return (int32_t)(w << 12) >> 22; }
+
+typedef struct ag_sdr_api {
+    uint32_t size;
+
+    /*
+     * Take the receiver, centred on Wi-Fi channel 1..13 (2407 + 5 x channel
+     * MHz).  It needs the radio to itself and 32 KB at one of two addresses
+     * the chip dictates.  -AG_EBUSY: Wi-Fi is on, or another process has it.
+     * -AG_ENOMEM: something is in both places, or the radio's own ~35 KB are
+     * not there.  A process that ends gives it back.
+     */
+    ag_err_t (*start)(uint8_t channel);
+    /* Everything back: the radio off, the memory free. */
+    void (*stop)(void);
+
+    /*
+     * Record n samples (256..AG_SDR_MAX_SAMPLES) at msps = 80, 40 or 16
+     * million a second.  *iq is good until the next capture or stop.
+     */
+    ag_err_t (*capture)(uint32_t n, uint32_t msps, const uint32_t **iq);
+} ag_sdr_api_t;
+
+/* ------------------------------------------------------------------------ */
 /* cam - a DVP image sensor's frames (ABI 0.41)                             */
 /* ------------------------------------------------------------------------ */
 /*
@@ -4528,6 +4575,10 @@ typedef struct ag_api {
     /* ABI 0.80+: the board as a USB network card whose cable is its Wi-Fi.
      * NULL unless CONFIG_ARGON_USB_NET (off by default) - probe with AG_HAS. */
     const ag_usbnet_api_t *usbnet AG_SINCE_80;
+
+    /* ABI 0.83+: raw samples from the radio's receiver.  NULL unless
+     * CONFIG_ARGON_SDR (the original ESP32 only) - probe with AG_HAS. */
+    const ag_sdr_api_t *sdr AG_SINCE_83;
 } ag_api_t;
 /* ------------------------------------------------------------------------ */
 /* Executable image header                                                  */

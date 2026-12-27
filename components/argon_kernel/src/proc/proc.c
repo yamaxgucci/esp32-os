@@ -40,6 +40,7 @@
 #include "core/sysconfig.h"
 #include <argon/cfg.h>
 #include "console/uart_console.h"
+#include "net/sdr.h"
 #include "dev/io.h"
 #include "fs/storage.h"
 #include "proc/supervisor.h"
@@ -513,6 +514,9 @@ static void reap(proc_t *p)
     /* And the console's cable, if it had borrowed it (wire_open): without
      * this a killed program would leave the board with no console. */
     ag_uart_wire_proc_ended(p->pid);
+
+    /* And the receiver, with the 32 KB it records into. */
+    ag_sdr_proc_ended(p->pid);
 
     if (held > 0 || files > 0 || pins > 0) {
         ag_log(AG_LOG_INFO, "proc",

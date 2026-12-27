@@ -140,7 +140,7 @@ static void test_random(void)
     te_add_arena(&h, m1, sizeof(m1));
     te_add_arena(&h, m3, sizeof(m3));
     srand(20261029);
-    int bad_check = 0, bad_data = 0, bad_align = 0;
+    int bad_check = 0, bad_data = 0, bad_align = 0, placed = 0;
     for (long op = 0; op < 200000; op++) {
         const int i = rand() % LIVE;
         const int what = rand() % 10;
@@ -151,6 +151,13 @@ static void test_random(void)
                 const size_t al = (size_t)8 << (rand() % 6);
                 p = te_alloc_aligned(&h, al, n);
                 if (p != NULL && ((uintptr_t)p & (al - 1u))) bad_align++;
+            } else if (what == 1) {
+                /* anywhere at all: mostly in use, and then refused */
+                const uintptr_t at = h.arena[rand() % h.arenas].lo +
+                                     (uintptr_t)(rand() % (48 * 1024 / 4)) * 4u;
+                p = te_alloc_at(&h, at, n);
+                if (p != NULL && (uintptr_t)p != at) bad_align++;
+                placed += p != NULL;
             } else {
                 p = te_alloc(&h, n);
             }
@@ -187,12 +194,43 @@ static void test_random(void)
     AG_CHECK_INT(bad_check, 0);
     AG_CHECK_INT(bad_data, 0);
     AG_CHECK_INT(bad_align, 0);
+    AG_CHECK(placed > 100);
     AG_CHECK_INT(te_check(&h), 0);
     AG_CHECK(h.free_bytes == h.total);
 }
 
+/* The bytes asked for or nothing, and the heap as it was once they are back. */
+static void test_at(void)
+{
+    static uint32_t a[4096];
+    te_heap_t h;
+    memset(&h, 0, sizeof(h));
+    h.small_max = 128;
+    AG_CHECK(te_add_arena(&h, a, sizeof(a)));
+    const size_t    whole = te_largest(&h);
+    const uintptr_t at = (uintptr_t)a + 4096u;
+    void *p = te_alloc_at(&h, at, 8192);
+    AG_CHECK((uintptr_t)p == at);
+    AG_CHECK_INT(te_check(&h), 0);
+    AG_CHECK(te_alloc_at(&h, at + 4096u, 64) == NULL);      /* taken */
+    AG_CHECK(te_alloc_at(&h, at - 64u, 128) == NULL);       /* runs into it */
+    AG_CHECK(te_alloc_at(&h, at + 8192u, 8192) == NULL);    /* past the end */
+    AG_CHECK(te_alloc_at(&h, at + 1u, 64) == NULL);
+    te_free(&h, p);
+    AG_CHECK_INT(te_check(&h), 0);
+    AG_CHECK(te_largest(&h) == whole);
+    void *low = te_alloc(&h, 4000);                  /* ends short of it */
+    AG_CHECK((uintptr_t)te_alloc_at(&h, at, 8192) == at);
+    te_free(&h, low);
+    AG_CHECK_INT(te_check(&h), 0);
+    void *over = te_alloc(&h, 200);
+    AG_CHECK(over != NULL);
+    AG_CHECK_INT(te_check(&h), 0);
+}
+
 void run_twoend_tests(void)
 {
+    test_at();
     test_directions();
     test_random();
 }

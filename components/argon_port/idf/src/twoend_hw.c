@@ -129,6 +129,12 @@ void ag_port_mem_keep(bool on)
     s_keep_task = on ? xTaskGetCurrentTaskHandle() : NULL;
 }
 
+/* The bytes at `at` and no others: freed like any block. */
+void *ag_port_mem_take_at(uintptr_t at, size_t bytes)
+{
+    return s_on ? te_alloc_at(&s_heap, at, bytes) : NULL;
+}
+
 static inline IRAM_ATTR void *took(void *p, size_t size, uint32_t caps)
 {
 #if CONFIG_ARGON_HEAP_WHO

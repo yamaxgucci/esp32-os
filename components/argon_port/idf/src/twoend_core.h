@@ -246,6 +246,44 @@ static inline TE_IRAM void *te_alloc(te_heap_t *h, size_t size)
     return te_alloc_as(h, size, false);
 }
 
+/* `need` bytes of free block f from u on, u inside it: what is below u stays
+ * free in f's place.  The caller has seen that both sides fit. */
+static TE_IRAM void *te_carve_at(te_heap_t *h, te_free_t *f, uintptr_t u,
+                                 uint32_t need)
+{
+    const uintptr_t b = (uintptr_t)f;
+    if (u == b) return te_carve(h, f, need, false);
+    const uint32_t size = TE_SIZE(f->hdr);
+    const uint32_t lead = (uint32_t)(u - b);
+    const bool prev_used = (f->hdr & TE_PREV_USED) != 0;
+    f->hdr = lead | (prev_used ? TE_PREV_USED : 0u);
+    te_footer(b, lead);
+    te_free_t *g = (te_free_t *)u;
+    g->hdr = size - lead;                               /* prev: free */
+    te_footer(u, size - lead);
+    te_link_after(h, f, g);
+    return te_carve(h, g, need, false);
+}
+
+/* These very bytes, for hardware that writes at an address of its own; NULL
+ * when any of them is in use. */
+static TE_IRAM void *te_alloc_at(te_heap_t *h, uintptr_t at, size_t size)
+{
+    if ((at & 3u) != 0 || size == 0 || size > 0x7FFFFFF0u) return NULL;
+    const uint32_t  need = te_need(size);
+    const uintptr_t u = at - TE_HDR;
+    void *p = NULL;
+    TE_LOCK();
+    for (te_free_t *f = h->head; f && (uintptr_t)f <= u; f = f->next) {
+        const uintptr_t b = (uintptr_t)f;
+        if (u + need > b + TE_SIZE(f->hdr)) continue;
+        if (u == b || u - b >= TE_MIN) p = te_carve_at(h, f, u, need);
+        break;
+    }
+    TE_UNLOCK();
+    return p;
+}
+
 /* Aligned: from the bottom, the first free block with room for an aligned
  * start; the piece below it, if any, stays free. */
 static TE_IRAM void *te_alloc_aligned(te_heap_t *h, size_t align, size_t size)
@@ -262,17 +300,7 @@ static TE_IRAM void *te_alloc_aligned(te_heap_t *h, size_t align, size_t size)
         while (user - TE_HDR != b && user - TE_HDR - b < TE_MIN) user += align;
         const uintptr_t u = user - TE_HDR;
         if (u + need > b + size_f) continue;
-        if (u == b) { p = te_carve(h, f, need, false); break; }
-        /* the lead stays free in f's place; the rest is a block of its own */
-        const uint32_t lead = (uint32_t)(u - b);
-        const bool prev_used = (f->hdr & TE_PREV_USED) != 0;
-        f->hdr = lead | (prev_used ? TE_PREV_USED : 0u);
-        te_footer(b, lead);
-        te_free_t *g = (te_free_t *)u;
-        g->hdr = size_f - lead;                         /* prev: free */
-        te_footer(u, size_f - lead);
-        te_link_after(h, f, g);
-        p = te_carve(h, g, need, false);
+        p = te_carve_at(h, f, u, need);
         break;
     }
     TE_UNLOCK();

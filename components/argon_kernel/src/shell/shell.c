@@ -6848,7 +6848,7 @@ static const ag_command_t k_commands[] = {
      "board-to-board, no access point", cmd_espnow},
 #endif
 #if AG_PORT_HAS_SDR
-    {"sdr", "show [sec] | [channel] [shots] [80|40|16]", "the 2.4 GHz band as a waterfall",
+    {"sdr", "[channel] [shots] [80|40|16]", "the spectrum the receiver hears, as numbers",
      ag_cmd_sdr},
 #endif
 #if AG_PORT_HAS_WIFIMON

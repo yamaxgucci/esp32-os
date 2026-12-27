@@ -16,6 +16,7 @@
 #if defined(CONFIG_ARGON_NET_WIFI) && CONFIG_ARGON_NET_WIFI
 
 #include <argon/port/net.h>
+#include <argon/port/sdr.h>
 #include <argon/port/wifi.h>
 
 #include <string.h>
@@ -510,6 +511,10 @@ ag_err_t ag_port_wifi_start(void)
 {
     if (s_state != AG_WIFI_OFF) {
         return AG_OK;
+    }
+
+    if (ag_port_sdr_busy()) {
+        return -AG_EBUSY; /* the receiver is listening to the band itself */
     }
 
     s_sta_netif = esp_netif_create_default_wifi_sta();

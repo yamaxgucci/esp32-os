@@ -74,6 +74,7 @@
 #include "dev/io.h"
 #include "net/espnow.h"
 #include "net/wifimon.h"
+#include "net/sdr.h"
 
 #if defined(CONFIG_ARGON_ENABLE_NET) && CONFIG_ARGON_ENABLE_NET
 #include <argon/netprov.h>
@@ -2183,6 +2184,9 @@ static const ag_api_t k_api = {
     .wifimon = &k_wifimon,
 #else
     .wifimon = NULL,
+#endif
+#if AG_PORT_HAS_SDR
+    .sdr = &ag_sdr_api_table,
 #endif
 #if ARGON_API_HAS_WIFI
     .wifi = &k_wifi,
