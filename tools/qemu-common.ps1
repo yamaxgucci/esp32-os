@@ -603,7 +603,8 @@ function Get-QemuMachineArgs {
 # 5560 = MOUSEVIRT; 5561 = KBDVIRT / kbdvirt.py; 8765 = PHONE.SYS, which is
 # where a browser on this PC stands in for the phone.
 function Get-QemuNetArgs {
-    param([int]$HostPort = 5558, [int]$GuestPort = 5558, [switch]$Lan)
+    param([int]$HostPort = 5558, [int]$GuestPort = 5558, [switch]$Lan,
+          [int]$MidiPort = 5559)
     # Which address the forwards listen on.
     #
     # 127.0.0.1 by default, and that is not timidity: every one of these ports
@@ -619,8 +620,11 @@ function Get-QemuNetArgs {
     if ($HostPort -eq 5558 -and $GuestPort -eq 5558) {
         # 5558-5561: PCM / MIDI / mouse / kbd virt helpers.  2323->23: reach the
         # guest's telnet console from the host (CONFIG_ARGON_NET_TELNET).
+        # tools\miditest.ps1 moves MIDI's off 5559: a running adb server (the
+        # Android tools') greets every odd port from 5555 to 5585 looking for
+        # emulators, and on 27 Dec 2026 its greeting arrived as sixty notes.
         $ports = @(
-            @(5558, 5558), @(5559, 5559), @(5560, 5560), @(5561, 5561),
+            @(5558, 5558), @($MidiPort, 5559), @(5560, 5560), @(5561, 5561),
             @(5562, 5562), @(5563, 5563),
             @(2323, 23), @(2222, 22), @(8765, 8765), @(8080, 80)
         )

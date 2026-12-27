@@ -327,9 +327,9 @@ static void open_midivirt(void)
     if (!s_midi_want) {
         return;
     }
-    s_midi_fd = ag_dev_open("/dev/midivirt");
-    if (s_midi_fd >= 0) {
-        ag_printf("grain: MIDI-in = /dev/midivirt\n");
+    s_midi_fd = ag_dev_open("/dev/midi"); /* MIDIVIRT's keys as well */
+    if (s_midi_fd < 0) {
+        s_midi_fd = ag_dev_open("/dev/midivirt");
     }
 }
 
@@ -1143,6 +1143,7 @@ int ag_main(int argc, char **argv)
             break;
         }
         if (!ag_focused() && s_wav_until == 0u) {
+            pump_midivirt(); /* or it all comes at once on the way back */
             ag_heartbeat();
             ag_delay(50);
             ag_pcm_pace_start(&s_out);

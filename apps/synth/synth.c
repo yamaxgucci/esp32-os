@@ -80,9 +80,9 @@ static void apply_ir(int16_t *stereo, int32_t frames)
 
 static void open_midivirt(void)
 {
-    s_midi_fd = ag_dev_open("/dev/midivirt");
-    if (s_midi_fd >= 0) {
-        ag_printf("synth: MIDI-in = /dev/midivirt\n");
+    s_midi_fd = ag_dev_open("/dev/midi"); /* MIDIVIRT's keys as well */
+    if (s_midi_fd < 0) {
+        s_midi_fd = ag_dev_open("/dev/midivirt");
     }
 }
 

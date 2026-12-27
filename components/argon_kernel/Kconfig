@@ -654,6 +654,18 @@ menu "ArgonOS"
             gate is the board, and everything above the port is verified through
             USBHIDVIRT.SYS instead.
 
+    config ARGON_MIDI_IN
+        bool "/dev/midi: notes from musical keyboards"
+        # Where a keyboard can be received, and on the emulator's target, where
+        # MIDIVIRT.SYS stands in for one.
+        default y if ARGON_USB_HOST || ARGON_BLE_CENTRAL || IDF_TARGET_ESP32S3
+        default n
+        help
+            One device every musical keyboard plays into - USB, Bluetooth
+            (BLE-MIDI) and MIDIVIRT.SYS - so that a program opens it once and
+            need not know which there are.  `midi` in the shell tells what is
+            connected and finds a Bluetooth keyboard.
+
     config ARGON_USB_DEVICE_CDC
         bool "USB device: a picture pipe beside the keyboard"
         depends on ARGON_USB_DEVICE

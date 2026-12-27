@@ -50,6 +50,7 @@
 #endif
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
+#include "blemidi_hw.h"
 #include "nvs_flash.h"
 
 #define BLE_HID_SVC_UUID 0x1812
@@ -107,6 +108,11 @@ static bool wait_synced(void)
     }
     return ble_hs_synced();
 }
+
+#if !AG_PORT_HAS_BLE_CENTRAL
+static inline void ag_blemidi_up(void) {}
+static inline void ag_blemidi_yield(bool on) { (void)on; }
+#endif
 
 /* ---- the host task ----------------------------------------------------- */
 
@@ -436,6 +442,7 @@ ag_err_t ag_port_bt_start(void)
     esp_log_level_set("ESP_HIDH_NIMBLE", ESP_LOG_WARN);
 
     s_state = AG_BT_IDLE;
+    ag_blemidi_up();
     return AG_OK;
 }
 
@@ -454,6 +461,9 @@ ag_err_t ag_port_bt_stop(void)
         (void)esp_hidh_dev_close(s_dev);
         s_dev = NULL;
     }
+#if AG_PORT_HAS_BLE_CENTRAL
+    ag_blemidi_down();
+#endif
     (void)ble_gap_disc_cancel();
     if (s_hidh_ready) {
         (void)esp_hidh_deinit();
@@ -462,6 +472,9 @@ ag_err_t ag_port_bt_stop(void)
 
     /* Order matters and is the reverse of start: host, then controller. */
     (void)nimble_port_stop();
+#if AG_PORT_HAS_BLE_CENTRAL
+    ag_blemidi_ended();
+#endif
     (void)esp_nimble_deinit();
     (void)esp_bt_controller_disable();
     (void)esp_bt_controller_deinit();
@@ -524,10 +537,12 @@ ag_err_t ag_port_bt_scan(ag_port_bt_dev_t *out, uint32_t max, uint32_t *found,
     };
 
     s_state = AG_BT_SCANNING;
+    ag_blemidi_yield(true);
     const int rc = ble_gap_disc(own_addr_type, (int32_t)(seconds * 1000u),
                                 &params, gap_event, NULL);
     if (rc != 0) {
         s_state = AG_BT_IDLE;
+        ag_blemidi_yield(false);
         return -AG_EIO;
     }
 
@@ -543,6 +558,7 @@ ag_err_t ag_port_bt_scan(ag_port_bt_dev_t *out, uint32_t max, uint32_t *found,
     if (s_state == AG_BT_SCANNING) {
         s_state = AG_BT_IDLE;
     }
+    ag_blemidi_yield(false);
 
     lock();
     const uint32_t n = s_seen_n;
@@ -577,8 +593,10 @@ ag_err_t ag_port_bt_open(const uint8_t addr[6], int addr_type)
     memcpy(s_dev_addr, addr, sizeof(s_dev_addr));
 
     s_state = AG_BT_OPENING;
+    ag_blemidi_yield(true);
     esp_hidh_dev_t *dev =
         esp_hidh_dev_open(bda, ESP_HID_TRANSPORT_BLE, (uint8_t)addr_type);
+    ag_blemidi_yield(false);
     if (dev == NULL) {
         s_state = AG_BT_IDLE;
         return -AG_EIO;
@@ -771,10 +789,12 @@ ag_err_t ag_port_ble_scan(ag_port_ble_dev_t *out, uint32_t max, uint32_t *found,
     };
 
     s_state = AG_BT_SCANNING;
+    ag_blemidi_yield(true);
     const int rc = ble_gap_disc(own_addr_type, (int32_t)(seconds * 1000u),
                                 &params, gap_event_ble, NULL);
     if (rc != 0) {
         s_state = AG_BT_IDLE;
+        ag_blemidi_yield(false);
         return -AG_EIO;
     }
 
@@ -788,6 +808,7 @@ ag_err_t ag_port_ble_scan(ag_port_ble_dev_t *out, uint32_t max, uint32_t *found,
     if (s_state == AG_BT_SCANNING) {
         s_state = AG_BT_IDLE;
     }
+    ag_blemidi_yield(false);
 
     lock();
     const uint32_t n = s_ble_seen_n;
@@ -895,14 +916,20 @@ ag_err_t ag_port_ble_connect(const uint8_t addr[6], int addr_type,
 
     s_op_done = false;
     s_op_status = 0;
+    ag_blemidi_yield(true);
     const int rc =
         ble_gap_connect(own_addr_type, &peer, 30000, NULL, gatt_conn_cb, NULL);
     if (rc != 0) {
+        ag_blemidi_yield(false);
         return -AG_EIO;
     }
 
-    if (!wait_op(timeout_ms)) {
+    const bool answered = wait_op(timeout_ms);
+    if (!answered) {
         (void)ble_gap_conn_cancel();
+    }
+    ag_blemidi_yield(false);
+    if (!answered) {
         return -AG_ETIMEDOUT;
     }
     if (s_op_status != 0 || s_conn == BLE_CONN_NONE) {

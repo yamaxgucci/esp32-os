@@ -510,6 +510,7 @@ saved T:\data.bin
 | `mon [watch\|hop\|channel N\|filter\|tx <hex>\|deauth <bssid>\|beacon <ssid>]` | monitor-режим: слушать эфир и слать сырые 802.11 (по умолчанию выключен в сборке) |
 | `bt [on\|off\|scan\|open <#\|addr>\|close\|forget]` | BLE-клавиатура: подключить клавиатуру/мышь как ввод консоли |
 | `ble [scan\|connect <#\|addr>\|services\|read <h>\|write <h> <t>\|disconnect\|adv <name>\|midi [name]\|midi note <n>]` | общий BLE: смотреть эфир, подключаться к GATT, быть периферией и BLE-MIDI-устройством |
+| `midi [scan\|connect <#\|addr>\|forget\|listen [сек]\|note <n>]` | музыкальные клавиатуры, USB и Bluetooth: [09-midi-keyboard.md](09-midi-keyboard.md) |
 
 Приложение может быть BLE-MIDI-контроллером само — `MIDIPAD.AXE`, шесть
 сенсорных кнопок (см. [09-esp32-cyd.md](../09-esp32-cyd.md)).

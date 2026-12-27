@@ -26,6 +26,8 @@ param(
     # Live host folder as guest H: (UART1 ↔ tools/hostfsd.py on HostFsPort).
     [string]$HostFs = '',
     [int]$HostFsPort = 5557,
+    # Where this PC finds the guest's MIDIVIRT (see Get-QemuNetArgs).
+    [int]$MidiPort = 5559,
     # OpenEth + hostfwd (default on).  Windows connects to NetPort → guest.
     [switch]$NoNet,
     [int]$NetPort = 5558,
@@ -60,7 +62,7 @@ $efuse = Initialize-EfuseFile
 $qemuArgs = Get-QemuMachineArgs -EfusePath $efuse -PsramMb $Psram -Graphics:$Gfx
 
 if (-not $NoNet) {
-    $qemuArgs += Get-QemuNetArgs -HostPort $NetPort -GuestPort $NetPort -Lan:$Lan
+    $qemuArgs += Get-QemuNetArgs -HostPort $NetPort -GuestPort $NetPort -Lan:$Lan -MidiPort $MidiPort
     if ($Lan) {
         $lanIp = (Get-NetIPAddress -AddressFamily IPv4 |
                   Where-Object { $_.IPAddress -notlike '127.*' -and

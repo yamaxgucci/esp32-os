@@ -99,6 +99,8 @@ ArgonOS
                            WebSocket, wire format, HID reports (19 checks);
                            add `picture` to run the agent and check the screen
                            as well (`keep` leaves the emulator up)
+  argon miditest           a musical keyboard in QEMU: /dev/midi, then DX7,
+                           SYNTH and GRAIN played through MIDIVIRT.SYS
   python tools/netfixture.py serve   the same servers, to try things by hand
   argon check              local CI: host tests, firmware, apps, relocations
   argon remote CMD ...     run any argon command on the test PC with this
@@ -803,6 +805,13 @@ switch ($Command.ToLowerInvariant()) {
             }
         }
         & (Join-Path $PSScriptRoot 'kvmtest.ps1') @kvmArgs
+        exit $LASTEXITCODE
+    }
+
+    'miditest' {
+        # A musical keyboard in the emulator, over MIDIVIRT.SYS.  Outside
+        # `check` for the reason kvmtest is: it wants ports.
+        Invoke-Ps1 (Join-Path $PSScriptRoot 'miditest.ps1') $Rest
         exit $LASTEXITCODE
     }
 

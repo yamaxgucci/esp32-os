@@ -36,6 +36,8 @@ set(ARGON_PORTABLE_SRCS
     "${ARGON_ROOT}/components/argon_kernel/src/console/codepage.c"
     "${ARGON_ROOT}/components/argon_kernel/src/dev/hidrep.c"
     "${ARGON_ROOT}/components/argon_port/idf/src/uac.c"
+    "${ARGON_ROOT}/components/argon_port/idf/src/usbmidi_desc.c"
+    "${ARGON_ROOT}/components/argon_kernel/src/dev/midicore.c"
     "${ARGON_ROOT}/components/argon_kernel/src/console/screen.c"
     "${ARGON_ROOT}/components/argon_kernel/src/console/vtout.c"
     "${ARGON_ROOT}/components/argon_kernel/src/console/vtin.c"
@@ -171,6 +173,7 @@ add_executable(argon_tests
     test_codepage.c
     test_hidrep.c
     test_uac.c
+    test_midi.c
     test_probe.c
     test_cc.c
     test_draw.c
@@ -548,3 +551,18 @@ else()
 endif()
 target_compile_definitions(rdpaint_tests PRIVATE ARGON_NO_WTRACE)
 add_test(NAME rdpaint_tests COMMAND rdpaint_tests)
+
+# A USB MIDI keyboard's life in the port, on a scripted host library
+# (usb_stub/): the file that ships, #included.
+add_executable(usbmidi_tests
+    test_usbmidi.c
+    "${ARGON_ROOT}/components/argon_port/idf/src/usbmidi_desc.c")
+target_include_directories(usbmidi_tests BEFORE PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/usb_stub")
+target_include_directories(usbmidi_tests PRIVATE ${ARGON_INCLUDES})
+if(MSVC)
+    target_compile_definitions(usbmidi_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(usbmidi_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME usbmidi_tests COMMAND usbmidi_tests)

@@ -31,6 +31,7 @@
 #include <stdio.h>
 
 #include <argon/btinput.h>
+#include <argon/midi.h>
 #include <argon/usbinput.h>
 #include <argon/usbhid.h>
 #include <argon/port/bt.h>
@@ -605,6 +606,14 @@ ag_err_t ag_devices_init(void)
         return err;
     }
 
+#if defined(CONFIG_ARGON_MIDI_IN) && CONFIG_ARGON_MIDI_IN
+    /* Before the radio and the USB host, so that no keyboard comes unnoticed. */
+    err = ag_midi_init();
+    if (err != AG_OK) {
+        ag_log(AG_LOG_WARN, "midi", "no /dev/midi (%d)", (int)err);
+    }
+#endif
+
 #if !CONFIG_ARGON_HEAP_TWOEND
     /* Here, where they always were - see ag_devices_start_radios. */
     (void)ag_devices_start_radios();
@@ -670,6 +679,36 @@ ag_err_t ag_devices_init(void)
     ag_log(AG_LOG_INFO, "dev", "%u devices", (unsigned)ag_dev_count());
     return AG_OK;
 }
+
+#if AG_PORT_HAS_BT
+/*
+ * The keyboard `[bt] keyboard` names, opened on a task of its own.  Opening
+ * waits for the connection - thirty seconds when the keyboard is switched off
+ * or out of range - and until 27 Dec 2026 every such boot sat them out.
+ */
+static uint8_t s_bt_addr[6];
+static int     s_bt_type;
+
+static void bt_open_task(void *arg)
+{
+    (void)arg;
+    const ag_err_t err = ag_port_bt_open(s_bt_addr, s_bt_type);
+    if (err != AG_OK) {
+        ag_log(AG_LOG_WARN, "bt", "the keyboard did not answer (%d)", (int)err);
+    }
+    ag_port_task_delete(NULL);
+}
+
+static void bt_open_later(const uint8_t addr[6], int type)
+{
+    memcpy(s_bt_addr, addr, sizeof(s_bt_addr));
+    s_bt_type = type;
+    if (!ag_port_task_create(bt_open_task, "bt_open", 6144, NULL, 5,
+                             AG_PORT_ANY_CORE, 0, NULL)) {
+        ag_log(AG_LOG_WARN, "bt", "no memory to look for the keyboard");
+    }
+}
+#endif
 
 /*
  * The radios: Wi-Fi with its name on the network, and Bluetooth.  A boot
@@ -859,6 +898,11 @@ ag_err_t ag_devices_start_radios(void)
      * about a third of a second of boot and a hundred kilobytes while it runs.
      */
     const char *kbd = ag_cfg_get(ag_sysconfig(), "bt.keyboard", NULL);
+#if defined(CONFIG_ARGON_MIDI_IN) && CONFIG_ARGON_MIDI_IN
+    const bool  midi_kbd = ag_midi_ble_configured();
+#else
+    const bool  midi_kbd = false;
+#endif
     if (kbd != NULL && kbd[0] != '\0') {
         ag_powerctl_bus_needed();
         const ag_err_t bterr = ag_port_bt_start();
@@ -876,9 +920,8 @@ ag_err_t ag_devices_start_radios(void)
                 }
                 const int type =
                     (int)ag_cfg_get_int(ag_sysconfig(), "bt.type", 0);
-                if (ag_port_bt_open(addr, type) == AG_OK) {
-                    ag_log(AG_LOG_INFO, "bt", "looking for %s", kbd);
-                }
+                bt_open_later(addr, type);
+                ag_log(AG_LOG_INFO, "bt", "looking for %s", kbd);
             } else {
                 ag_log(AG_LOG_WARN, "bt", "bt.keyboard is not an address: %s",
                        kbd);
@@ -899,7 +942,8 @@ ag_err_t ag_devices_start_radios(void)
             (void)ag_btinput_init();
             ag_log(AG_LOG_INFO, "bt", "radio on ([bt] on)");
         }
-    } else if (ag_cfg_get_bool(ag_sysconfig(), "bt.release", false)) {
+    } else if (ag_cfg_get_bool(ag_sysconfig(), "bt.release", false) &&
+               !midi_kbd) {
         /*
          * A board that will not use Bluetooth can have the controller's memory
          * back - about sixty-four kilobytes it reserves whether or not anything
@@ -911,6 +955,11 @@ ag_err_t ag_devices_start_radios(void)
         ag_port_bt_mem_release();
         ag_log(AG_LOG_INFO, "bt", "controller memory released ([bt] release)");
     }
+#if defined(CONFIG_ARGON_MIDI_IN) && CONFIG_ARGON_MIDI_IN
+    if (midi_kbd) {
+        ag_midi_ble_boot();
+    }
+#endif
 #endif
 #if CONFIG_ARGON_HEAP_TWOEND
     ag_port_mem_keep(true);

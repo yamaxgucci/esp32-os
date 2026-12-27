@@ -75,7 +75,7 @@ Optional: `& $py tools\pcmplay.py --record build\dx7.wav`.
 | *(default)* / `mock` / `mute` / `pcmnull` | render → `/dev/pcmnull` |
 | `pcmvirt` / `net` / `tcp` | `/dev/pcmvirt` → `pcmplay.py` |
 | `audio` / `i2s` / `pcm0` | `/dev/pcm0` (future I2S `.SYS`) |
-| `midivirt` / `midi` | open `/dev/midivirt` (default: try) |
+| `midivirt` / `midi` | take notes from `/dev/midi`: USB, Bluetooth, MIDIVIRT (default) |
 | `nomidi` | skip MIDI-in device |
 | `nofx` | dry output (default; no FX buffers until first enable) |
 | `fx0` | same-core: render → delay/chorus/reverb → write |

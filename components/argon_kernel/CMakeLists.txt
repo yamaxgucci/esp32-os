@@ -46,6 +46,8 @@ set(ARGON_KERNEL_SRCS
     "src/dev/pcmmix.c"
     "src/dev/pcmhw.c"
     "src/dev/pcmusb.c"
+    "src/dev/midicore.c"
+    "src/dev/midiin.c"
     "src/dev/camera.c"
     "src/dev/draw.c"
     "src/dev/font8x16.c"
@@ -118,6 +120,7 @@ set(ARGON_KERNEL_SRCS
     "src/shell/cmd_sdr.c"
     "src/shell/cmd_net.c"
     "src/shell/cmd_link.c"
+    "src/shell/cmd_midi.c"
     # miniz (reader/inflate only — see third_party/miniz/README.md)
     "../../third_party/miniz/miniz.c"
     "../../third_party/miniz/miniz_tinfl.c"

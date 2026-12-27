@@ -13,6 +13,11 @@ on/off. Apps non-blocking `read()` packed 4-byte events:
 
 No client → `read` returns 0; the app never waits.
 
+Programs should open **`/dev/midi`** instead: the kernel's one MIDI input, same
+four bytes, with this driver's notes and those of USB and Bluetooth keyboards
+together (docs/sdk/02-api-reference.md). Open one of the two, not both: each
+event of this device goes to whoever reads it first.
+
 Canonical paths (mkaxe stages both):
 
 - `build/apps/MIDIVIRT.SYS`

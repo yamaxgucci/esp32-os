@@ -1,0 +1,1 @@
+#define AG_PORT_ANY_CORE 0

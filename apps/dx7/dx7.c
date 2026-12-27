@@ -576,12 +576,12 @@ static void open_midivirt(void)
     if (!s_midi_want || s_midi_fd >= 0) {
         return;
     }
-    s_midi_fd = ag_dev_open("/dev/midivirt");
+    /* Every keyboard there is, MIDIVIRT's among them; a kernel before 27 Dec
+     * 2026 has only that one. */
+    s_midi_fd = ag_dev_open("/dev/midi");
     if (s_midi_fd < 0) {
-        /* Quiet: driver may not be installed yet. */
-        return;
+        s_midi_fd = ag_dev_open("/dev/midivirt");
     }
-    ag_printf("dx7: MIDI-in = /dev/midivirt (host midikbd.py :5559)\n");
 }
 
 static void close_midivirt(void)

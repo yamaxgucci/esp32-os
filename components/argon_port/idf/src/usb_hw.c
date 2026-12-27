@@ -46,6 +46,7 @@
 #include "usb/usb_host.h"
 
 #include "usbaudio_hw.h"
+#include "usbmidi_hw.h"
 
 static const char *TAG = "usb";
 
@@ -886,6 +887,7 @@ static void cli_task(void *arg)
              * empty log sends you looking at the wrong half.
              */
             ESP_LOGI(TAG, "connect on address %u", addr);
+            ag_usbmidi_look(s_client, addr);
             attach(addr);
             arrival_said();
         }
@@ -1088,6 +1090,7 @@ ag_err_t ag_port_usb_stop(void)
         return AG_OK;
     }
     ag_usbaudio_down(); /* while the host still runs */
+    ag_usbmidi_down();
     s_running = false;
 
     if (s_dev != NULL) {

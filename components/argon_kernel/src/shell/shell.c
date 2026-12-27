@@ -40,6 +40,7 @@
 
 #include <argon/battery.h>
 #include <argon/btinput.h>
+#include <argon/midi.h>
 #include <argon/usbinput.h>
 #include <sys/time.h>
 #include <time.h>
@@ -81,6 +82,7 @@
 #include <argon/nodeps.h>
 
 #include "shell/cmd_link.h"
+#include "shell/cmd_midi.h"
 #include "shell/cmd_net.h"
 #include "shell/cmd_power.h"
 #include "shell/cmd_sdr.h"
@@ -3060,6 +3062,14 @@ static ag_err_t cfg_replace_section(const char *section, const char *body)
     }
     return cfg_commit(out, err);
 }
+
+#if AG_PORT_HAS_BLE_CENTRAL
+/* The Bluetooth musical keyboard (cmd_midi.c); NULL forgets it. */
+ag_err_t ag_shell_cfg_midi(const char *body)
+{
+    return cfg_replace_section("midi", body);
+}
+#endif
 #endif /* ARGON_SHELL_HAS_WIFI || AG_PORT_HAS_BT || AG_PORT_HAS_USB_HID || CONFIG_ARGON_NET_SSH */
 
 #if ARGON_SHELL_HAS_WIFI
@@ -6905,6 +6915,14 @@ static const ag_command_t k_commands[] = {
 #endif
 #if AG_PORT_HAS_BT
     {"bt", "[on|off|scan|open <#|addr>|close|forget]", "bluetooth input", cmd_bt},
+#endif
+#if defined(CONFIG_ARGON_MIDI_IN) && CONFIG_ARGON_MIDI_IN
+#if AG_PORT_HAS_BLE_CENTRAL
+    {"midi", "[scan|connect <#|addr>|forget|listen|note <n>]",
+     "musical keyboards", ag_cmd_midi},
+#else
+    {"midi", "[listen|note <n>]", "musical keyboards", ag_cmd_midi},
+#endif
 #endif
 #if AG_PORT_HAS_BLE_CENTRAL || AG_PORT_HAS_BLE_PERIPH
     {"ble", "[scan|connect|services|read|write|disconnect|adv <name>]",

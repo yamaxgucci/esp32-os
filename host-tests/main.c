@@ -29,6 +29,7 @@ void run_licence_tests(void);
 void run_codepage_tests(void);
 void run_hidrep_tests(void);
 void run_uac_tests(void);
+void run_midi_tests(void);
 void run_segapad_tests(void);
 void run_cardkb_tests(void);
 void run_euicc_tests(void);
@@ -83,6 +84,7 @@ int main(void)
     run_codepage_tests();
     run_hidrep_tests();
     run_uac_tests();
+    run_midi_tests();
     run_reslist_tests();
     run_arena_tests();
     run_twoend_tests();
