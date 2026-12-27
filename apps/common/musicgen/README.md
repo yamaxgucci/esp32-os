@@ -65,10 +65,14 @@ one megabyte.  Both have 20 bands of noise: 40 can be read, but in Lo-fi a turn
 then falls 24 ms behind and voices go.  The format is MGB4; a program and its
 bank go to a board together.
 
-A bank may be made with nothing in it but our own sounds and instruments
-measured from CC0 recordings (`"free":1` in the settings of `tools/bank.js`):
-that is the one to give away.  Any other, and any `MUSICGEN.VOX`, holds
-measurements of somebody else's recordings and is for oneself only.
+A bank may be made with nothing in it but our own sounds, synthesizer presets
+and instruments measured from CC0 recordings (`"free":1` in the settings of
+`tools/bank.js`): that is the one to give away.  Any other holds measurements of
+somebody else's recordings and is for oneself only.
+
+One sound the engine does not accept (`sound_ok` in `mg_bank.c`: shorter than
+8192 frames, for one) and the whole file is refused, and the parts quietly play
+presets.  `tools/bankcheck.py` of the browser version applies the same rules.
 
 ## Files
 

@@ -40,12 +40,12 @@
  * how to show a file where it lies in flash. */
 #ifdef MG_SMALL
 /* No external memory: everything comes from the internal kind, piece by piece. */
-AG_APP_SIZED("MUSICGEN", "1.3", "argon", 0, 8 * 1024, 4 * 1024);
+AG_APP_SIZED("MUSICGEN", "1.4", "argon", 0, 8 * 1024, 4 * 1024);
 #define PIECES 1
 #define BAND 8
 #define get(n) ag_malloc_caps(n, AG_MEM_FAST)
 #else
-AG_APP_SIZED("MUSICGEN", "1.3", "argon", 0, 10 * 1024, 768 * 1024);
+AG_APP_SIZED("MUSICGEN", "1.4", "argon", 0, 10 * 1024, 768 * 1024);
 #define PIECES 3 /* two may play at once, the third is for trying */
 #define BAND 16
 #define get(n) ag_malloc(n)

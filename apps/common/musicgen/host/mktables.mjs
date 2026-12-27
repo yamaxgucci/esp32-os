@@ -8,7 +8,7 @@ let o = top;
 for (const s of Object.values(STYLES)) for (const k of ['dark', 'minor', 'mid', 'light']) o += `static const char *const ${s.id}_${k}[] = {\n${s.progs[k].map(x => `    "${x}",\n`).join('')}};\n`;
 fs.writeFileSync(path.join(here, 'mg_progs.h'), o);
 
-export const USED = 'vats ping swell lab modoc desert necro whoosh voice flute reno cavern city glass junk bell ring pipe clang clank jupiter electric motor steam gust whistle sea waves'.split(' ');
+export const USED = 'vats ping swell lab modoc desert necro whoosh voice flute reno cavern city glass junk bell ring pipe clang clank jupiter electric motor steam gust sea waves'.split(' ');
 const F = 'w1 w2 mix fine mix3 semi3 semi sub noise fm fmr ring det wide drift md mdd mdb cut res fenv hp fg f1 f2 f3 fq fmv fmr2 a d s r fa fd fs pe pt vr vd cr cd tr td jr jd drv rev dly gain'.split(' ');
 const num = x => { let s = String(+(+x).toPrecision(5)); if (!/[.e]/.test(s)) s += '.0'; return s + 'f'; };
 o = top + `#define MGV_LIST ${USED.map(k => 'MGV_' + k.toUpperCase()).join(', ')}\n`;
