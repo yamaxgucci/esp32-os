@@ -76,8 +76,8 @@
  * round trips a reply costs.
  */
 #define HTTP_HDR_MAX 512
-#define HTTP_REQ_MAX 1024
 #define HTTP_BODY_BUF 1024
+#define HTTP_URL_MAX 288
 #define HTTP_CONNECT_MS 15000
 #define HTTP_MAX_REDIRECTS 4
 
@@ -122,9 +122,22 @@ typedef struct {
  * the same time.
  */
 typedef struct {
-    char    *hdr;  /* HTTP_HDR_MAX                                        */
-    uint8_t *body; /* HTTP_BODY_BUF                                       */
+    char    *hdr;  /* HTTP_HDR_MAX; once the header is parsed, the block
+                    * the body moves in                                   */
+    uint8_t *body; /* HTTP_BODY_BUF; the request first, then the reader's */
     void    *mem;
+
+    /*
+     * What used to be locals.  Under this code are a TLS handshake or FAT and
+     * the card's driver, and over it whatever stack the caller has - the
+     * CYD's prompt has 8 KB.  A second block and not a bigger first one: see
+     * above for what a board does with a request for more in one piece.
+     */
+    struct http_work {
+        ag_url_t       u;
+        ag_http_resp_t resp;
+        char           next[HTTP_URL_MAX]; /* "" unless redirected        */
+    } *w;
 } http_bufs_t;
 
 static bool bufs_alloc(http_bufs_t *b)
@@ -142,6 +155,12 @@ static bool bufs_alloc(http_bufs_t *b)
     if (b->mem == NULL) {
         return false;
     }
+    b->w = ag_port_alloc(sizeof(*b->w), AG_MEM_FAST | AG_MEM_BYTE);
+    if (b->w == NULL) {
+        ag_port_free(b->mem);
+        b->mem = NULL;
+        return false;
+    }
     b->hdr = (char *)b->mem;
     b->body = (uint8_t *)b->mem + HTTP_HDR_MAX;
     return true;
@@ -149,6 +168,8 @@ static bool bufs_alloc(http_bufs_t *b)
 
 static void bufs_free(http_bufs_t *b)
 {
+    ag_port_free(b->w);
+    b->w = NULL;
     ag_port_free(b->mem);
     b->mem = NULL;
 }
@@ -253,18 +274,17 @@ static ag_err_t write_all(ag_handle_t out, const uint8_t *data, size_t len)
 
 /*
  * Moves `want` bytes (or everything until the stream ends, when want is
- * UINT64_MAX) from the socket into the file.
+ * UINT64_MAX) from the socket into the file, through `block` (HTTP_HDR_MAX).
  */
-static ag_err_t pump(ag_netio_t *r, ag_handle_t out, uint64_t want,
-                     ag_progress_t *prog, uint64_t *total)
+static ag_err_t pump(ag_netio_t *r, uint8_t *block, ag_handle_t out,
+                     uint64_t want, ag_progress_t *prog, uint64_t *total)
 {
-    uint8_t  block[256];
     uint64_t moved = 0;
 
     /* `want` is this call's business; `total` is the transfer's, and the two
      * differ once a chunked body arrives in pieces. */
     while (want == UINT64_MAX || moved < want) {
-        size_t ask = sizeof(block);
+        size_t ask = HTTP_HDR_MAX;
         if (want != UINT64_MAX && (want - moved) < ask) {
             ask = (size_t)(want - moved);
         }
@@ -295,7 +315,7 @@ static ag_err_t pump(ag_netio_t *r, ag_handle_t out, uint64_t want,
 }
 
 /* A chunked body, decoded.  The framing is not part of the file. */
-static ag_err_t pump_chunked(ag_netio_t *r, ag_handle_t out,
+static ag_err_t pump_chunked(ag_netio_t *r, uint8_t *block, ag_handle_t out,
                              ag_progress_t *prog, uint64_t *total)
 {
     char line[64];
@@ -321,7 +341,7 @@ static ag_err_t pump_chunked(ag_netio_t *r, ag_handle_t out,
             return AG_OK; /* the last chunk; trailers, if any, are ignored */
         }
 
-        err = pump(r, out, size, prog, total);
+        err = pump(r, block, out, size, prog, total);
         if (err != AG_OK) {
             return err;
         }
@@ -416,12 +436,13 @@ static void conn_close(int fd, void *tls)
 }
 
 /*
- * One request.  Returns AG_OK with `next` empty when the exchange succeeded,
- * or AG_OK with `next` set when the server redirected.
+ * One request, to b->w->u.  Returns AG_OK with b->w->next empty when the
+ * exchange succeeded, or AG_OK with it set when the server redirected.
  */
-static ag_err_t request_once(const ag_url_t *u, const http_req_t *r,
-                             http_bufs_t *b, char *next, size_t next_len)
+static ag_err_t request_once(const http_req_t *r, http_bufs_t *b)
 {
+    const ag_url_t *u = &b->w->u;
+    char           *next = b->w->next;
     next[0] = '\0';
     const bool quiet = r->quiet;
 
@@ -446,7 +467,17 @@ static ag_err_t request_once(const ag_url_t *u, const http_req_t *r,
 #if AG_PORT_HAS_TLS
         /* esp_tls resolves, connects and does the handshake, verifying the peer
          * against the certificate bundle. */
-        tls = ag_port_tls_connect(u->host, u->port, HTTP_CONNECT_MS);
+        tls = ag_port_tls_connect(u->host, u->port, HTTP_CONNECT_MS, &err);
+        if (tls == NULL && err == -AG_ENOMEM) {
+            /* Internal memory, which is what runs out: a board whose TLS keeps
+             * its buffers in PSRAM (kvm, lcd28b) has megabytes of that. */
+            SAY(quiet, "not enough memory for https: it wants about 45 KB, 17 "
+                       "of them in one piece; %u KB free, largest piece %u KB\n",
+                (unsigned)(ag_port_mem_free(AG_MEM_FAST | AG_MEM_BYTE) / 1024u),
+                (unsigned)(ag_port_mem_largest(AG_MEM_FAST | AG_MEM_BYTE) /
+                           1024u));
+            return err;
+        }
         if (tls == NULL) {
             SAYS(quiet, "no answer (or the certificate did not check out)\n");
             return -AG_EIO;
@@ -472,8 +503,9 @@ static ag_err_t request_once(const ag_url_t *u, const http_req_t *r,
     }
     SAYS(quiet, "connected\n");
 
-    char req[HTTP_REQ_MAX];
-    err = build_request(u, r, req, sizeof(req));
+    /* In the reader's buffer, which is idle until the request has gone. */
+    char *req = (char *)b->body;
+    err = build_request(u, r, req, HTTP_BODY_BUF);
     if (err != AG_OK) {
         conn_close(fd, tls);
         return err;
@@ -535,20 +567,20 @@ static ag_err_t request_once(const ag_url_t *u, const http_req_t *r,
     }
     const size_t end = have;
 
-    ag_http_resp_t resp;
-    err = ag_http_parse_response(b->hdr, end, &resp);
+    ag_http_resp_t *resp = &b->w->resp;
+    err = ag_http_parse_response(b->hdr, end, resp);
     if (err != AG_OK) {
         SAYS(quiet, "this is not an HTTP server\n");
         conn_close(fd, tls);
         return err;
     }
     if (r->status != NULL) {
-        *r->status = resp.status;
+        *r->status = resp->status;
     }
 
-    if (resp.status >= 300 && resp.status < 400) {
-        SAY(quiet, "%d %s\n", resp.status, ag_http_status_text(resp.status));
-        err = redirect_url(u, resp.location, next, next_len);
+    if (resp->status >= 300 && resp->status < 400) {
+        SAY(quiet, "%d %s\n", resp->status, ag_http_status_text(resp->status));
+        err = redirect_url(u, resp->location, next, HTTP_URL_MAX);
         if (err != AG_OK) {
             SAYS(quiet, "...to somewhere this system cannot express\n");
         }
@@ -556,17 +588,17 @@ static ag_err_t request_once(const ag_url_t *u, const http_req_t *r,
         return err;
     }
 
-    if (resp.status < 200 || resp.status >= 300) {
-        const char *text = ag_http_status_text(resp.status);
-        SAY(quiet, "%d%s%s\n", resp.status, (text[0] != '\0') ? " " : "",
+    if (resp->status < 200 || resp->status >= 300) {
+        const char *text = ag_http_status_text(resp->status);
+        SAY(quiet, "%d%s%s\n", resp->status, (text[0] != '\0') ? " " : "",
             text);
         conn_close(fd, tls);
         /* Distinguishable, so that a script can tell "no such file" from "the
          * server is broken". */
-        if (resp.status == 404 || resp.status == 410) {
+        if (resp->status == 404 || resp->status == 410) {
             return -AG_ENOENT;
         }
-        if (resp.status == 401 || resp.status == 403) {
+        if (resp->status == 401 || resp->status == 403) {
             return -AG_EACCES;
         }
         return -AG_EIO;
@@ -590,27 +622,27 @@ static ag_err_t request_once(const ag_url_t *u, const http_req_t *r,
     }
 
     if (!quiet) {
-        if (resp.have_length) {
-            ag_console_printf("%d OK, %u bytes", resp.status,
-                              (unsigned)resp.length);
+        if (resp->have_length) {
+            ag_console_printf("%d OK, %u bytes", resp->status,
+                              (unsigned)resp->length);
         } else {
-            ag_console_printf("%d OK, length unknown", resp.status);
+            ag_console_printf("%d OK, length unknown", resp->status);
         }
-        if (resp.type[0] != '\0') {
-            ag_console_printf(", %s", resp.type);
+        if (resp->type[0] != '\0') {
+            ag_console_printf(", %s", resp->type);
         }
         ag_console_puts("\n");
     }
 
     ag_progress_t prog;
-    ag_progress_start(&prog, resp.have_length ? resp.length : 0);
+    ag_progress_start(&prog, resp->have_length ? resp->length : 0);
 
     uint64_t total = 0;
-    if (resp.chunked) {
-        err = pump_chunked(&rdr, out, &prog, &total);
+    if (resp->chunked) {
+        err = pump_chunked(&rdr, (uint8_t *)b->hdr, out, &prog, &total);
     } else {
-        err = pump(&rdr, out, resp.have_length ? resp.length : UINT64_MAX,
-                   &prog, &total);
+        err = pump(&rdr, (uint8_t *)b->hdr, out,
+                   resp->have_length ? resp->length : UINT64_MAX, &prog, &total);
     }
     if (!quiet) {
         ag_progress_done(&prog, total);
@@ -623,9 +655,9 @@ static ag_err_t request_once(const ag_url_t *u, const http_req_t *r,
 
     if (err == -AG_EINTR) {
         /* Named the way the operator typed it, not the way the VFS spells it. */
-        char shown[AG_PATH_MAX];
+        char *shown = b->hdr;
         if (r->dest != NULL) {
-            ag_shell_dos_path(r->dest, shown, sizeof(shown));
+            ag_shell_dos_path(r->dest, shown, HTTP_HDR_MAX);
         } else {
             shown[0] = '\0';
         }
@@ -637,9 +669,9 @@ static ag_err_t request_once(const ag_url_t *u, const http_req_t *r,
         SAY(quiet, "the transfer stopped after %u bytes\n", (unsigned)total);
         return err;
     }
-    if (resp.have_length && total != resp.length) {
+    if (resp->have_length && total != resp->length) {
         SAY(quiet, "short: %u of %u bytes\n", (unsigned)total,
-            (unsigned)resp.length);
+            (unsigned)resp->length);
         return -AG_EIO;
     }
     return AG_OK;
@@ -666,6 +698,9 @@ static ag_err_t http_run(const char *method, const char *url_text,
     if (body_len != 0u && body == NULL) {
         return -AG_EINVAL;
     }
+    if (strlen(url_text) >= HTTP_URL_MAX) {
+        return -AG_ERANGE;
+    }
     if (status != NULL) {
         *status = 0;
     }
@@ -686,17 +721,14 @@ static ag_err_t http_run(const char *method, const char *url_text,
         return -AG_ENOMEM;
     }
 
-    char     current[288];
-    ag_err_t err = AG_OK;
-    if ((size_t)snprintf(current, sizeof(current), "%s", url_text) >=
-        sizeof(current)) {
-        bufs_free(&bufs);
-        return -AG_ERANGE;
-    }
+    ag_url_t *u = &bufs.w->u;
+    char     *next = bufs.w->next;
+    ag_err_t  err = AG_OK;
 
+    /* What is asked for next: the caller's words, then where they led. */
+    const char *current = url_text;
     for (int hop = 0; hop <= HTTP_MAX_REDIRECTS; hop++) {
-        ag_url_t u;
-        err = ag_url_parse(current, &u);
+        err = ag_url_parse(current, u);
         if (err != AG_OK) {
             break;
         }
@@ -705,7 +737,7 @@ static ag_err_t http_run(const char *method, const char *url_text,
          * is not going to use them - and a fetch that answers 401 after being
          * given a password looks like a wrong password.
          */
-        if (u.user[0] != '\0') {
+        if (u->user[0] != '\0') {
             SAYS(quiet, "(the name and password in that URL are ignored: "
                         "http here has no login)\n");
         }
@@ -714,9 +746,9 @@ static ag_err_t http_run(const char *method, const char *url_text,
          * conversation.  https:// is fine when this build has TLS, and is the
          * common case now that servers redirect http to it.
          */
-        bool ok_scheme = (strcmp(u.scheme, "http") == 0);
+        bool ok_scheme = (strcmp(u->scheme, "http") == 0);
 #if AG_PORT_HAS_TLS
-        ok_scheme = ok_scheme || (strcmp(u.scheme, "https") == 0);
+        ok_scheme = ok_scheme || (strcmp(u->scheme, "https") == 0);
 #endif
         if (!ok_scheme) {
             SAY(quiet, "%s: not http%s\n", current,
@@ -725,8 +757,7 @@ static ag_err_t http_run(const char *method, const char *url_text,
             break;
         }
 
-        char next[288];
-        err = request_once(&u, &r, &bufs, next, sizeof(next));
+        err = request_once(&r, &bufs);
         if (err != AG_OK || next[0] == '\0') {
             break;
         }
@@ -748,7 +779,7 @@ static ag_err_t http_run(const char *method, const char *url_text,
             r.body_len = 0;
         }
         SAY(quiet, "-> %s\n", next);
-        memcpy(current, next, sizeof(current));
+        current = next; /* parsed before the next request clears it */
     }
 
     bufs_free(&bufs);

@@ -359,7 +359,7 @@ static ag_handle_t api_tls_connect(const char *host, uint16_t port,
         return (ag_handle_t)(-AG_EINVAL);
     }
 #if AG_PORT_HAS_TLS
-    return adopt_tls(ag_port_tls_connect(host, port, timeout_ms));
+    return adopt_tls(ag_port_tls_connect(host, port, timeout_ms, NULL));
 #else
     (void)port;
     (void)timeout_ms;

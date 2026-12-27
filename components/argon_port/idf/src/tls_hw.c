@@ -30,6 +30,16 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 
+#include "mbedtls/asn1.h"
+#include "mbedtls/bignum.h"
+#include "mbedtls/cipher.h"
+#include "mbedtls/dhm.h"
+#include "mbedtls/ecp.h"
+#include "mbedtls/md.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/ssl.h"
+#include "mbedtls/x509.h"
+
 struct ag_port_tls {
     esp_tls_t *tls;
     int        sockfd;
@@ -131,9 +141,37 @@ static void session_store(const char *host, uint16_t port, esp_tls_client_sessio
 }
 #endif /* CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS */
 
-ag_port_tls_t ag_port_tls_connect(const char *host, uint16_t port,
-                                  uint32_t timeout_ms)
+/*
+ * Whether a failed handshake failed for want of memory.  mbedTLS has a code
+ * for it per module, and a low one can come added to a high one.
+ */
+static bool out_of_memory(esp_err_t last, int tls_code)
 {
+    if (last == ESP_ERR_NO_MEM) {
+        return true;
+    }
+    const int code = (tls_code > 0) ? -tls_code : tls_code;
+    const int low = -((-code) & 0x7F);
+    const int high = code - low;
+    return low == MBEDTLS_ERR_MPI_ALLOC_FAILED ||
+           low == MBEDTLS_ERR_ASN1_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_SSL_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_X509_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_PK_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_ECP_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_DHM_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_MD_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_CIPHER_ALLOC_FAILED;
+}
+
+ag_port_tls_t ag_port_tls_connect(const char *host, uint16_t port,
+                                  uint32_t timeout_ms, ag_err_t *why)
+{
+    ag_err_t ignored;
+    if (why == NULL) {
+        why = &ignored;
+    }
+    *why = -AG_EIO;
     if (host == NULL || host[0] == '\0') {
         return NULL;
     }
@@ -143,12 +181,14 @@ ag_port_tls_t ag_port_tls_connect(const char *host, uint16_t port,
 
     struct ag_port_tls *h = calloc(1, sizeof(*h));
     if (h == NULL) {
+        *why = -AG_ENOMEM;
         return NULL;
     }
     h->sockfd = -1;
 
     h->tls = esp_tls_init();
     if (h->tls == NULL) {
+        *why = -AG_ENOMEM;
         free(h);
         return NULL;
     }
@@ -181,6 +221,9 @@ ag_port_tls_t ag_port_tls_connect(const char *host, uint16_t port,
         esp_err_t last = ESP_OK;
         if (esp_tls_get_error_handle(h->tls, &eh) == ESP_OK && eh != NULL) {
             last = esp_tls_get_and_clear_last_error(eh, &tls_code, &tls_flags);
+        }
+        if (out_of_memory(last, tls_code)) {
+            *why = -AG_ENOMEM;
         }
         ESP_LOGW("tls", "%s:%u failed: esp-tls 0x%x, mbedtls %d, flags 0x%x, "
                  "internal free %u largest %u", host, (unsigned)port,

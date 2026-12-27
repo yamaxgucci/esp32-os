@@ -111,7 +111,7 @@ static ag_err_t mq_open(mq_conn_t *c, const char *host, uint16_t port, bool tls)
 
     if (tls) {
 #if AG_PORT_HAS_TLS
-        c->tls = ag_port_tls_connect(host, port, MQTT_CONNECT_MS);
+        c->tls = ag_port_tls_connect(host, port, MQTT_CONNECT_MS, NULL);
         if (c->tls == NULL) {
             ag_console_puts("no answer (or the certificate did not check out)\n");
             return -AG_EIO;

@@ -11,7 +11,7 @@
  * What a port must supply, when AG_PORT_HAS_TLS is 1:
  *
  *   ag_port_tls_t ag_port_tls_connect(const char *host, uint16_t port,
- *                                     uint32_t timeout_ms)
+ *                                     uint32_t timeout_ms, ag_err_t *why)
  *   int32_t  ag_port_tls_recv_now(ag_port_tls_t, void *buf, size_t len)
  *   int32_t  ag_port_tls_send(ag_port_tls_t, const void *buf, size_t len)
  *   int      ag_port_tls_wait_readable(ag_port_tls_t, uint32_t timeout_ms)
@@ -21,7 +21,9 @@
  * Contract:
  * - connect() does the TCP connect and the TLS handshake, verifying the peer
  *   against the root bundle; NULL on any failure (name, connect, or a
- *   certificate that does not check out).  After it returns the connection is
+ *   certificate that does not check out).  `why`, which may be NULL, is then
+ *   -AG_ENOMEM when it was memory that ran out - a handshake wants tens of
+ *   kilobytes - and -AG_EIO for everything else.  After it returns the connection is
  *   non-blocking, like the plain port's sockets.
  * - recv_now(): >0 bytes, 0 at end of stream, -AG_EAGAIN when nothing is ready
  *   yet, other negative on error.  pending() is the decrypted bytes already
@@ -47,7 +49,7 @@
 typedef struct ag_port_tls *ag_port_tls_t; /* opaque connection handle */
 
 ag_port_tls_t ag_port_tls_connect(const char *host, uint16_t port,
-                                  uint32_t timeout_ms);
+                                  uint32_t timeout_ms, ag_err_t *why);
 int32_t ag_port_tls_recv_now(ag_port_tls_t tls, void *buf, size_t len);
 int32_t ag_port_tls_send(ag_port_tls_t tls, const void *buf, size_t len);
 int     ag_port_tls_wait_readable(ag_port_tls_t tls, uint32_t timeout_ms);

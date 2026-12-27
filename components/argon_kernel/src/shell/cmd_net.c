@@ -24,6 +24,7 @@
 #include <argon/vfs.h>
 
 #include <argon/netprov.h>
+#include <argon/port/mem.h>
 #include <argon/port/net.h>
 #include <argon/port/task.h>
 #include <argon/port/time.h>
@@ -186,26 +187,37 @@ int ag_cmd_net(int argc, char **argv)
  * "index.htm" when the URL names a directory, because a file has to be called
  * something and that is the name the same page has everywhere else.
  */
-static void name_from_url(const ag_url_t *u, char *out, size_t len)
+static void name_from_url(const ag_url_t *u, char out[AG_URL_PATH_MAX + 1])
 {
-    char path[AG_URL_PATH_MAX + 1];
-    snprintf(path, sizeof(path), "%s", u->path);
+    snprintf(out, AG_URL_PATH_MAX + 1, "%s", u->path);
 
-    char *q = strchr(path, '?');
+    char *q = strchr(out, '?');
     if (q != NULL) {
         *q = '\0';
     }
-    (void)ag_pct_decode(path);
+    (void)ag_pct_decode(out);
 
-    const char *slash = strrchr(path, '/');
-    const char *base = (slash != NULL) ? slash + 1 : path;
-
-    if (base[0] == '\0') {
-        snprintf(out, len, "index.htm");
-        return;
+    const char *slash = strrchr(out, '/');
+    if (slash != NULL) {
+        memmove(out, slash + 1, strlen(slash + 1) + 1u);
     }
-    snprintf(out, len, "%s", base);
+    if (out[0] == '\0') {
+        snprintf(out, AG_URL_PATH_MAX + 1, "index.htm");
+    }
 }
+
+/*
+ * What wget remembers while the transfer runs.  On the heap: under it are TLS,
+ * FAT and the card's driver, and the CYD's prompt has 8 KB for all of them.
+ */
+typedef struct {
+    ag_url_t u;
+    char     name[AG_URL_PATH_MAX + 1];
+    char     dest[AG_PATH_MAX];
+    char     tmp[AG_PATH_MAX];
+} wget_t;
+
+static int wget_run(wget_t *w, int argc, char **argv);
 
 int ag_cmd_wget(int argc, char **argv)
 {
@@ -220,8 +232,19 @@ int ag_cmd_wget(int argc, char **argv)
         return 1;
     }
 
-    ag_url_t       u;
-    const ag_err_t uerr = ag_url_parse(argv[1], &u);
+    wget_t *w = ag_port_alloc(sizeof(*w), AG_MEM_FAST | AG_MEM_BYTE);
+    if (w == NULL) {
+        ag_console_puts("not enough memory for a transfer\n");
+        return 1;
+    }
+    const int rc = wget_run(w, argc, argv);
+    ag_port_free(w);
+    return rc;
+}
+
+static int wget_run(wget_t *w, int argc, char **argv)
+{
+    const ag_err_t uerr = ag_url_parse(argv[1], &w->u);
     if (uerr == -AG_ENOTSUP) {
 #if AG_PORT_HAS_TLS
         ag_console_printf("%s: this system speaks http, https and ftp only\n",
@@ -240,41 +263,37 @@ int ag_cmd_wget(int argc, char **argv)
 
     /* Where the bytes go.  A directory as the destination means "in there
      * under the name the URL implies", which is what copy does too. */
-    char name[AG_URL_PATH_MAX + 1];
-    name_from_url(&u, name, sizeof(name));
+    name_from_url(&w->u, w->name);
 
-    char     dest[AG_PATH_MAX];
-    ag_err_t err = ag_path_resolve((argc > 2) ? argv[2] : name,
-                                   ag_shell_cwd(), dest, sizeof(dest));
+    ag_err_t err = ag_path_resolve((argc > 2) ? argv[2] : w->name,
+                                   ag_shell_cwd(), w->dest, sizeof(w->dest));
     if (err != AG_OK) {
-        ag_console_printf("%s: %s\n", (argc > 2) ? argv[2] : name,
+        ag_console_printf("%s: %s\n", (argc > 2) ? argv[2] : w->name,
                           strerr(err));
         return 1;
     }
 
     ag_stat_t st;
-    if (ag_vfs_stat(dest, NULL, &st) == AG_OK && (st.attr & AG_A_DIR) != 0) {
-        char joined[AG_PATH_MAX];
-        if (ag_path_join(dest, name, joined, sizeof(joined)) != AG_OK) {
+    if (ag_vfs_stat(w->dest, NULL, &st) == AG_OK && (st.attr & AG_A_DIR) != 0) {
+        if (ag_path_join(w->dest, w->name, w->tmp, sizeof(w->tmp)) != AG_OK) {
             ag_console_puts("that path is too long\n");
             return 1;
         }
-        snprintf(dest, sizeof(dest), "%s", joined);
+        snprintf(w->dest, sizeof(w->dest), "%s", w->tmp);
     }
 
-    if (strcmp(u.scheme, "ftp") == 0) {
-        err = ag_ftp_fetch(&u, dest);
+    if (strcmp(w->u.scheme, "ftp") == 0) {
+        err = ag_ftp_fetch(&w->u, w->dest);
     } else {
-        err = ag_http_fetch(argv[1], dest);
+        err = ag_http_fetch(argv[1], w->dest);
     }
 
     if (err != AG_OK) {
         return 1;
     }
 
-    char shown[AG_PATH_MAX];
-    ag_shell_dos_path(dest, shown, sizeof(shown));
-    ag_console_printf("saved %s\n", shown);
+    ag_shell_dos_path(w->dest, w->tmp, sizeof(w->tmp));
+    ag_console_printf("saved %s\n", w->tmp);
     return 0;
 }
 
