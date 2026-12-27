@@ -114,8 +114,6 @@ int main(int argc, char **argv)
     const eu_store_t st = {argv[1], f_read, f_write, f_size, f_remove, f_room};
     eu_random_source(fill);
     const int state = eu_card_init(&card, &st, EU_TEST_ROOT);
-    fprintf(stderr, "eucard: state %d, %u bytes\n", state,
-            (unsigned)sizeof(card));
     while ((ch = getchar()) != EOF) {
         uint32_t len, n = 0;
         if (eu_wire_feed(&rx, (uint8_t)ch, &len) == 0) {

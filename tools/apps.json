@@ -465,6 +465,22 @@
               "apps/common/libc/libc_shim.c"]
     },
     {
+      "out": "ESIM.AXE", "group": "core",
+      "_note": "a test eSIM card (eUICC, SGP.22) in software with a screen; the PC's end of its cable is tools/esim/bridge.py, the tests are host-tests/test_euicc.c and tools/esim/e2e.py; docs/20-esim.md",
+      "icon": "apps/esim/esim.icon",
+      "include": ["apps/common/libc", "apps/common/euicc", "apps/esim", "apps/musicgen", "third_party/p256-m"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin -DMUL64_IS_CONSTANT_TIME",
+      "src": ["apps/esim/esim.c", "apps/esim/es_ui.c", "apps/musicgen/mg_font.c", "apps/common/euicc/eu_tlv.c", "apps/common/euicc/eu_crypto.c", "apps/common/euicc/eu_x509.c", "apps/common/euicc/eu_card.c", "apps/common/euicc/eu_wire.c", "third_party/p256-m/p256-m.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
+      "out": "ESIM32.AXE", "group": "board", "gcc": "xtensa-esp32-elf-gcc", "arena": true, "split_hot": true,
+      "_note": "the same for a plain ESP32 without external memory (the CYD): fonts and constants stay in flash",
+      "icon": "apps/esim/esim.icon",
+      "include": ["apps/common/libc", "apps/common/euicc", "apps/esim", "apps/musicgen", "third_party/p256-m"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin -DMUL64_IS_CONSTANT_TIME -DMG_SMALL",
+      "src": ["apps/esim/esim.c", "apps/esim/es_ui.c", "apps/musicgen/mg_font.c", "apps/common/euicc/eu_tlv.c", "apps/common/euicc/eu_crypto.c", "apps/common/euicc/eu_x509.c", "apps/common/euicc/eu_card.c", "apps/common/euicc/eu_wire.c", "third_party/p256-m/p256-m.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
       "out": "MUSICGEN.AXE", "group": "core", "arena": true, "split_hot": true,
       "hot_src": ["mg_synth.c", "mg_live_run.c"],
       "_note": "composes and plays music on a 320x240 screen; notes checked against the browser version by apps/common/musicgen/host/compare.mjs",
