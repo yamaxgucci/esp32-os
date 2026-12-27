@@ -8,8 +8,8 @@ LINK is one of
                           and `argon apps --only ESIM.AXE KBDVIRT.SYS MOUSEVIRT.SYS`
     --exec EUCARD         the card as a program here (tools/esim/eucard.c)
     --serial COM16        a board with ESIM.AXE and C:\\ESIM\\IDENT.DAT on it.  ITS
-                          PROFILES ARE DELETED FIRST.  Nothing resets the board;
-                          a new start of the program stands for a new start.
+                          PROFILES ARE DELETED FIRST.  The board is reset three
+                          times by its RTS line, once in a download.
 
 PYSIM is a checkout of https://github.com/osmocom/pysim whose Python (--python)
 has its requirements; its server is started here, on 127.0.0.1 only, with the
@@ -94,6 +94,7 @@ class Console:
         while time.monotonic() < end:
             got += self.link.read(.2)
             if until and re.search(until, got, re.S): break
+        if isinstance(self, Board): self.log.write(got); self.log.flush()
         return got
 
     def shell(self, command, until, sec=60):
@@ -103,13 +104,26 @@ class Console:
         return self.heard(sec, until).decode("utf8", "replace")
 
 
+def no_colours(b): return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+
+
 class Board(Console):
     screen, wait = None, 6
 
     def __init__(self, port, out):
         self.link, self.log = Serial(port, 115200), open(os.path.join(out, "console.log"), "wb")
 
-    def reboot(self): self.leave()
+    def reboot(self):
+        """The chip's reset line: whatever it was doing, it does not finish."""
+        self.card = None
+        self.link.s.rts = True; time.sleep(.1); self.link.s.rts = False
+        said = self.heard(12)
+        for _ in range(5): # AUTOEXEC may have opened the file manager: F10 leaves it
+            if re.search(rb"\\>\s*$", no_colours(said)): return
+            self.link.write(b"\x1b[21~")
+            said = self.heard(3)
+        raise SystemExit("no prompt from the board: " + repr(said[-300:]))
+
     def close(self): self.leave(); self.link.close()
 
 
@@ -347,7 +361,7 @@ def scenario(t):
         t.ok("  and nothing changed on the card", t.profiles() == have)
         t.run("notification", "process", "-a", "-r")
 
-    if isinstance(at, Qemu): # the power goes in the middle of a download
+    if not isinstance(at, HostCard): # the power goes in the middle of a download
         class Gone(Exception): pass
         plain, count = Card.apdu, [0]
         def apdu(self, command):
