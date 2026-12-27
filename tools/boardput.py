@@ -31,10 +31,16 @@ except ImportError:
     sys.exit("boardput: pyserial is missing.  Run this with the IDF python "
              "(argon env), which has it because esptool needs it.")
 
-# The shell's line editor takes AG_LINE_MAX (256) including the newline, and it
-# echoes what it is given.  96 bytes of payload is 192 characters of hex, which
-# leaves room and keeps each line one comfortable write.
-PER_LINE = 96
+# Shorter than the console's queue of key events, which holds 64
+# (AG_CON_EVENT_QUEUE in console.c): a line goes out in one write, and while
+# recv is busy writing the flash nobody takes keys, so what is over the queue is
+# gone without a word.  24 bytes are 48 characters of hex and the end of line.
+#
+# It was 96, chosen for the line editor's limit (AG_LINE_MAX, 256): 194
+# characters at once.  On the CYD, 27 Dec 2026, a file of 63080 bytes then
+# arrived as 63074, 63069 and 63069 in three attempts; in lines of 24 it arrived
+# whole the first time.
+PER_LINE = 24
 
 
 def drain(ser, seconds=0.3):
@@ -222,7 +228,7 @@ def over_serial(port, baud, dst, data):
                 sys.exit("boardput: no echo after %d bytes - the board stopped "
                          "reading" % sent)
             sent += min(PER_LINE, len(data) - i)
-            if (i // PER_LINE) % 512 == 0:
+            if (i // PER_LINE) % 512 == 0: # every 12 KB
                 el = time.time() - t0
                 rate = sent / el / 1024.0 if el > 0 else 0
                 print("  %d/%d bytes, %.1f KB/s" % (sent, len(data), rate),
