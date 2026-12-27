@@ -49,6 +49,11 @@
 > S3-CAM `[audio] fitted = no`), ЦАП CYD идёт по кругу из кольца, без
 > щелчков. NODELINK/LINKSPI на C: плат надо перезаписать. Открытое —
 > [`plans/cluster-open.md`](plans/cluster-open.md).
+>
+> **27 декабря 2026 — ABI 0.84, ветка `claude/esim-ddb13a`:** `ESIM.AXE`,
+> тестовая карта eSIM (eUICC, SGP.22): `lpac` с ПК загружает в неё профили
+> по кабелю консоли. Из ОС ей понадобился `crypto->random`. Сетей операторов
+> она не знает и знать не будет. Описание — [`20-esim.md`](20-esim.md).
 
 ## Что это
 

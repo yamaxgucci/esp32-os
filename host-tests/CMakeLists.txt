@@ -100,6 +100,10 @@ set(ARGON_EUICC_SRCS
     "${ARGON_ROOT}/apps/common/euicc/eu_card.c"
     "${ARGON_ROOT}/apps/common/euicc/eu_wire.c"
     "${ARGON_ROOT}/third_party/p256-m/p256-m.c")
+# A thousand signatures at -O0 are a minute and a half on the test PC.
+set_property(SOURCE "${ARGON_ROOT}/third_party/p256-m/p256-m.c"
+             "${ARGON_ROOT}/apps/common/euicc/eu_crypto.c"
+             APPEND PROPERTY COMPILE_OPTIONS -O2)
 set_source_files_properties("${ARGON_ROOT}/third_party/p256-m/p256-m.c"
     PROPERTIES COMPILE_DEFINITIONS MUL64_IS_CONSTANT_TIME)
 

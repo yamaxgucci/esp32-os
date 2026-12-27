@@ -1589,7 +1589,6 @@ static bool segment(eu_card_t *c, uint8_t *seg, uint32_t head, uint32_t len,
         }
         s->crc = crc32(s->crc, d, n);
         s->size += n;
-        c->changes++;
         break;
     }
     }
@@ -1643,7 +1642,6 @@ static void f_load(eu_card_t *c)
         const uint8_t *q = p + (h > 0 ? h : 0);
         eu_tlv_t       t;
         s->state = EU_S_LOADING;
-        c->changes++;
         if (h <= 0 || eu_tlv_next(&q, end, &t) != 1 || t.tag != 0xBF23) {
             fail(c, B_CHANNEL, R_INPUT);
             return;

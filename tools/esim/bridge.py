@@ -102,9 +102,10 @@ class CardError(Exception): pass
 
 
 class Card:
-    def __init__(self, link, wait=20):
+    def __init__(self, link, wait=6):
         self.link, self.wait, self.seq, self.buf = link, wait, 0, b""
         self.apdus = self.again = 0
+        self.times = [] # what each APDU took, wire and card
 
     def _frame(self, kind, seq, until):
         while True:
@@ -125,7 +126,9 @@ class Card:
             if left <= 0: return None
             self.buf += self.link.read(min(left, .5))
 
-    def ask(self, kind, payload=b"", wait=None, tries=3):
+    def ask(self, kind, payload=b"", wait=None, tries=10):
+        """Asking again is free: the card repeats its answer and does nothing
+        twice.  So a frame the line spoilt costs `wait` and not the download."""
         self.seq = self.seq % 255 + 1
         body = kind.encode() + bytes([self.seq]) + struct.pack("<H", len(payload)) + payload
         frame = b"eu" + body + struct.pack("<H", crc16(body))
@@ -141,22 +144,32 @@ class Card:
         if command:
             self.link.read(.2)
             self.link.write(command.encode() + b"\r")
+            # Not a frame before the program has the cable: until then they are
+            # keys pressed, and one of them may be the key that ends it.
+            said, end = b"", time.monotonic() + 120
+            while b"the card's now" not in said and time.monotonic() < end:
+                said += self.link.read(.2)
+                if b"Bad command" in said or b"esim: the cable cannot" in said: raise CardError(said.decode("utf8", "replace")[-300:])
+            if b"the card's now" not in said: raise CardError("the card program did not start: " + said.decode("utf8", "replace")[-300:])
+            time.sleep(.3)
         for _ in range(60):
             try: return self.hello(1, 1)
             except CardError: pass
         raise CardError("the card program did not start")
 
-    def hello(self, wait=None, tries=3):
+    def hello(self, wait=None, tries=10):
         h = self.ask("H", wait=wait, tries=tries)
         self.state, self.eid = h[1], h[2:18].hex()
         return h
 
     def reset(self): self.ask("R")
-    def quit(self): self.ask("Q", wait=3)
+    def quit(self): self.ask("Q", wait=3, tries=3)
 
     def apdu(self, command):
         self.apdus += 1
+        t = time.monotonic()
         r = self.ask("A", command)
+        self.times.append((time.monotonic() - t, command[:5].hex() + " -> %d" % len(r)))
         if len(r) < 2: raise CardError("the card is not ready")
         return r
 

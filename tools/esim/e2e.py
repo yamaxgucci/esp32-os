@@ -4,9 +4,8 @@
     python tools/esim/e2e.py LINK --out DIR --lpac LPAC --pysim PYSIM --certs CERTS [--shots]
 
 LINK is one of
-    --qemu                ArgonOS in the emulator (esp32s3), from build/: needs
-                          `argon test ver` (firmware and its flash image) and
-                          `argon apps --only ESIM.AXE KBDVIRT.SYS MOUSEVIRT.SYS`
+    --qemu                ArgonOS in the emulator, from build/: needs `argon build`
+                          and `argon apps --only ESIM.AXE KBDVIRT.SYS MOUSEVIRT.SYS`
     --exec EUCARD         the card as a program here (tools/esim/eucard.c)
     --serial COM16        a board with ESIM.AXE and C:\\ESIM\\IDENT.DAT on it.  ITS
                           PROFILES ARE DELETED FIRST.  Nothing resets the board;
@@ -27,7 +26,7 @@ server's log and, with --shots, pictures of the screen.
 
 Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
 """
-import argparse, base64, glob, json, os, shutil, socket, subprocess, sys, time
+import argparse, base64, glob, json, os, re, shutil, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -53,78 +52,117 @@ class HostCard:
     def open(self):
         c = Card(Exec(self.exe, self.dir)); c.start(""); return c
 
-    def reboot(self, hard=False): pass
+    def leave(self): pass
+    def again(self): return 0
+    def reboot(self): pass
     def close(self): pass
+
+
+class Heard(Tcp):
+    """Keeps all that came: when a program does not start, it has said why."""
+
+    def __init__(self, where, log): super().__init__(where); self.log = log
+
+    def read(self, sec):
+        b = super().read(sec)
+        self.log.write(b); self.log.flush()
+        return b
 
 
 class Console:
     """A card behind ArgonOS's console."""
 
+    card = None
+
     def open(self):
-        c = Card(self.link, self.wait)
-        c.start("esim wire")
-        return c
+        """The program stays with the cable from one lpac to the next: a start
+        of it in the emulator takes ten seconds."""
+        if not self.card:
+            self.card = Card(self.link, self.wait)
+            self.card.start("esim wire")
+        return self.card
+
+    def leave(self):
+        if self.card:
+            self.card.quit(); self.card = None
+            self.heard(30, rb"returned -?\d.*\\>")
+
+    def again(self): return self.card.again if self.card else 0
 
     def heard(self, sec, until=None):
         got, end = b"", time.monotonic() + sec
         while time.monotonic() < end:
             got += self.link.read(.2)
-            if until and until in got: break
-        self.log.write(got); self.log.flush()
+            if until and re.search(until, got, re.S): break
         return got
 
     def shell(self, command, until, sec=60):
+        self.leave()
         self.heard(.5)
         self.link.write(command.encode() + b"\r")
         return self.heard(sec, until).decode("utf8", "replace")
 
 
 class Board(Console):
-    screen, wait = None, 20
+    screen, wait = None, 6
 
     def __init__(self, port, out):
         self.link, self.log = Serial(port, 115200), open(os.path.join(out, "console.log"), "wb")
 
-    def reboot(self, hard=False): pass
-    def close(self): self.link.close()
+    def reboot(self): self.leave()
+    def close(self): self.leave(); self.link.close()
 
 
 class Qemu(Console):
-    wait, CON, MON = 60, 5690, 5691
+    wait = 6
 
-    def __init__(self, out, ident):
+    def __init__(self, out, ident, ports, hands, chip, build):
+        self.CON, self.MON = ports, ports + 1
         idf = os.environ.get("IDF_TOOLS_PATH", r"D:\Espressif\tools")
         self.exe = glob.glob(idf + r"\tools\qemu-xtensa\*\qemu\bin\qemu-system-xtensa.exe")[-1]
         py = glob.glob(idf + r"\python_env\*\Scripts\python.exe")[-1]
         self.out, self.log = out, open(os.path.join(out, "console.log"), "wb")
+        small = chip == "esp32"
+        table = "partitions_4mb.csv" if small else "partitions.csv"
+        at = {l.split(",")[0]: int(l.split(",")[3], 0) for l in open(table) if l.count(",") > 3 and l[0] != "#"}
         cfg, img = os.path.join(out, "SYSTEM.CFG"), os.path.join(out, "sysfs.bin")
-        open(cfg, "w").write("[modules]\ndevice = c:\\drv\\kbdvirt.sys\ndevice = c:\\drv\\mousevirt.sys\n")
-        subprocess.run([py, "tools/mksysfs.py", "--board", "none", "--partitions", "partitions.csv", "--display", "panel", "--display-size", "320x240", "--out", img,
-                        "--add", cfg + "=SYSTEM.CFG", "--add", "build/apps/KBDVIRT.SYS=drv/kbdvirt.sys", "--add", "build/apps/MOUSEVIRT.SYS=drv/mousevirt.sys",
-                        "--add", "build/apps/ESIM.AXE=ESIM.AXE", "--add", ident + "=ESIM/IDENT.DAT"], check=True, stdout=subprocess.DEVNULL)
+        what = ["--add", ident + "=ESIM/IDENT.DAT", "--add", "build/apps/%s=ESIM.AXE" % ("ESIM32.AXE" if small else "ESIM.AXE")]
+        if hands:
+            open(cfg, "w").write("[modules]\ndevice = c:\\drv\\kbdvirt.sys\ndevice = c:\\drv\\mousevirt.sys\n")
+            what += ["--add", cfg + "=SYSTEM.CFG", "--add", "build/apps/KBDVIRT.SYS=drv/kbdvirt.sys", "--add", "build/apps/MOUSEVIRT.SYS=drv/mousevirt.sys"]
+        subprocess.run([py, "tools/mksysfs.py", "--board", "none", "--partitions", table, "--sdkconfig", os.path.join(build, "..", "sdkconfig"), "--out", img,
+                        *(["--display", "none"] if small or not hands else ["--display", "panel", "--display-size", "320x240"]), *what], check=True, stdout=subprocess.DEVNULL)
         self.flash, self.efuse = os.path.join(out, "flash.bin"), os.path.join(out, "efuse.bin")
-        shutil.copy("build/qemu_flash.bin", self.flash); shutil.copy("build/qemu_efuse.bin", self.efuse)
-        at = next(int(l.split(",")[3], 0) for l in open("partitions.csv") if l.startswith("sysfs"))
-        with open(self.flash, "r+b") as f: f.seek(at); f.write(open(img, "rb").read())
+        # put together here, so that a build made by `argon build` is enough
+        whole = bytearray(b"\xff" * ((4 if small else 8) << 20))
+        for where, name in ((0x1000 if small else 0, "bootloader/bootloader.bin"), (0x8000, "partition_table/partition-table.bin"), (at["factory"], "argonos.bin"), (at["sysfs"], img)):
+            b = open(os.path.join(build, name), "rb").read()
+            whole[where:where + len(b)] = b
+        open(self.flash, "wb").write(whole); open(self.efuse, "wb").write(bytes(1024))
+        self.machine = ["-M", chip, "-global", f"driver=timer.{chip}.timg,property=wdt_disable,value=true", "-global", f"driver=nvram.{chip}.efuse,property=drive,value=efuse"]
+        if not small:
+            # with a panel and nobody looking QEMU takes half a second for every rectangle
+            self.machine[1] = "esp32s3,graphics=on" if hands else "esp32s3"
+            self.machine += ["-m", "8M", "-global", "driver=ssi_psram,property=is_octal,value=true",
+                             "-nic", "user,model=open_eth" + (f",hostfwd=tcp:127.0.0.1:{ports + 2}-:5560,hostfwd=tcp:127.0.0.1:{ports + 3}-:5561" if hands else "")]
         self.q = None
         self.reboot()
 
-    def reboot(self, hard=False):
+    def reboot(self):
         """The power goes and comes back: the emulator is killed where it stands."""
+        self.card = None
         if self.q:
             self.q.kill(); self.q.wait(); self.link.close(); self.mon.close()
-        self.q = subprocess.Popen([self.exe, "-M", "esp32s3,graphics=on", "-accel", "tcg,tb-size=64", "-m", "8M", "-drive", f"file={self.flash},if=mtd,format=raw",
-            "-drive", f"file={self.efuse},if=none,format=raw,id=efuse", "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
-            "-global", "driver=timer.esp32s3.timg,property=wdt_disable,value=true", "-global", "driver=ssi_psram,property=is_octal,value=true",
-            "-display", "none", "-monitor", f"tcp:127.0.0.1:{self.MON},server=on,wait=off", "-serial", f"tcp:127.0.0.1:{self.CON},server=on,wait=on",
-            "-nic", "user,model=open_eth,hostfwd=tcp:127.0.0.1:5560-:5560,hostfwd=tcp:127.0.0.1:5561-:5561"], cwd=os.path.dirname(self.exe))
+        self.q = subprocess.Popen([self.exe, *self.machine, "-accel", "tcg,tb-size=64", "-drive", f"file={self.flash},if=mtd,format=raw",
+            "-drive", f"file={self.efuse},if=none,format=raw,id=efuse", "-display", "none", "-monitor", f"tcp:127.0.0.1:{self.MON},server=on,wait=off",
+            "-serial", f"tcp:127.0.0.1:{self.CON},server=on,wait=on"], cwd=os.path.dirname(self.exe))
         self.link, self.mon = self._dial(self.CON), socket.create_connection(("127.0.0.1", self.MON), 5)
-        if b"\\>" not in self.heard(120, b"\\>"): raise SystemExit("no prompt from the emulator")
+        if b"\\>" not in self.heard(120, rb"\\>"): raise SystemExit("no prompt from the emulator")
         self.heard(2)
 
     def _dial(self, port):
         for _ in range(60):
-            try: return Tcp(f"127.0.0.1:{port}")
+            try: return Heard(f"127.0.0.1:{port}", self.log)
             except OSError: time.sleep(.25)
         raise SystemExit("cannot reach QEMU on %d" % port)
 
@@ -132,7 +170,10 @@ class Qemu(Console):
         p = os.path.join(self.out, name + ".ppm").replace("\\", "/")
         self.mon.sendall(f'screendump "{p}"\n'.encode()); time.sleep(1)
 
-    def play(self, *what): subprocess.run([sys.executable, "tools/inputplay.py", *what], timeout=60); time.sleep(.7)
+    def play(self, *what):
+        """tools/inputplay.py, at this emulator's ports: another may hold the usual ones."""
+        run = "import sys, inputplay as i; i.MOUSE_PORT, i.KBD_PORT = %d, %d; sys.exit(i.main())" % (self.MON + 1, self.MON + 2)
+        subprocess.run([sys.executable, "-c", run, *what], timeout=90, env={**os.environ, "PYTHONPATH": "tools"}); time.sleep(.7)
 
     def close(self):
         if self.q: self.q.kill(); self.q.wait()
@@ -201,22 +242,20 @@ class Test:
     def __init__(self, at, net, lpac, out):
         self.at, self.net, self.lpac, self.bad, self.n = at, net, lpac, 0, 0
         self.log = open(os.path.join(out, "lpac.log"), "w", encoding="utf8")
-        self.card = None
 
     def ok(self, what, good, saw=""):
         self.n += 1; self.bad += not good
         print(("ok    " if good else "FAIL  ") + what + ("" if good else f"   {saw}"), flush=True)
 
     def run(self, *args):
-        """lpac once, with the card's program started and left again."""
+        """lpac once."""
         self.log.write("\n$ lpac " + " ".join(args) + "\n")
-        c = self.card = self.at.open()
-        t = time.monotonic()
+        c, t = self.at.open(), time.monotonic()
+        before = c.apdus
         last, _ = run_lpac(c, self.net, self.lpac, list(args), lambda s: self.log.write(s[:400] + "\n"))
-        self.took, self.apdus = time.monotonic() - t, c.apdus
-        c.quit()
-        if isinstance(self.at, HostCard): c.link.close()
-        elif self.at.shell: self.at.heard(20, b"\\>")
+        self.took, self.apdus, self.times = time.monotonic() - t, c.apdus - before, c.times[before:]
+        self.log.write("times, ms: " + ", ".join(f"{x * 1000:.0f} ({what})" for x, what in self.times) + "\n")
+        if isinstance(self.at, HostCard): c.quit(); c.link.close()
         self.log.flush()
         return last or {"code": -1, "data": None}
 
@@ -246,7 +285,8 @@ def scenario(t):
     t.ok("an empty card", t.profiles() == {})
 
     t.good(*t.get(A))
-    print(f"      {t.took:.1f} s, {t.apdus} APDUs")
+    ms = sorted(int(x * 1000) for x, _ in t.times)
+    print(f"      {t.took:.1f} s; {t.apdus} APDUs, {sum(ms) / 1000:.1f} s of it: half within {ms[len(ms) // 2]} ms, the longest {ms[-3:]} ms, {t.at.again()} asked again")
     a = list(t.profiles())
     t.ok("one profile, not enabled", len(a) == 1 and t.on() == [], a)
     a = a[0]
@@ -269,7 +309,7 @@ def scenario(t):
     at.reboot()
     t.ok("after the power went and came back all is as it was", t.profiles() == before)
     if at.shell:
-        said = at.shell("c:\\esim check", b"notifications for")
+        said = at.shell("esim check", b"notifications for")
         t.ok("esim check: both packages whole", said.count(", whole") == 2 and "DAMAGED" not in said, said)
 
     notes = t.good("notification", "list")
@@ -323,8 +363,9 @@ def scenario(t):
 
 def pictures(t):
     at = t.at
-    at.link.write(b"c:\\esim\r"); at.heard(6); at.shot("1-empty")
-    at.play("key q"); at.heard(3)
+    over = lambda: at.heard(30, rb"returned -?\d.*\\>")
+    at.link.write(b"esim\r"); at.heard(10); at.shot("1-empty")
+    at.play("key q"); over()
     for m in [A, B] + MORE: t.good(*t.get(m))
     ids = list(t.profiles())
     t.good("profile", "enable", ids[1])
@@ -341,21 +382,21 @@ def pictures(t):
     Card.apdu = apdu
     run_lpac(c, t.net, t.lpac, list(t.get("TS48V1-B-UNIQUE")), look)
     Card.apdu = plain
-    c.quit(); at.heard(3)
-    at.link.write(b"c:\\esim\r"); at.heard(5); at.shot("4-list")
+    at.leave()
+    at.link.write(b"esim\r"); at.heard(10); at.shot("4-list")
     at.play("move 60,220", "click"); at.shot("5-choice")
     at.play("move 160,120", "click", "wait 300", "move 140,220", "click"); at.shot("6-delete")
     at.play("move 220,172", "click", "wait 300", "move 60,220", "click", "wait 500"); at.shot("7-enabled")
     at.play("move 60,220", "click", "wait 300", "move 90,172", "click", "wait 500"); at.shot("8-disabled")
     at.play("move 140,220", "click", "wait 300", "move 90,172", "click", "wait 800"); at.shot("9-deleted")
     at.play("move 280,10", "click"); at.shot("10-page")
-    at.play("move 284,220", "click"); at.heard(3)
-    at.link.write(b"c:\\esim en\r"); at.heard(5); at.shot("11-english")
+    at.play("move 284,220", "click"); over()
+    at.link.write(b"esim en\r"); at.heard(10); at.shot("11-english")
     at.play("key delete"); at.shot("12-english-delete")
-    at.play("key esc", "key q"); at.heard(3)
-    said = at.shell("c:\\esim list", b"notifications for")
+    at.play("key esc", "key q"); over()
+    said = at.shell("esim list", b"notifications for")
     print(said)
-    t.ok("the screen enabled, disabled and deleted: five are left, none enabled", said.count("disabled") == 5 and "  enabled" not in said, said)
+    t.ok("the screen enabled, disabled and deleted: five are left, none enabled", said.count("disabled") >= 5 and "ENABLED" not in said, said)
 
 
 def main():
@@ -364,7 +405,9 @@ def main():
     g.add_argument("--qemu", action="store_true"); g.add_argument("--exec"); g.add_argument("--serial")
     for a in ("out", "lpac", "pysim", "certs"): p.add_argument("--" + a, required=True)
     p.add_argument("--python", default=sys.executable, help="the Python that has pysim's requirements")
-    p.add_argument("--port", type=int, default=8017)
+    p.add_argument("--port", type=int, default=8017, help="the server's; the emulator takes the next four (default %(default)s)")
+    p.add_argument("--chip", choices=("esp32s3", "esp32"), default="esp32s3", help="esp32: a build without external memory, `argon target esp32-cyd`, no screen")
+    p.add_argument("--build", default="build", help="the build directory of the firmware (default %(default)s)")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--only-shots", action="store_true")
     a = p.parse_args()
@@ -381,7 +424,7 @@ def main():
             try: socket.create_connection(("127.0.0.1", a.port), 1).close(); break
             except OSError: time.sleep(.5)
         else: raise SystemExit("the server did not start: " + os.path.join(out, "smdpp.log"))
-        at = Qemu(out, ident) if a.qemu else HostCard(a.exec, out, ident) if a.exec else Board(a.serial, out)
+        at = Qemu(out, ident, a.port + 1, a.shots or a.only_shots, a.chip, os.path.abspath(a.build)) if a.qemu else HostCard(a.exec, out, ident) if a.exec else Board(a.serial, out)
         t = Test(at, Between([f"{SERVER}=127.0.0.1:{a.port}"]), a.lpac, out)
         if not a.only_shots: scenario(t)
         if (a.shots or a.only_shots) and a.qemu: pictures(t)

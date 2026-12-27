@@ -36,7 +36,11 @@
 AG_APP_SIZED("ESIM", "1.0", "argon", 0, 8 * 1024, 4 * 1024);
 
 #define DIR "C:\\ESIM"
+#ifdef MG_SMALL
 #define BAND 8
+#else
+#define BAND 48 /* the statics are in external memory: fewer trips to the panel */
+#endif
 
 static eu_card_t s_card;
 static es_ui_t   s_ui;
@@ -50,11 +54,40 @@ static void path(char to[32], const char *name)
     ag_strlcpy(to + sizeof(DIR), name, 32 - sizeof(DIR));
 }
 
+/*
+ * A profile comes in pieces of a kilobyte and each is the end of the same
+ * file.  Opened and closed for every one of them, littlefs copies the block the
+ * file ends in each time; so the file stays open until anything else is asked
+ * of the store.  That keeps the order the card counts on: what says that the
+ * profile is there is another file, and it is not begun before this one is
+ * closed, and well.
+ *
+ * The same for reading: the metadata of a profile is looked through a few bytes
+ * at a time, and opening costs a hundred times what those bytes do.
+ */
+static ag_handle_t s_file = -1;
+static bool        s_reading;
+static char        s_name[13];
+static bool        s_broken; /* it did not close well: nothing may build on it */
+
+static bool settle(void)
+{
+    const ag_handle_t h = s_file;
+    s_file = -1;
+    if (h >= 0 && ag_close(h) != AG_OK) {
+        s_broken = true;
+    }
+    return !s_broken;
+}
+
 static int32_t f_size(void *ctx, const char *name)
 {
     char      p[32];
     ag_stat_t st;
     (void)ctx;
+    if (!settle()) {
+        return -1;
+    }
     path(p, name);
     return ag_stat(p, &st) == AG_OK ? (int32_t)st.size : -1;
 }
@@ -64,20 +97,26 @@ static int32_t f_read(void *ctx, const char *name, uint32_t off, void *buf,
 {
     char p[32];
     (void)ctx;
-    path(p, name);
-    const ag_handle_t h = ag_open(p, AG_O_RDONLY);
-    if (h < 0) {
-        return -1;
+    if (s_file < 0 || !s_reading || strcmp(name, s_name) != 0) {
+        if (!settle()) {
+            return -1;
+        }
+        path(p, name);
+        s_file = ag_open(p, AG_O_RDONLY);
+        if (s_file < 0) {
+            return -1;
+        }
+        s_reading = true;
+        ag_strlcpy(s_name, name, sizeof(s_name));
     }
-    int32_t got = off == 0 || ag_seek(h, off, AG_SEEK_SET) >= 0 ? 0 : -1;
+    int32_t got = ag_seek(s_file, off, AG_SEEK_SET) >= 0 ? 0 : -1;
     while (got >= 0 && (uint32_t)got < n) {
-        const int32_t k = ag_read(h, (uint8_t *)buf + got, n - (uint32_t)got);
+        const int32_t k = ag_read(s_file, (uint8_t *)buf + got, n - (uint32_t)got);
         if (k <= 0) {
             break;
         }
         got += k;
     }
-    ag_close(h);
     return got;
 }
 
@@ -86,25 +125,38 @@ static bool f_write(void *ctx, const char *name, uint32_t off, const void *buf,
 {
     char p[32];
     (void)ctx;
-    path(p, name);
-    const ag_handle_t h = ag_open(
-        p, AG_O_WRONLY | (off ? AG_O_APPEND : AG_O_CREATE | AG_O_TRUNC));
-    if (h < 0) {
-        return false;
+    if (off == 0 || s_file < 0 || s_reading || strcmp(name, s_name) != 0) {
+        if (!settle()) {
+            return false;
+        }
+        path(p, name);
+        s_file = ag_open(p, AG_O_WRONLY | (off ? AG_O_APPEND
+                                               : AG_O_CREATE | AG_O_TRUNC));
+        if (s_file < 0) {
+            return false;
+        }
+        s_reading = false;
+        ag_strlcpy(s_name, name, sizeof(s_name));
     }
     bool ok = true;
     for (uint32_t done = 0; ok && done < n;) {
-        const int32_t k = ag_write(h, (const uint8_t *)buf + done, n - done);
+        const int32_t k = ag_write(s_file, (const uint8_t *)buf + done, n - done);
         ok = k > 0;
         done += ok ? (uint32_t)k : 0;
     }
-    return ag_close(h) == AG_OK && ok;
+    /* Only the packages are long and in pieces. */
+    if (!ok || strstr(name, ".UPP") == NULL) {
+        ok = settle() && ok;
+    }
+    return ok;
 }
 
 static void f_remove(void *ctx, const char *name)
 {
     char p[32];
     (void)ctx;
+    (void)settle();
+    s_broken = false; /* the card gave the package up */
     path(p, name);
     (void)ag_unlink(p);
 }
@@ -113,6 +165,7 @@ static uint32_t f_room(void *ctx)
 {
     ag_fsinfo_t fs;
     (void)ctx;
+    (void)settle();
     if (ag_mountinfo("/sys", &fs) != AG_OK) {
         return 0;
     }
@@ -123,6 +176,7 @@ static uint32_t f_room(void *ctx)
 
 static bool     s_wired;
 static uint32_t s_heard; /* when the last whole frame came */
+static uint32_t s_asked, s_busy_ms, s_longest_ms, s_drawn_ms; /* where the time goes */
 
 static bool wire_open(void)
 {
@@ -133,6 +187,7 @@ static bool wire_open(void)
         ag_printf("esim: the cable cannot be had: %s\n", ag_strerror(e));
         return false;
     }
+    ag_flush_input(); /* what the PC sent too early came in as keys */
     s_wired = true;
     s_heard = ag_millis();
     return true;
@@ -195,8 +250,12 @@ static int wire_turn(uint32_t ms)
     for (int32_t i = 0; i < n; i++) {
         uint32_t len;
         if (eu_wire_feed(&rx, in[i], &len) != 0) {
+            const uint32_t t = ag_millis();
             did = answer(&rx, len) ? 2 : did | 1;
             s_heard = ag_millis();
+            s_asked++;
+            s_busy_ms += s_heard - t;
+            if (s_heard - t > s_longest_ms) s_longest_ms = s_heard - t;
         }
     }
     return did;
@@ -237,14 +296,24 @@ static const char *result(int code, bool en)
     }
 }
 
+/* What it takes, for whoever fits it onto a small board. */
+static void memory(void)
+{
+    ag_meminfo_t m;
+    ag_meminfo(&m);
+    ag_printf("memory: %u KB of the fast kind free,\n%u bytes of the stack never used\n",
+              (unsigned)(m.fast_free / 1024), (unsigned)ag_stack_left());
+}
+
 static int list(bool check)
 {
     int bad = 0, n = 0;
-    ag_printf("EID %s - a TEST card, no operator's network takes it\n", s_ui.eid);
+    /* Short lines: the CYD's console has forty columns. */
+    ag_printf("EID %s\nA TEST card: no operator takes it.\n", s_ui.eid);
     for (int i = 0; i < s_ui.n; i++) {
         const int s = s_ui.slot[i];
-        ag_printf("%d  %s  %-8s  %s  (%s), %u bytes", i + 1, s_ui.iccid[i],
-                  eu_card_enabled(&s_card) == s ? "enabled" : "disabled",
+        ag_printf("%d  %s  %s\n   %s (%s)\n   %u bytes", i + 1, s_ui.iccid[i],
+                  eu_card_enabled(&s_card) == s ? "ENABLED" : "disabled",
                   s_ui.name[i], s_ui.by[i], (unsigned)s_card.prof[s].size);
         if (check) {
             const bool ok = eu_card_verify(&s_card, s);
@@ -258,6 +327,7 @@ static int list(bool check)
         if (i < EU_NOTES) k += s_card.note[i].used;
         else ag_printf("%d profiles, %d notifications for the server\n", n, k);
     }
+    if (check) memory();
     return bad ? 1 : 0;
 }
 
@@ -342,8 +412,8 @@ static int run(bool wire, uint32_t idle)
         return list(false);
     }
     if (wire) {
-        ag_printf("esim: the cable is the card's now, until the PC is done or "
-                  "%u s pass in silence\n", (unsigned)(idle / 1000));
+        ag_printf("esim: the cable is the card's now,\nuntil the PC is done or "
+                  "%u s of silence\n", (unsigned)(idle / 1000));
         if (!wire_open()) {
             return 1;
         }
@@ -388,13 +458,31 @@ static int run(bool wire, uint32_t idle)
         static int busy;
         busy = did ? busy + 1 : 0;
         if (screen && s_ui.y1 > s_ui.y0 && (busy == 0 || busy > 8)) {
+            const uint32_t t = ag_millis();
             draw();
+            s_drawn_ms += ag_millis() - t;
             busy = 0;
         }
     }
     wire_close();
     if (screen) ag_gfx_release();
-    if (ends) ag_printf("esim: the console has its cable back\n");
+    /* The key that ended it is also a character, and is still down: what it
+     * has yet to say is not for the shell. */
+    if (!ends) {
+        ag_event_t     ev;
+        const uint32_t t = ag_millis();
+        while (ag_millis() - t < 400) {
+            if (ag_poll_event(&ev, 50) && ev.type == AG_EV_KEY_UP) break;
+        }
+    }
+    ag_flush_input();
+    if (ends) {
+        ag_printf("esim: the console has its cable back\n%u questions took %u ms,\n"
+                  "the longest %u ms, the screen %u ms\n",
+                  (unsigned)s_asked, (unsigned)s_busy_ms, (unsigned)s_longest_ms,
+                  (unsigned)s_drawn_ms);
+        memory();
+    }
     return 0;
 }
 

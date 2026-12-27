@@ -134,7 +134,8 @@ typedef struct {
     eu_state_t   k;
     eu_profile_t prof[EU_PROFILES];
     eu_note_t    note[EU_NOTES];
-    uint32_t     changes; /* goes up whenever a screen should look again */
+    uint32_t     changes; /* goes up when what is kept is not what it was; a
+                           * download under way shows in s.state and s.left */
     int          fault;   /* why the last download failed: command << 8 | reason */
     /* the terminal */
     uint8_t      open, selected; /* a bit for each of the four channels */

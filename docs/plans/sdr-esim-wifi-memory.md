@@ -189,6 +189,9 @@ GPL-3.0-or-later. В программы под Apache-2.0 этот код пер
 
 ## 2. eSIM
 
+> **Сделано 27.12.2026:** тестовая eSIM, `ESIM.AXE`, на своём коде (не перенос
+> freeEUICC-HW) и по кабелю, а не в телефоне. См. [`../20-esim.md`](../20-esim.md).
+
 ### Что имеют в виду авторы
 
 1. **ESP32 притворяется картой eSIM.** [freeEUICC-HW](https://github.com/cyyself/freeEUICC-HW) (раньше `esp32-euicc`),

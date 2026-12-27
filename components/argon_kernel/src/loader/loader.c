@@ -2147,7 +2147,7 @@ ag_err_t ag_loader_load(const char *path, const char *cwd,
 
     const int mode = loader_path_mode();
     const bool whole = (mode == LOADER_WHOLE) ||
-                       (mode == LOADER_AUTO &&
+                       (mode == LOADER_AUTO && !ag_axe_is_split(&header) &&
                         whole_path_fits(&header, (size_t)size));
     if (whole) {
         err = load_whole(path, cwd, &header, lic, out);
