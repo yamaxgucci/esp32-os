@@ -83,7 +83,9 @@
 #include "shell/cmd_link.h"
 #include "shell/cmd_net.h"
 #include "shell/cmd_power.h"
+#include "shell/cmd_sdr.h"
 #include "shell/cmd_unzip.h"
+#include <argon/port/sdr.h>
 
 typedef struct {
     const char *name;
@@ -6801,6 +6803,10 @@ static const ag_command_t k_commands[] = {
 #if AG_PORT_HAS_ESPNOW
     {"espnow", "[on|off|peer <mac> [ch]|send <mac|bcast> <text>|listen]",
      "board-to-board, no access point", cmd_espnow},
+#endif
+#if AG_PORT_HAS_SDR
+    {"sdr", "show [sec] | [channel] [shots] [80|40|16]", "the 2.4 GHz band as a waterfall",
+     ag_cmd_sdr},
 #endif
 #if AG_PORT_HAS_WIFIMON
     {"mon", "[on|off|watch|hop|channel <n>|tx <hex>|deauth <bssid>|beacon]",

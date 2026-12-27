@@ -113,6 +113,7 @@ set(ARGON_KERNEL_SRCS
     "src/shell/cmd_power.c"
     "src/shell/cmd_fs.c"
     "src/shell/cmd_unzip.c"
+    "src/shell/cmd_sdr.c"
     "src/shell/cmd_net.c"
     "src/shell/cmd_link.c"
     # miniz (reader/inflate only — see third_party/miniz/README.md)

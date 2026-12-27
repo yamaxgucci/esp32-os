@@ -243,6 +243,7 @@ $script:BoardPackOf = @{
     'esp32-cyd'     = 'esp32-cyd'
     'esp32-cyd-net' = 'esp32-cyd'
     'esp32-cyd-md'  = 'esp32-cyd'
+    'esp32-cyd-sdr' = 'esp32-cyd'
     'esp32s3-board' = 'esp32s3-cam'
     'esp32s3-cam'   = 'esp32s3-cam'
     'esp32s3-zero'  = 'esp32s3-zero'
@@ -434,6 +435,7 @@ switch ($Command.ToLowerInvariant()) {
             Write-Host '                esp32-cyd   the CYD as a monitor: no radios (sdkconfig.esp32.cyd)'
             Write-Host '                esp32-cyd-net  the CYD with Wi-Fi, the shop terminal (+ sdkconfig.esp32.cydnet)'
             Write-Host '                esp32-cyd-md   cyd-net with 9 KB more IRAM for the Mega Drive (+ sdkconfig.esp32.cydmd)'
+            Write-Host '                esp32-cyd-sdr  cyd-net that can record its own receiver: `sdr` (+ sdkconfig.esp32.cydsdr)'
             Write-Host '                esp32-dsp   hardware: neither, 48 KB arena'
             Write-Host '                esp32-a1s   ESP32-A1S Audio Kit: ES8388 codec on I2S, external RAM'
             Write-Host '                esp32-a1s-net  the same, with Wi-Fi for a phone screen (smaller arena)'
@@ -472,6 +474,9 @@ switch ($Command.ToLowerInvariant()) {
             # That, with what helps only the Mega Drive (sdkconfig.esp32.cydmd).
             'esp32-cyd-md' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32;sdkconfig.esp32.cyd;sdkconfig.esp32.cydnet;sdkconfig.esp32.cydmd'
                              $chip = 'esp32' }
+            # The CYD with raw samples from its receiver (sdkconfig.esp32.cydsdr).
+            'esp32-cyd-sdr' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32;sdkconfig.esp32.cyd;sdkconfig.esp32.cydnet;sdkconfig.esp32.cydsdr'
+                              $chip = 'esp32' }
             'esp32s3'   { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32s3' }
             'esp32s3-board' { $defaults = 'sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.esp32s3.board'
                               $chip = 'esp32s3' }

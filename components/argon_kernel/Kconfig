@@ -352,6 +352,16 @@ menu "ArgonOS"
             Not verifiable in QEMU, which models no radio: it takes two real
             boards on one channel.
 
+    config ARGON_SDR
+        bool "...and can record raw samples from its own receiver (ESP32)"
+        depends on ARGON_NET_WIFI_MON && IDF_TARGET_ESP32
+        default n
+        help
+            The `sdr` command: snapshots of what the 2.4 GHz receiver's
+            converter saw, before any modem, through the chip's undocumented
+            test recorder.  Receive only.  It keeps 64 KB of internal memory
+            for good (0x3ffe8000-0x3fff8000), which no other build can spare.
+
     config ARGON_NET_WIFI_MON
         bool "...and can watch the air and inject raw frames"
         depends on ARGON_NET_WIFI

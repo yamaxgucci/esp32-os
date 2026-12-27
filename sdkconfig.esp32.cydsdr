@@ -1,0 +1,8 @@
+# ArgonOS - the CYD with raw samples from its own receiver: the `sdr` command.
+#
+#   argon target esp32-cyd-sdr
+#
+# An overlay on sdkconfig.esp32.cydnet.  64 KB of internal memory are the
+# recorder's for good in this build, so it is an experiment's build and not
+# the shop's.
+CONFIG_ARGON_SDR=y
