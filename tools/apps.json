@@ -457,6 +457,34 @@
               "apps/common/libc/libc_shim.c"]
     },
     {
+      "out": "MUSICGEN.AXE", "group": "core", "arena": true, "split_hot": true,
+      "hot_src": ["mg_synth.c", "mg_live_run.c"],
+      "_note": "composes and plays music on a 320x240 screen; notes checked against the browser version by apps/common/musicgen/host/compare.mjs",
+      "icon": "apps/musicgen/musicgen.icon",
+      "include": ["apps/common", "apps/common/pcm", "apps/common/libc", "apps/common/musicgen", "apps/musicgen"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin",
+      "hot_cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin",
+      "src": ["apps/musicgen/musicgen.c", "apps/musicgen/mg_ui.c", "apps/musicgen/mg_font.c",
+              "apps/common/musicgen/mg_player.c", "apps/common/musicgen/mg_sing.c", "apps/common/musicgen/mg_bridge.c", "apps/common/musicgen/mg_bank.c", "apps/common/musicgen/mg_live.c", "apps/common/musicgen/mg_compose.c", "apps/common/musicgen/mg_vary.c",
+              "apps/common/musicgen/mg_styles.c", "apps/common/musicgen/mg_theory.c", "apps/common/musicgen/mg_math.c",
+              "apps/common/musicgen/mg_synth.c", "apps/common/musicgen/mg_live_run.c", "apps/common/musicgen/mg_note.c", "apps/common/musicgen/mg_va.c",
+              "apps/common/pcm/ag_pcm.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
+      "out": "MUSGEN32.AXE", "group": "board", "gcc": "xtensa-esp32-elf-gcc", "arena": true, "split_hot": true,
+      "hot_src": ["mg_synth.c", "mg_live_run.c"],
+      "_note": "the same for a plain ESP32 without external memory (the CYD): one piece at a time, fewer voices",
+      "icon": "apps/musicgen/musicgen.icon",
+      "include": ["apps/common", "apps/common/pcm", "apps/common/libc", "apps/common/musicgen", "apps/musicgen"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin -DMG_SMALL",
+      "hot_cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin -DMG_SMALL",
+      "src": ["apps/musicgen/musicgen.c", "apps/musicgen/mg_ui.c", "apps/musicgen/mg_font.c",
+              "apps/common/musicgen/mg_player.c", "apps/common/musicgen/mg_bank.c", "apps/common/musicgen/mg_live.c", "apps/common/musicgen/mg_compose.c", "apps/common/musicgen/mg_vary.c",
+              "apps/common/musicgen/mg_styles.c", "apps/common/musicgen/mg_theory.c", "apps/common/musicgen/mg_math.c",
+              "apps/common/musicgen/mg_synth.c", "apps/common/musicgen/mg_live_run.c", "apps/common/musicgen/mg_note.c", "apps/common/musicgen/mg_va.c",
+              "apps/common/pcm/ag_pcm.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
       "out": "DX7.AXE", "group": "core",
       "include": ["apps/common", "apps/common/dsp", "apps/common/pcm",
                   "apps/common/dx7", "apps/common/fx", "apps/common/libc"],

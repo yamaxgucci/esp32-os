@@ -1,0 +1,32 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MUSICGEN на экране 320×240</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#1b1d23;color:#e8e6df;font:15px/1.45 "PT Sans","Segoe UI",sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px}
+canvas{width:min(960px,96vw,calc((100vh - 140px)*4/3));aspect-ratio:4/3;image-rendering:pixelated;touch-action:none;border-radius:6px;background:#000;box-shadow:0 0 0 10px #0c0d10,0 0 0 11px #3a3d47;margin:10px;outline:0}
+p{margin:0;color:#a3a6b1;text-align:center;max-width:90ch}#err{color:#ff9a7a}
+</style>
+<canvas id="c" width="320" height="240" tabindex="0" aria-label="Экран программы: мышь или палец, стрелки, Enter, пробел, Esc"></canvas>
+<p>Нажмите ▶ на экране. Номер пьесы вводится нажатием на № в углу. Работают мышь и клавиши.</p><p id="err" role="alert"></p>
+<script>
+const WASM='/*WASM*/',BANK='/*BANK*/',VOX='/*VOX*/',RATE=22050,CH=1024,AHEAD=5;
+// Программа живёт в отдельном потоке: рисование страницы её не задерживает. Звук она делает, когда его просит звуковой поток.
+function worker(){let X,M;const S=()=>new Uint8ClampedArray(M.buffer,X.web_screen(),320*240*4);
+ const paint=()=>{if(X&&X.web_paint(performance.now()>>>0))postMessage({px:S().slice()})};
+ const fill=()=>{if(!X)return;X.web_render(1024);const s=new Int16Array(M.buffer,X.web_pcm(),2048),f=new Float32Array(2048);for(let i=0;i<1024;i++){f[i]=s[i*2]/32768;f[i+1024]=s[i*2+1]/32768}postMessage({pcm:f},[f.buffer])};
+ onmessage=async({data:d})=>{if(d.wasm){const m=await WebAssembly.instantiate(d.wasm,{});X=m.instance.exports;M=X.memory;if(d.bank.length)new Uint8Array(M.buffer,X.web_file(),d.bank.length).set(d.bank);if(d.vox.length)new Uint8Array(M.buffer,X.web_file()+d.bank.length,d.vox.length).set(d.vox);const ok=X.web_init(d.bank.length,d.vox.length,d.seed,0,2);if(d.keep){new Uint8Array(M.buffer,X.web_keep(),d.keep.length).set(d.keep);X.web_load(d.keep.length)}postMessage({ready:ok});paint();setInterval(paint,33);
+   let was='';setInterval(()=>{const s=String.fromCharCode(...new Uint8Array(M.buffer,X.web_keep(),X.web_save()));if(s!==was)postMessage({keep:was=s})},400)}
+  else if(d.fill)fill();
+  else if(d.ask){postMessage({stat:[X.web_playing(),X.web_voices(),X.web_tones()]})}
+  else{X['web_'+d.f](...d.a);paint()}}}
+const c=document.getElementById('c'),g=c.getContext('2d'),bytes=t=>Uint8Array.from(atob(t),x=>x.charCodeAt(0)),url=f=>URL.createObjectURL(new Blob([`(${f})()`],{type:'text/javascript'})),fail=e=>document.getElementById('err').textContent='Не запустилось: '+(e.message||e);
+const w=new Worker(url(worker));let ctx,bus,stat,next=0,late=0;w.onerror=fail;w.onmessage=({data:d})=>{if(d.px)g.putImageData(new ImageData(d.px,320,240),0,0);if('ready'in d){window.ready=d.ready;if(!d.ready)fail('не хватило памяти')}if(d.keep)try{localStorage.argonosSet=btoa(d.keep)}catch{}if(d.stat)stat=d.stat;if(d.pcm)play(d.pcm)};
+// настройки, номер пьесы и громкости партий — с прошлого раза
+let keep=null;try{if(localStorage.argonosSet)keep=bytes(localStorage.argonosSet)}catch{}
+w.postMessage({wasm:bytes(WASM),bank:bytes(BANK),vox:bytes(VOX),keep,seed:Math.random()*2**32>>>0});
+// куски звука встык один за другим; доиграл один — просим следующий
+function play(d){const b=ctx.createBuffer(2,CH,RATE),q=ctx.createBufferSource();b.copyToChannel(d.subarray(0,CH),0);b.copyToChannel(d.subarray(CH),1);if(next<ctx.currentTime+.005){if(next)late++;next=ctx.currentTime+.06}q.buffer=b;q.connect(bus);q.start(next);next+=CH/RATE;q.onended=()=>w.postMessage({fill:1})}
+function sound(){if(ctx){ctx.resume();return}try{ctx=new AudioContext({sampleRate:RATE});bus=ctx.createGain();bus.connect(ctx.destination);for(let i=0;i<AHEAD;i++)w.postMessage({fill:1})}catch(e){fail(e)}}
+const f=(n,...a)=>w.postMessage({f:n,a}),at=e=>{const r=c.getBoundingClientRect();return[(e.clientX-r.left)*320/r.width|0,(e.clientY-r.top)*240/r.height|0]};
+c.onpointerdown=e=>{if(e.button)return;c.setPointerCapture(e.pointerId);c.focus();sound();f('down',...at(e))};c.onpointermove=e=>{if(c.hasPointerCapture(e.pointerId))f('move',...at(e))};c.onpointerup=c.onpointercancel=e=>f('up');
+const KEY={ArrowRight:79,ArrowLeft:80,ArrowDown:81,ArrowUp:82,Enter:40,Escape:41,Backspace:42,Tab:43,Space:44,Minus:45,Equal:46,NumpadAdd:87,NumpadSubtract:86};
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=KEY[e.code]||(/^Key[A-Z]$/.test(e.code)?e.code.charCodeAt(3)-61:/^Digit[1-9]$/.test(e.code)?+e.code[5]+29:/^(Digit|Numpad)0$/.test(e.code)?39:/^Numpad[1-9]$/.test(e.code)?+e.code[6]+29:0);if(!k||k===43)return;e.preventDefault();sound();f('key',k,e.repeat?1:0)});
+</script></html>

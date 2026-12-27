@@ -8,6 +8,7 @@ applications and the public SDK stay easy to adopt.
 | Kernel (`components/argon_kernel/`, `main/`) and host-tests | **GPL-3.0-or-later** | [LICENSE](LICENSE) |
 | Public SDK (`sdk/`), build tools (`tools/`), sample/apps under `apps/` (unless a subdirectory says otherwise) | **Apache-2.0** | [LICENSE.Apache-2.0](LICENSE.Apache-2.0), also [sdk/LICENSE](sdk/LICENSE) |
 | The valve amplifier emulator (see the list below) | **PolyForm-Noncommercial-1.0.0** | [LICENSE.PolyForm-Noncommercial-1.0.0](LICENSE.PolyForm-Noncommercial-1.0.0) |
+| The music engine, `apps/common/musicgen/` | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-music-engine-is-noncommercial-the-program-is-not) |
 | Vendored code (`third_party/`, some `apps/*/core`) | Their own licenses | Keep the local `LICENSE` / notices |
 | The bitmap fonts (see below) | **Public domain** | no file: nobody owns them |
 
@@ -63,6 +64,21 @@ noncommercial emulator are never linked into one distributed binary.  The one
 place they do meet is `argon_tests`, which links the kernel and every test
 together; that binary is built locally and never shipped, and building it for
 yourself is what both licences permit.
+
+## The music engine is noncommercial, the program is not
+
+MUSICGEN is two trees with two licences:
+
+    apps/common/musicgen/     the engine: what composes and what plays, and the
+                              tools in its host/ - PolyForm Noncommercial 1.0.0
+    apps/musicgen/            the program: screen, settings, sound output, the
+                              browser page - Apache-2.0
+
+The program includes the engine's headers and is linked with it, so a built
+`MUSICGEN.AXE` or a page made by `host/web.mjs` may be used and passed on for
+noncommercial purposes only.  The source of the program alone carries no such
+limit.  As with the amplifier, nothing under `main/` or `components/` includes
+the engine.
 
 ## Syscall / ABI boundary
 
