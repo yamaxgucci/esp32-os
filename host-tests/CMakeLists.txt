@@ -92,6 +92,17 @@ set(ARGON_KVM_SRCS
     "${ARGON_ROOT}/apps/common/kvm/ag_kvmws.c"
     "${ARGON_ROOT}/apps/common/kvm/ag_vid.c")
 
+# The test eUICC (apps/esim) and the P-256 arithmetic under it.
+set(ARGON_EUICC_SRCS
+    "${ARGON_ROOT}/apps/common/euicc/eu_tlv.c"
+    "${ARGON_ROOT}/apps/common/euicc/eu_crypto.c"
+    "${ARGON_ROOT}/apps/common/euicc/eu_x509.c"
+    "${ARGON_ROOT}/apps/common/euicc/eu_card.c"
+    "${ARGON_ROOT}/apps/common/euicc/eu_wire.c"
+    "${ARGON_ROOT}/third_party/p256-m/p256-m.c")
+set_source_files_properties("${ARGON_ROOT}/third_party/p256-m/p256-m.c"
+    PROPERTIES COMPILE_DEFINITIONS MUL64_IS_CONSTANT_TIME)
+
 set(ARGON_INCLUDES
     "${CMAKE_CURRENT_LIST_DIR}"
     "${ARGON_ROOT}/sdk/include"
@@ -113,6 +124,7 @@ set(ARGON_INCLUDES
     "${ARGON_ROOT}/apps/common/kvm"
     "${ARGON_ROOT}/apps/common/pixband"
     "${ARGON_ROOT}/apps/common/ws"
+    "${ARGON_ROOT}/third_party/p256-m"
     "${ARGON_ROOT}/apps/cktbench")
 
 # The NAM player has to agree with the reference implementation to the last bit -
@@ -199,6 +211,9 @@ add_executable(argon_tests
     "${ARGON_ROOT}/apps/common/segapad/ag_segapad.c"
     test_cardkb.c
     "${ARGON_ROOT}/apps/common/cardkb/ag_cardkb.c"
+    # The test eUICC, against published vectors and a little SM-DP+ of its own.
+    test_euicc.c
+    ${ARGON_EUICC_SRCS}
     # MD's pad port: the file itself, #included (its save state is stubbed)
     test_mdpad.c
     ${ARGON_CRYPTO_SRCS}
@@ -477,6 +492,18 @@ foreach(target argon_tests vtdump cchost pixband_sample engine_smoke
 endforeach()
 
 add_test(NAME argon_tests COMMAND argon_tests)
+
+# The same eUICC as a program, for an LPA on this machine to talk to: see
+# tools/esim/bridge.py.
+add_executable(eucard
+    "${ARGON_ROOT}/tools/esim/eucard.c"
+    ${ARGON_EUICC_SRCS}
+    "${ARGON_ROOT}/components/argon_crypto/src/sha256.c")
+target_include_directories(eucard PRIVATE
+    "${ARGON_ROOT}/apps/common/euicc"
+    "${ARGON_ROOT}/components/argon_crypto/include"
+    ${ARGON_INCLUDES})
+target_compile_definitions(eucard PRIVATE AG_HOST=1 _CRT_RAND_S)
 
 # The framed link's protocol, both ends and a lossy wire in one process.  Its
 # own executable because it stands the port's locks, clock and randomness in

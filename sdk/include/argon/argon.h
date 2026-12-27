@@ -1917,6 +1917,20 @@ static inline bool ag_ed25519_verify(const uint8_t sig[64], const void *msg,
     return ag__crypto()->ed25519_verify(sig, msg, len, pub);
 }
 
+/* ABI 0.84: `len` random bytes fit to make a key of.  False: this kernel has
+ * no such call, and a program that needs a key must say so and stop. */
+#if !defined(AG_APP_ABI_MINOR) || AG_APP_ABI_MINOR >= 84
+static inline bool ag_random(void *buf, size_t len)
+{
+    const ag_crypto_api_t *c = ag__crypto();
+    if (c == NULL || !AG_HAS(c, random)) {
+        return false;
+    }
+    c->random(buf, len);
+    return true;
+}
+#endif
+
 /* ---- settings of this application (ABI 0.71) ----------------------------- */
 /*
  * What this program must remember between runs, in `C:\CFG\<APP>.CFG` - one

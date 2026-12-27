@@ -568,9 +568,13 @@ extern "C" {
  * 0.83 api->sdr (27 Dec 2026): snapshots of what the 2.4 GHz receiver's
  *      converter saw, before any modem.  APPENDED past usbnet; NULL in every
  *      build without CONFIG_ARGON_SDR.
+ *
+ * 0.84 crypto->random (27 Dec 2026): the chip's random generator.  An image
+ *      had the clock and nothing better, and a key made from the clock is
+ *      not a key (apps/esim).  APPENDED past ed25519_verify.
  */
 #define AG_ABI_MAJOR 0u
-#define AG_ABI_MINOR 83u
+#define AG_ABI_MINOR 84u
 
 /* ------------------------------------------------------------------------ */
 /* Basic types                                                              */
@@ -722,6 +726,11 @@ enum ag_errno {
 #define AG_SINCE_83 AG__LATE(83)
 #else
 #define AG_SINCE_83
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 84
+#define AG_SINCE_84 AG__LATE(84)
+#else
+#define AG_SINCE_84
 #endif
 
 /*
@@ -4502,6 +4511,13 @@ typedef struct ag_crypto_api {
      */
     bool (*ed25519_verify)(const uint8_t sig[64], const void *msg, size_t len,
                            const uint8_t pub[32]);
+
+    /*
+     * ABI 0.84: `len` bytes from the chip's generator, good enough for a key.
+     * The generator is fed by the radio when one is on and by the chip's own
+     * oscillators when it is not; it does not block and it does not fail.
+     */
+    void (*random)(void *buf, size_t len) AG_SINCE_84;
 } ag_crypto_api_t;
 
 /* ------------------------------------------------------------------------ */

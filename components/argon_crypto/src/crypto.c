@@ -64,14 +64,3 @@ bool ag_crypto_ed25519_verify(const uint8_t sig[64], const void *msg,
     /* Monocypher answers 0 for "this signature is this key's". */
     return crypto_ed25519_check(sig, pub, msg, len) == 0;
 }
-
-const ag_crypto_api_t ag_crypto_api_impl = {
-    .size = sizeof(ag_crypto_api_t),
-    .sha256_init = ag_crypto_sha256_init,
-    .sha256_update = ag_crypto_sha256_update,
-    .sha256_final = ag_crypto_sha256_final,
-    .sha512_init = ag_crypto_sha512_init,
-    .sha512_update = ag_crypto_sha512_update,
-    .sha512_final = ag_crypto_sha512_final,
-    .ed25519_verify = ag_crypto_ed25519_verify,
-};

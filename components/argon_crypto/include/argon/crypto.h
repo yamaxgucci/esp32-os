@@ -31,9 +31,6 @@ void ag_crypto_sha512_final(ag_sha512_t *c, uint8_t out[64]);
 bool ag_crypto_ed25519_verify(const uint8_t sig[64], const void *msg,
                               size_t len, const uint8_t pub[32]);
 
-/* The table api->crypto points at; the kernel wires it up in loader/api.c. */
-extern const ag_crypto_api_t ag_crypto_api_impl;
-
 #ifdef __cplusplus
 }
 #endif

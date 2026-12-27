@@ -67,6 +67,7 @@
 #include <argon/port/usbnet.h>
 #include <argon/port/uart.h> /* AG_PORT_UART_CONSOLE, and JTAG or not */
 #include <argon/port/flash.h>
+#include <argon/port/random.h> /* api->crypto->random */
 /* api->crypto: Ed25519 and the two hashes, from components/argon_crypto. */
 #include <argon/crypto.h>
 
@@ -2151,6 +2152,24 @@ static const ag_cfg_api_t k_cfg = {
     .app_path = api_cfg_app_path,
 };
 
+#if defined(CONFIG_ARGON_ENABLE_CRYPTO) && CONFIG_ARGON_ENABLE_CRYPTO
+/*
+ * The library's functions, and one that is not the library's: argon_crypto is
+ * plain C that the host builds as it is, and random bytes come from the chip.
+ */
+static const ag_crypto_api_t s_crypto = {
+    .size = sizeof(ag_crypto_api_t),
+    .sha256_init = ag_crypto_sha256_init,
+    .sha256_update = ag_crypto_sha256_update,
+    .sha256_final = ag_crypto_sha256_final,
+    .sha512_init = ag_crypto_sha512_init,
+    .sha512_update = ag_crypto_sha512_update,
+    .sha512_final = ag_crypto_sha512_final,
+    .ed25519_verify = ag_crypto_ed25519_verify,
+    .random = ag_port_random, /* ABI 0.84 */
+};
+#endif
+
 static const ag_api_t k_api = {
     .size = sizeof(ag_api_t),
     .abi_major = AG_ABI_MAJOR,
@@ -2216,7 +2235,7 @@ static const ag_api_t k_api = {
      * says "this firmware has no signature checking" rather than crashing.
      */
 #if defined(CONFIG_ARGON_ENABLE_CRYPTO) && CONFIG_ARGON_ENABLE_CRYPTO
-    .crypto = &ag_crypto_api_impl,
+    .crypto = &s_crypto,
 #else
     .crypto = NULL,
 #endif
