@@ -139,21 +139,21 @@ class Card:
             if got is not None: return got
         raise CardError(f"no answer to {kind}")
 
-    def start(self, command):
+    def start(self, command, sec=40):
         """Types the command and waits for the program to have the cable."""
         if command:
             self.link.read(.2)
             self.link.write(command.encode() + b"\r")
             # Not a frame before the program has the cable: until then they are
             # keys pressed, and one of them may be the key that ends it.
-            said, end = b"", time.monotonic() + 120
+            said, end = b"", time.monotonic() + sec
             while b"the card's now" not in said and time.monotonic() < end:
                 said += self.link.read(.2)
                 if b"Bad command" in said or b"esim: the cable cannot" in said: raise CardError(said.decode("utf8", "replace")[-300:])
             if b"the card's now" not in said: raise CardError("the card program did not start: " + said.decode("utf8", "replace")[-300:])
             time.sleep(.3)
         for _ in range(60):
-            try: return self.hello(1, 1)
+            try: return self.hello(self.wait / 6, 1)
             except CardError: pass
         raise CardError("the card program did not start")
 
@@ -163,7 +163,7 @@ class Card:
         return h
 
     def reset(self): self.ask("R")
-    def quit(self): self.ask("Q", wait=3, tries=3)
+    def quit(self): self.ask("Q", wait=self.wait / 2, tries=3)
 
     def apdu(self, command):
         self.apdus += 1

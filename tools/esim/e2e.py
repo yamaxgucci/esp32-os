@@ -79,13 +79,13 @@ class Console:
         of it in the emulator takes ten seconds."""
         if not self.card:
             self.card = Card(self.link, self.wait)
-            self.card.start("esim wire")
+            self.card.start("esim wire idle=900", sec=20 * self.wait)
         return self.card
 
     def leave(self):
         if self.card:
             self.card.quit(); self.card = None
-            self.heard(30, rb"returned -?\d.*\\>")
+            self.heard(5 * self.wait, rb"returned -?\d.*\\>")
 
     def again(self): return self.card.again if self.card else 0
 
@@ -139,6 +139,7 @@ class Qemu(Console):
             b = open(os.path.join(build, name), "rb").read()
             whole[where:where + len(b)] = b
         open(self.flash, "wb").write(whole); open(self.efuse, "wb").write(bytes(1024))
+        self.wait = 60 if small else 6
         self.machine = ["-M", chip, "-global", f"driver=timer.{chip}.timg,property=wdt_disable,value=true", "-global", f"driver=nvram.{chip}.efuse,property=drive,value=efuse"]
         if not small:
             # with a panel and nobody looking QEMU takes half a second for every rectangle
@@ -374,6 +375,21 @@ def scenario(t):
     t.good("notification", "process", "-a", "-r")
 
 
+def short(t):
+    """The good way once, for a machine too slow for all of it."""
+    t.good("chip", "info")
+    t.good(*t.get(A))
+    print(f"      {t.took:.0f} s, the longest APDU {max(x for x, _ in t.times):.1f} s, {t.at.again()} asked again", flush=True)
+    a = list(t.profiles())
+    t.ok("one profile", len(a) == 1, a)
+    t.good("profile", "enable", a[0])
+    t.good("notification", "process", "-a", "-r")
+    if t.at.shell:
+        said = t.at.shell("esim check", b"never used", 900)
+        print(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", " ", said)[-700:])
+        t.ok("esim check: enabled and whole", "ENABLED" in said and ", whole" in said, said)
+
+
 def pictures(t):
     at = t.at
     over = lambda: at.heard(30, rb"returned -?\d.*\\>")
@@ -422,6 +438,7 @@ def main():
     p.add_argument("--chip", choices=("esp32s3", "esp32"), default="esp32s3", help="esp32: a build without external memory, `argon target esp32-cyd`, no screen")
     p.add_argument("--build", default="build", help="the build directory of the firmware (default %(default)s)")
     p.add_argument("--app", help="another image of the program: the emulator's esp32 does not run code from flash, which is where ESIM32.AXE keeps it")
+    p.add_argument("--short", action="store_true", help="one download, enable and a look: for the emulator's esp32, where a flash read takes 40 ms")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--only-shots", action="store_true")
     a = p.parse_args()
@@ -440,7 +457,8 @@ def main():
         else: raise SystemExit("the server did not start: " + os.path.join(out, "smdpp.log"))
         at = Qemu(out, ident, a.port + 1, a.shots or a.only_shots, a.chip, os.path.abspath(a.build), a.app) if a.qemu else HostCard(a.exec, out, ident) if a.exec else Board(a.serial, out)
         t = Test(at, Between([f"{SERVER}=127.0.0.1:{a.port}"]), a.lpac, out)
-        if not a.only_shots: scenario(t)
+        if a.short: short(t)
+        elif not a.only_shots: scenario(t)
         if (a.shots or a.only_shots) and a.qemu: pictures(t)
     finally:
         server.kill()
