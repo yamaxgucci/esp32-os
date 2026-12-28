@@ -351,6 +351,12 @@ static void test_voices(void)
     for (int k = 0; k < 40; k++) { wt_note_on(s_s, 40 + k, 90); take(0, 640); AG_CHECK(s_s->sounding <= 8); }
     for (int k = 0; k < 40; k++) wt_note_off(s_s, 40 + k);
     take(0, RATE); AG_CHECK_INT(s_s->sounding, 0); AG_CHECK_INT(step(RATE - 1000, 999), 0);
+    /* a core that cannot keep up: those that sound already go as well, without a click, and the newest stay */
+    fresh(); for (int k = 0; k < 6; k++) wt_note_on(s_s, 40 + k, 90);
+    take(0, 6400); AG_CHECK_INT(s_s->sounding, 6);
+    s_s->limit = 2; take(0, 640); AG_CHECK_INT(s_s->sounding, 2);
+    { int kept = 0; for (int i = 0; i < WT_POLY + 4; i++) if (s_s->v[i].st == 1) kept += s_s->v[i].key == 44 || s_s->v[i].key == 45; AG_CHECK_INT(kept, 2); }
+    s_s->limit = WT_POLY;
     /* one voice: the key still held comes back */
     fresh(); s_s->p.v[WP_MODE] = 2;
     wt_note_on(s_s, 45, 100); take(0, 6400); wt_note_on(s_s, 57, 100); take(0, 8192 + FN); spectrum(8192);

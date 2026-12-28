@@ -665,6 +665,19 @@ static void block(wt *s)
         s->clock[i] += dt * (s->p.v[at + 1] ? s->base[WP_TEMPO] * (1.0f / 60) * wt_rcp(wt_div_beats[ENUM(at + 2)]) : 0.02f * wt_exp2(wt_clamp(G(at), 0, 1) * 11));
         s->clock[i] -= wt_floor(s->clock[i]);
     }
+    /* the limit came down: those that sound already are too many as well */
+    for (;;) {
+        wt_voice *old = 0;
+        int       on = 0;
+        for (int i = 0; i < WT_POLY + 4; i++) {
+            wt_voice *v = &s->v[i];
+            if (v->st != 1 && v->st != 2) continue;
+            on++;
+            if (!old || (v->st == 2) > (old->st == 2) || (v->st == old->st && v->born < old->born)) old = v;
+        }
+        if (on <= (s->limit < 1 ? 1 : s->limit)) break;
+        old->st = 3;
+    }
     /* who plays where: each to the core that has less to do */
     int n = 0, load[2] = { 0, 0 };
     for (int i = 0; i < WT_POLY + 4; i++) if (s->v[i].st) { n += s->v[i].st != 3; const int k = s->lanes > 1 && load[1] < load[0]; s->v[i].lane = (uint8_t)k; load[k]++; }

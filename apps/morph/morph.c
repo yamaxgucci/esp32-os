@@ -59,7 +59,7 @@ static ag_handle_t  s_midi = -1;
 
 /* what is measured; percent are in sixteenths */
 static volatile int      s_load, s_limit = WT_POLY;
-static volatile uint32_t s_worst, s_deepest, s_heard;
+static volatile uint32_t s_worst, s_deepest, s_heard, s_turns, s_sends;
 
 /* ---- what is played ------------------------------------------------------ */
 
@@ -118,7 +118,8 @@ static void loudest(void)
  * that is being spent and it is still getting later, and come back by one. */
 static void sound_turn(void)
 {
-    static int      calm, mean;
+    static int      calm, mean, turns;
+    static uint32_t give = ~0u;     /* what handing a turn over costs when nothing is waited for: a USB card's rate changer */
     const ag_time_t t = ag_micros();
     take();
     wt_render(s_s, s_pcm, CHUNK);
@@ -130,17 +131,23 @@ static void sound_turn(void)
     if (s_out.sink == AG_PCM_SINK_WAV) { (void)ag_pcm_write(&s_out, s_pcm, CHUNK); return; }
     const int32_t late = (int32_t)(ag_micros() - s_out.next_due), behind = late > 0 ? late : 0;
     if ((uint32_t)behind > s_deepest) s_deepest = (uint32_t)behind;
-    mean += ((int)(us * 1600u / s_turn) - mean) / 8;
     calm++;
-    if (behind > (int32_t)((uint32_t)s_ahead * s_turn / 3) && mean > 88 * 16 && calm > 12) {
-        const int on = s_s->sounding, fit = on * 86 * 16 / mean;
+    /* what the output holds is some 40 ms, and a voice needs a turn or two to
+     * fade: a heavy chord is cut in its first 20 ms or it is heard to break */
+    if (behind > (int32_t)s_turn * 2 / 3 && mean > 88 * 16 && calm > 5) {
+        const int on = s_s->sounding, fit = on * 80 * 16 / mean;
         s_limit = fit < 1 ? 1 : fit < on ? fit : on > 1 ? on - 1 : 1;
         s_s->limit = s_limit;
         calm = 0;
     } else if (behind < (int32_t)s_turn && mean < 80 * 16 && s_limit < WT_POLY && calm > 80) { s_s->limit = ++s_limit; calm = 0; }
     const ag_time_t w = ag_micros();
     (void)ag_pcm_write(&s_out, s_pcm, CHUNK);
-    if (ag_micros() - w > s_turn / 4 && ag_micros() > s_out.next_due) s_out.next_due = ag_micros(); /* it had to wait: the output is full */
+    const uint32_t sent = (uint32_t)(ag_micros() - w);
+    if (turns < 100) { turns++; if (sent < give) give = sent; }
+    mean += ((int)((us + (sent < give ? sent : give)) * 1600u / s_turn) - mean) / 3;
+    s_sends = sent > s_sends ? sent : s_sends;
+    s_turns++;
+    if (sent > give + s_turn / 2 && ag_micros() > s_out.next_due) s_out.next_due = ag_micros(); /* it had to wait: the output is full */
     /* All that was kept ready is spent and more: this sound is broken already.
      * The core is shared with the thread that feeds the screen, so it is let
      * in, and what is lost is not run after. */
@@ -619,10 +626,13 @@ static int sound_open(int chosen)
             /* it falls back to nowhere by itself when the output will not have the rate */
             if (same(s_out.path, "/dev/pcmnull") && !(chosen && (same(s_sink, "null") || ends(s_sink, "pcmnull")))) { ag_pcm_close(&s_out); continue; }
             s_rate = k[i];
+            ag_pcm_set_chunk(&s_out, CHUNK); /* or it keeps time for 441 frames and a third of the sound is holes */
             return 1;
         }
     }
-    return ag_pcm_open(&s_out, "pcmnull", s_rate, 2) == 0; /* no output at all: the screen still works */
+    if (ag_pcm_open(&s_out, "pcmnull", s_rate, 2) != 0) return 0; /* no output at all: the screen still works */
+    ag_pcm_set_chunk(&s_out, CHUNK);
+    return 1;
 }
 
 int ag_main(int argc, char **argv)
@@ -725,7 +735,7 @@ int ag_main(int argc, char **argv)
     ag_printf("morph: sound to %s, %u ms ahead, %s\n", s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), mate ? "two cores" : "one core");
 
     const uint32_t t0 = ag_millis();
-    uint32_t       told = t0, looked = t0, changed = t0, sum = patch_sum(), kept_sum = sum;
+    uint32_t       had = 0, told = t0, looked = t0, changed = t0, sum = patch_sum(), kept_sum = sum;
     int            making = 0;
     while (!s_quit) {
         turn(s_ui->nd || (s_need && !s_making) ? 0 : 6);
@@ -745,9 +755,10 @@ int ag_main(int argc, char **argv)
             if (sum != kept_sum && now - changed > 4000 && !s_s->sounding && !s_need && state_path()) { kept_sum = sum; (void)sound_write(s_path); }
         }
         if (log && now - told > (uint32_t)log * 1000u) {
-            told = now;
-            ag_printf("morph: load %d%%, worst turn %u%%, %u ms late, voices %d of %d, loudest %u%%, frames copied %u, not had %u\n", s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_s->sounding, s_limit, (unsigned)s_heard, (unsigned)(s_s->lane[0].cache.copies + s_s->lane[1].cache.copies), (unsigned)(s_s->lane[0].cache.misses + s_s->lane[1].cache.misses));
-            s_worst = s_deepest = s_heard = 0;
+            const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - had) * CHUNK * 100000u / s_rate / (now - told));
+            had = n; told = now;
+            ag_printf("morph: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, voices %d of %d, loudest %u%%, frames copied %u, not had %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_s->sounding, s_limit, (unsigned)s_heard, (unsigned)(s_s->lane[0].cache.copies + s_s->lane[1].cache.copies), (unsigned)(s_s->lane[0].cache.misses + s_s->lane[1].cache.misses));
+            s_worst = s_deepest = s_heard = s_sends = 0;
         }
         if (quit && now - t0 > (uint32_t)quit * 1000u) s_quit = 1;
     }

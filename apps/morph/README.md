@@ -64,6 +64,13 @@ ESP32-S3 at 240 MHz, 44.1 kHz, `morph bench` on the S3-CAM board (28 December
 
 The effects are most of "nothing sounds".
 
+### Is the sound whole
+
+`log=5` says how much of the time was given to the output in sound: it must be
+100 %.  "0 ms late" alone proves nothing, it is measured by the program's own
+clock.  What a USB card really got is in the command `usb`: *ran dry* must not
+grow while MORPH plays.
+
 ## Memory
 
 3 MB of external memory: up to three tables of 16.4 KB a frame, a recording of

@@ -188,8 +188,9 @@ def shots(port):
     for c in "zcbm":
         key(c, False, True)
     time.sleep(6)
-    key("esc")
-    time.sleep(4)
+    for _ in range(3):                       # one is enough; a lost connection takes a key with it, and the shell minds none
+        key("esc")
+        time.sleep(3)
     for c in "echo slept well":
         key(c)
         time.sleep(0.06)
@@ -222,6 +223,7 @@ def log(path):
     loud = [int(x) for x in re.findall(r"loudest (\d+)", t)]
     note(max(loud or [0]) > 5, "what was played by hand was heard: loudest %s%%" % max(loud or [0]))
     note(not re.search(r"Guru|panic|fault|abort|not enough memory", t), "nothing fell")
+    note(re.search(r"\(pid \d+\)\s+returned 0", t), "it was left by Esc")
     note("shots: ok" in t, "every page was photographed")
     note("the formula is wrong" not in t, "every formula is understood")
 
