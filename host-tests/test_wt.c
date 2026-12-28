@@ -351,6 +351,17 @@ static void test_voices(void)
     for (int k = 0; k < 40; k++) { wt_note_on(s_s, 40 + k, 90); take(0, 640); AG_CHECK(s_s->sounding <= 8); }
     for (int k = 0; k < 40; k++) wt_note_off(s_s, 40 + k);
     take(0, RATE); AG_CHECK_INT(s_s->sounding, 0); AG_CHECK_INT(step(RATE - 1000, 999), 0);
+    /* seven saws are not an even step apart: evenly, all their beats come round together, over and over */
+    fresh(); s_s->p.v[WP_A_UNI] = 7; s_s->p.v[WP_A_DET] = 500; wt_note_on(s_s, 57, 100); take(0, 640);
+    {
+        const wt_oscs *o = &s_s->v[s_s->last].o[0];
+        uint32_t       was[7];
+        float          step_[6];
+        for (int i = 0; i < 7; i++) was[i] = o->ph[i];
+        take(0, 64);
+        for (int i = 0; i < 6; i++) { step_[i] = (float)(int32_t)((o->ph[i + 1] - was[i + 1]) - (o->ph[i] - was[i])); AG_CHECK(step_[i] > 0); }
+        AG_CHECK(step_[1] < step_[0] * 1.05f && step_[2] < step_[1] * .6f && step_[3] < step_[4] * .6f);
+    }
     /* a core that cannot keep up: those that sound already go as well, without a click, and the newest stay */
     fresh(); for (int k = 0; k < 6; k++) wt_note_on(s_s, 40 + k, 90);
     take(0, 6400); AG_CHECK_INT(s_s->sounding, 6);

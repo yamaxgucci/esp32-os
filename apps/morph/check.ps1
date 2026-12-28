@@ -44,7 +44,7 @@ try {
 
     # One start of the program a boot: the emulator itself falls now and then (an
     # access violation of its own) when a program is loaded a second time.
-    $presets = 1, 4, 11
+    $presets = 1, 4, 13
     $b = @('~run a:\morph.axe pcmnull en rate=22050 log=5\x0d', '=two cores', "!& '$py' apps\morph\check.py shots $Qmp",
            '=slept well')       # the line the script has typed into the shell after the program was left
     if ($Times -gt 1) { $b = $b[0..2] }

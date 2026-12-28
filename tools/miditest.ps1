@@ -30,9 +30,16 @@ foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH
         Write-Error "build\sd_card\$img is missing - run: argon apps"
     }
 }
+# MORPH.AXE comes on a card: HostFS is a serial port and loses a file of its size
+$card = 'build\miditest'
+New-Item -ItemType Directory -Force "$card\h" | Out-Null
+Copy-Item 'build\sd_card\MORPH.AXE' "$card\h\"
 $python = if ($env:ARGON_PYTHON) { $env:ARGON_PYTHON } else {
     (Get-Command python -ErrorAction Stop).Source
 }
+
+& $python tools\mkfatimg.py -o "$card\card.img" -s 64 "$card\h" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'mkfatimg failed' }
 
 # Only what this run started is stopped at the end.
 $before = @(Get-Process qemu-system-xtensa -ErrorAction SilentlyContinue |
@@ -41,7 +48,7 @@ Write-Host 'booting the emulator...'
 $qemu = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
     -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
         ". '$PSScriptRoot\idf-env.ps1'; & '$PSScriptRoot\qemu-run.ps1' -Tcp " +
-        "-Port $ConsolePort -NoBuild -HostFsPort 45557 -MidiPort $Midi -HostFs 'build\sd_card'")
+        "-Port $ConsolePort -NoBuild -HostFsPort 45557 -MidiPort $Midi -HostFs 'build\sd_card' -Sd -SdImage '$card\card.img'")
 try {
     & $python (Join-Path $PSScriptRoot 'miditest.py') '--midi' $Midi '--console' $ConsolePort
     $code = $LASTEXITCODE

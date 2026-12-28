@@ -48,6 +48,13 @@ const wt_fpreset wt_fpresets[] = {
     { WC_BASS, "Воббл", "Wobble",
       "osc1=p:gauss(n*110,300+500*w,90)+.6*gauss(n*110,2300-1200*w,140)+.3*gauss(n*110,2900,200)+.03/n\nosc2=w:saw(x)\nb.on=1\na.oct=-1\nb.oct=-1\nb.uni=3\nb.det=250\nb.level=550\na.uni=3\ns.on=1\ns.level=700\ns.route=3\n"
       "f1.type=1\nf1.cut=420\nf1.res=450\nf1.drive=450\ne1.sus=1000\ne1.rel=150\nl1.sync=1\nl1.div=12\nmode=2\nglide=120\nmod=lfo1>f1.cut 32\nmod=lfo1>a.pos 90\nmod=m1>f1.cut 25\nd.on=1\nd.drive=350\nk.on=1\nvol=433\n" },
+    { WC_BASS, "Толстый бас", "Fat bass",
+      "osc1=w:saw(x)\nosc2=w:pulse(x,.5-.47*w)\na.oct=-1\na.rand=0\nb.on=1\nb.oct=-1\nb.fine=7\nb.pos=250\nb.level=600\nb.rand=0\ns.on=1\ns.level=750\ns.shape=0\n"
+      "f1.type=8\nf1.cut=330\nf1.res=350\nf1.drive=420\nf1.key=300\ne1.att=0\ne1.dec=560\ne1.sus=700\ne1.rel=190\ne2.att=0\ne2.dec=360\ne2.sus=150\nmode=2\nglide=130\n"
+      "mod=env2>f1.cut 34\nmod=vel>f1.cut 10\nmod=m1>f1.cut 35\nd.on=1\nd.drive=180\nd.tone=900\nvol=690\n" },
+    { WC_LEAD, "Супер-пила", "Super saw",
+      "osc1=w:saw(x)\nosc2=w:saw(x)\na.uni=7\na.det=520\na.width=900\na.rand=1000\nf1.type=4\nf1.cut=340\nf1.res=0\nf1.key=1000\ne1.att=30\ne1.sus=1000\ne1.rel=320\n"
+      "mod=m1>a.det 45\nq.on=1\nq.hig=20\nr.on=1\nr.mix=160\npoly=8\nvol=709\n" },
     { WC_LEAD, "Стена пил", "Wall of saws",
       SAWS "b.on=1\na.uni=7\nb.uni=5\na.det=420\nb.det=520\nb.oct=1\nb.level=450\nn.on=1\nn.level=70\nf1.cut=880\nf1.res=100\ne1.att=90\ne1.sus=900\ne1.rel=300\nmod=m1>f1.cut -40\nmod=wheel>pitch 0 bi\nq.on=1\nq.log=-40\nq.hig=25\ny.on=1\ny.mix=180\nr.on=1\nr.mix=250\npoly=6\nvol=620\n" },
     { WC_LEAD, "Синхро-соло", "Sync lead",

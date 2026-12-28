@@ -259,6 +259,17 @@ static float warp_of(int mode, float x, float *fast)
     default: *fast = 1; return x;
     }
 }
+/* Voices of a unison an even step apart beat in step: all of it swells and
+ * sinks together, over and over.  These are the steps of the JP-8000, measured
+ * by A. Szabo (How to Emulate the Super Saw, 2010); other numbers of voices
+ * stand on the same line.  x: -1..1 */
+static float apart(float x)
+{
+    static const float at[8] = { -1, -0.5716f, -0.1775f, 0, 0.1810f, 0.5650f, 0.9767f, 0.9767f };
+    const float p = (x + 1) * 3, f = wt_floor(p);
+    const int   i = (int)f;
+    return at[i] + (at[i + 1] - at[i]) * (p - f);
+}
 /* one oscillator into l, r (r 0: one side).  `mod` is what modulates it.  The
  * height is 1 whatever the number of voices. */
 static void osc_run(const wt *s, wt_lane *ln, wt_voice *v, int which, float freq, float other, const float *mod, float *l, float *r)
@@ -290,7 +301,7 @@ static void osc_run(const wt *s, wt_lane *ln, wt_voice *v, int which, float freq
     for (int i = 0; i < WT_B; i++) left[i] = right[i] = mid[i] = 0;
     int used = 0;
     for (int u = 0; u < uni; u++) {
-        const float x = uni == 1 ? 0 : (float)u * dp - 1, d = x * spread;
+        const float x = uni == 1 ? 0 : (float)u * dp - 1, d = apart(x) * spread;
         const int   c = uni == 1 || 2 * u == uni - 1 || (uni % 2 == 0 && (2 * u == uni || 2 * u == uni - 2));
         const float g = uni == 1 ? 1 : (c ? gc : gs) * norm;
         const float f = wt_min(base * (1 + d * (1 + d * (0.5f + d * (1.0f / 6)))), 0.49f);
