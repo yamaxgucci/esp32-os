@@ -178,6 +178,15 @@ add_executable(argon_tests
     test_cc.c
     test_draw.c
     test_dsp.c
+    test_wt.c
+    "${ARGON_ROOT}/apps/common/wt/wt.c"
+    "${ARGON_ROOT}/apps/common/wt/wt_osc.c"
+    "${ARGON_ROOT}/apps/common/wt/wt_fx.c"
+    "${ARGON_ROOT}/apps/common/wt/wt_table.c"
+    "${ARGON_ROOT}/apps/common/wt/wt_expr.c"
+    "${ARGON_ROOT}/apps/common/wt/wt_math.c"
+    "${ARGON_ROOT}/apps/common/wt/wt_preset.c"
+    "${ARGON_ROOT}/apps/common/wt/wt_factory.c"
     test_ckt.c
     test_tube.c
     test_nam.c
@@ -248,7 +257,8 @@ target_include_directories(argon_tests PRIVATE
     "${ARGON_ROOT}/apps/common/agvm"
     ${ARGON_INCLUDES}
     "${ARGON_ROOT}/apps/common/ir"
-    "${ARGON_ROOT}/apps/common")
+    "${ARGON_ROOT}/apps/common"
+    "${ARGON_ROOT}/apps/common/wt")
 if(NOT MSVC)
     target_link_libraries(argon_tests PRIVATE m)
 endif()
