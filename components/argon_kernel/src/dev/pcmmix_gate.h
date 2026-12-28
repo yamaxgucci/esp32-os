@@ -12,7 +12,9 @@
  * in longer pieces than that is let go once or twice at first; what it writes
  * then stays over in its ring and is the reserve that stops it happening again.
  *
- * host-tests/test_pcmmix.c.
+ * Who runs ahead of the others waits for room in its ring (mix_write_session).
+ *
+ * host-tests/test_pcmmix.c: the mixer whole, under programs of every kind.
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
  */
 #ifndef ARGON_PCMMIX_GATE_H

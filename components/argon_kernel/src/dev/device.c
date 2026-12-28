@@ -131,6 +131,20 @@ static void call_leave_held(ag_device_t *dev, bool entered)
     }
 }
 
+void ag_dev_call_let_go(ag_device_t *dev)
+{
+    if (dev != NULL && dev->iolock != NULL && s_lock.call_release != NULL) {
+        s_lock.call_release(s_lock.ctx, dev->iolock);
+    }
+}
+
+void ag_dev_call_again(ag_device_t *dev)
+{
+    if (dev != NULL && dev->iolock != NULL && s_lock.call_hold != NULL) {
+        s_lock.call_hold(s_lock.ctx, dev->iolock);
+    }
+}
+
 ag_err_t ag_dev_init(const ag_dev_lock_t *lock_iface)
 {
     memset(s_devices, 0, sizeof(s_devices));

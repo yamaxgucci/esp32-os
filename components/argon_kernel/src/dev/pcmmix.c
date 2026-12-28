@@ -4,8 +4,7 @@
  * Several apps may open this device at once.  Each open gets a private ring;
  * write() pushes interleaved s16 frames into that ring.  When every client that
  * is playing has a full mix period (pcmmix_gate.h), they are summed (int32 →
- * saturating s16) and
- * written to a single exclusive sink: pcmvirt if present, then pcmusb, pcmrem,
+ * saturating s16) and written to a single exclusive sink: pcmvirt if present, then pcmusb, pcmrem,
  * pcm0, else pcmnull.  Missing clients contribute silence for that period.
  *
  * Each of those is looked for HERE and then on the node next door, so a board
@@ -45,6 +44,8 @@
  */
 #define PCMMIX_RING_BYTES  (16u * 1024u)
 #define PCMMIX_PERIOD      256u /* frames per mix tick */
+#define PCMMIX_LOOK_MS     2u   /* how often one that waits for room looks */
+#define PCMMIX_WAIT_MS     500u /* and how long at most */
 
 typedef struct pcmmix_client {
     int            used;
@@ -58,13 +59,16 @@ typedef struct pcmmix_client {
     uint64_t       bytes_drop_overflow;
     uint32_t       overflow_events;
     int64_t        wrote_us; /* last, to tell who is playing (pcmmix_gate.h) */
+    int            leaving;  /* closed; what it wrote is still to be heard */
+    uint32_t       gen;      /* which opening of this place it is */
 } pcmmix_client_t;
 
 typedef struct {
     ag_audio_fmt_t   mix_fmt;
     int              mix_fmt_set;
     pcmmix_client_t  clients[PCMMIX_CLIENTS];
-    int              client_count;
+    int              client_count; /* without those that are leaving */
+    uint32_t         gens;
 
     ag_device_t     *sink;
     int              sink_held;
@@ -425,6 +429,15 @@ static void period_pause(const pcmmix_state_t *st)
     }
 }
 
+static void client_free(pcmmix_client_t *c)
+{
+    ring_clear(c);
+    ag_port_free(c->ring);
+    c->ring = NULL;
+    c->used = 0;
+    c->leaving = 0;
+}
+
 static void mix_one_period(pcmmix_state_t *st)
 {
     const size_t fb = frame_bytes(&st->mix_fmt);
@@ -456,6 +469,9 @@ static void mix_one_period(pcmmix_state_t *st)
                 continue;
             }
             st->underrun_events++;
+        }
+        if (c->leaving && c->ring_used == 0u) {
+            client_free(c); /* that was the last of it */
         }
         any_data = 1;
         for (s = 0; s < PCMMIX_PERIOD; s++) {
@@ -524,20 +540,19 @@ static void mix_drain(pcmmix_state_t *st)
     while (guard-- > 0) {
         uint32_t have[PCMMIX_CLIENTS], n = 0;
         int64_t  quiet[PCMMIX_CLIENTS];
-        bool     full = false;
         for (size_t i = 0; i < PCMMIX_CLIENTS; i++) {
             const pcmmix_client_t *c = &st->clients[i];
             if (c->used && c->fmt_set) {
                 have[n] = (uint32_t)(c->ring_used / (fb * PCMMIX_PERIOD));
-                quiet[n++] = ag_port_us() - c->wrote_us;
-                full = full || c->ring_used > PCMMIX_RING_BYTES / 2u;
+                quiet[n] = ag_port_us() - c->wrote_us;
+                if (c->leaving) { /* no more will come: not waited for, and its end is played short */
+                    have[n] = 1u;
+                    quiet[n] = AG_MIX_QUIET * period_us;
+                }
+                n++;
             }
         }
-        const ag_mix_gate_t go = ag_mix_gate(have, quiet, n, period_us);
-        if (go == AG_MIX_WAIT && full) {
-            period_pause(st); /* it runs ahead of the others: hold it back */
-        }
-        if (go != AG_MIX_GO) {
+        if (ag_mix_gate(have, quiet, n, period_us) != AG_MIX_GO) {
             break;
         }
         mix_one_period(st);
@@ -547,6 +562,14 @@ static void mix_drain(pcmmix_state_t *st)
 static pcmmix_client_t *alloc_client(pcmmix_state_t *st)
 {
     size_t i;
+    for (i = 0; i < PCMMIX_CLIENTS && st->clients[i].used; i++) {
+    }
+    for (size_t k = 0; i == PCMMIX_CLIENTS && k < PCMMIX_CLIENTS; k++) {
+        if (st->clients[k].leaving) { /* a new sound before the end of an old one */
+            client_free(&st->clients[k]);
+            i = k;
+        }
+    }
     for (i = 0; i < PCMMIX_CLIENTS; i++) {
         if (!st->clients[i].used) {
             pcmmix_client_t *c = &st->clients[i];
@@ -557,6 +580,7 @@ static pcmmix_client_t *alloc_client(pcmmix_state_t *st)
             memset(c, 0, sizeof(*c));
             c->ring = ring;
             c->used = 1;
+            c->gen = ++st->gens;
             c->wrote_us = ag_port_us() - 1000000; /* not playing until it writes */
             st->client_count++;
             return c;
@@ -594,17 +618,29 @@ static ag_err_t mix_close_session(ag_device_t *dev, void *session)
     pcmmix_client_t *c = (pcmmix_client_t *)session;
 
     (void)dev;
-    if (c == NULL || !c->used) {
+    if (c == NULL || !c->used || c->leaving) {
         return -AG_EBADF;
     }
-    c->used = 0;
-    ring_clear(c);
-    ag_port_free(c->ring);
-    c->ring = NULL;
+    /*
+     * A beep beside music is written in one go and closed in the same
+     * millisecond, long before the music has come to where it is heard: it plays
+     * out with the writes of the others.  With nobody left to do that, here.
+     */
+    if (c->ring_used > 0u) {
+        c->leaving = 1;
+    } else {
+        client_free(c);
+    }
     if (s_st->client_count > 0) {
         s_st->client_count--;
     }
+    mix_drain(s_st);
     if (s_st->client_count == 0) {
+        for (size_t i = 0; i < PCMMIX_CLIENTS; i++) {
+            if (s_st->clients[i].used) {
+                client_free(&s_st->clients[i]);
+            }
+        }
         release_sink(s_st);
     }
     return AG_OK;
@@ -723,10 +759,47 @@ static int32_t mix_write_session(ag_device_t *dev, void *session,
         return -AG_EINVAL;
     }
     bytes = frames * fb;
-    ring_push(c, (const uint8_t *)buf, bytes);
-    c->bytes_in += (uint64_t)bytes;
-    c->wrote_us = ag_port_us();
-    mix_drain(s_st);
+    /*
+     * As much as there is room for, and the rest when there is.  A program with
+     * more in hand than a ring holds, or with no clock of its own, comes to the
+     * end of its ring while another is waited for; what was over used to be
+     * dropped, and a player beside a sequencer lost a third of its sound (28 Dec
+     * 2026).  It waits WITHOUT the device's lock: whoever is waited for has to
+     * get in to write.  It is not for ever - who writes nothing for three periods
+     * is not waited for, and whoever waits here is the one to see that.
+     */
+    const uint32_t gen = c->gen;
+    const uint8_t *src = (const uint8_t *)buf;
+    size_t         left = bytes;
+    for (uint32_t waited = 0;;) {
+        size_t now = PCMMIX_RING_BYTES - c->ring_used;
+        if (now > left || waited > PCMMIX_WAIT_MS) {
+            now = left; /* a clock that stands still: as it was, the oldest go */
+        }
+        now -= now % fb;
+        if (now > 0u) {
+            ring_push(c, src, now);
+            src += now;
+            left -= now;
+            c->bytes_in += (uint64_t)now;
+            c->wrote_us = ag_port_us();
+        }
+        mix_drain(s_st);
+        if (left == 0u) {
+            break;
+        }
+        if (PCMMIX_RING_BYTES - c->ring_used >= fb * PCMMIX_PERIOD) {
+            waited = 0;
+            continue;
+        }
+        ag_dev_call_let_go(dev);
+        ag_port_task_delay(ag_port_ms_to_ticks(PCMMIX_LOOK_MS));
+        ag_dev_call_again(dev);
+        waited += PCMMIX_LOOK_MS;
+        if (!c->used || c->leaving || c->gen != gen) {
+            return -AG_EBADF; /* closed under us, by another thread of the program */
+        }
+    }
     return (int32_t)bytes;
 }
 

@@ -584,6 +584,21 @@ else()
 endif()
 add_test(NAME midiout_tests COMMAND midiout_tests)
 
+# /dev/pcmmix as it ships, under programs that write each in its own way, in a
+# time that is only a number (pcm_stub/).
+find_package(Threads REQUIRED)
+add_executable(pcmmix_tests test_pcmmix.c)
+target_include_directories(pcmmix_tests BEFORE PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/pcm_stub")
+target_include_directories(pcmmix_tests PRIVATE
+    "${ARGON_ROOT}/components/argon_kernel/src"
+    ${ARGON_INCLUDES})
+target_link_libraries(pcmmix_tests PRIVATE Threads::Threads)
+if(NOT MSVC)
+    target_compile_options(pcmmix_tests PRIVATE -std=gnu11 -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME pcmmix_tests COMMAND pcmmix_tests)
+
 # QUILT's engine, twice: as it is, and in the sizes of a chip without external
 # memory (the same files with another #define).
 file(GLOB ARGON_DAW "${ARGON_ROOT}/apps/common/daw/*.c")

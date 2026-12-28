@@ -206,6 +206,17 @@ void ag_dev_note_done(void);
 void ag_dev_lockwatch(void);
 void ag_dev_lock_release(void);
 
+/*
+ * For a driver inside one of its own calls that has to wait for another caller
+ * of the same device: the device's lock is let go, and taken again.  The call
+ * still counts, so the device is not freed meanwhile, but everything else may
+ * have changed - a session closed, a slot given to another.  A program can be
+ * killed while it waits here, and its call is then counted for good: only for a
+ * device that is never unregistered.
+ */
+void ag_dev_call_let_go(ag_device_t *dev);
+void ag_dev_call_again(ag_device_t *dev);
+
 /* Held across a blocking display blit instead of the registry lock, so the
  * wire does not stop audio and the console; carries the "system is writing"
  * signal to the pin layer.  See devices.c. */
