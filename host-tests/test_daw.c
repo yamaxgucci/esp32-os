@@ -529,7 +529,7 @@ static void audio(void)
             AG_CHECK_INT(d->starved, 0);
             const int t0 = 22050, calm = corner(t0, t0 + 4000);
             AG_CHECK(top(t0, t0 + 4000) > 4000);
-            AG_CHECK(corner(0, ntake) < calm * 3 + 6); /* the seam of head and stream, the ends, the next round */
+            AG_CHECK(corner(0, ntake) < calm + 16384 / DW_B); /* the seam of head and stream, the ends, the next round: no sharper than a straight fade of DW_B frames */
             AG_CHECK(top(44100 * 3 + 9000, 44100 * 7 / 2 - 400) < 60);
             AG_CHECK(top(44100 * 7 / 2 + 2000, 44100 * 4 - 800) > 4000);
             /* and its place in the file is the one the clock says: against the sine itself */
