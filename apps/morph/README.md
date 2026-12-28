@@ -29,6 +29,14 @@ For people: [docs/user/10-morph.md](../../docs/user/10-morph.md) (in Russian).
 
 It uses the letters of MUSICGEN (`apps/musicgen/mg_font.c`).
 
+## In a browser
+
+`python apps/morph/web/build.py [OUT.html]` makes one page that needs nothing
+else: the same engine and the same screen as WebAssembly, with the mouse, keys,
+a MIDI keyboard and WAV files dropped on it. It is for listening and for trying
+the screen. How fast a board is it does not tell, and voices are never taken
+away there. Sounds that are saved stay in that browser.
+
 ## Threads
 
 | | core | |

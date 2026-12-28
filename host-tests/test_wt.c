@@ -429,6 +429,7 @@ static void test_factory(void)
     static wt_preset p;
     for (int i = 0; i < wt_nftables; i++) { AG_CHECK(strlen(wt_ftables[i].text) < sizeof p.osc[0].text); table(0, wt_ftables[i].text, wt_ftables[i].partials); }
     for (int i = 0; i < wt_nfpresets; i++) {
+        for (int en = 0; en < 2; en++) { static wt_preset q; AG_CHECK(wt_fpreset_get(i, en, &q)); AG_CHECK_STR(q.name, en ? wt_fpresets[i].en : wt_fpresets[i].ru); } /* whole */
         AG_CHECK(wt_fpreset_get(i, 0, &p)); AG_CHECK(wt_fpreset_get(i, 1, &p));
         int mods = 0, slots = 0;
         for (const char *q = wt_fpresets[i].text; *q;) {

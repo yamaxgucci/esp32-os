@@ -299,7 +299,7 @@ float wt_filter_gain(int type, float cut_hz, float res, float hz, float rate);
 
 typedef struct { uint8_t kind; int16_t size; char text[120]; } wt_source; /* where a table is from */
 enum { WTS_WAVE, WTS_PARTIALS, WTS_WAV };        /* a formula of x, of n, a file */
-typedef struct { char name[24]; wt_source osc[2]; char sample[120]; wt_patch p; } wt_preset;
+typedef struct { char name[32]; wt_source osc[2]; char sample[120]; wt_patch p; } wt_preset;
 void wt_preset_init(wt_preset *t);
 int  wt_preset_read(wt_preset *t, const char *text, int n);  /* 1: it was one */
 int  wt_preset_write(const wt_preset *t, char *to, int most); /* the length, 0 if there was no room */

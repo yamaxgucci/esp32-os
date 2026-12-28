@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MORPH - синтезатор ArgonOS в браузере</title>
+<style>
+  :root { --back: #14171b; --bench: #1d2126; --edge: #323941; --ink: #e8ebee; --dim: #98a2ad; --green: #3ddcaa; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--back); color: var(--ink); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 20px 16px 32px; }
+  .device { position: relative; background: #0a0c0e; border: 1px solid var(--edge); border-radius: 14px; padding: 12px; }
+  canvas { display: block; image-rendering: pixelated; touch-action: none; border-radius: 4px; background: #000; }
+  canvas:focus-visible, button:focus-visible, label:focus-within { outline: 2px solid var(--green); outline-offset: 2px; }
+  #start { position: absolute; inset: 12px; display: grid; place-content: center; justify-items: center; gap: 8px; background: rgb(8 11 13 / .82); border: 0; border-radius: 4px; color: var(--ink); font: inherit; cursor: pointer; width: calc(100% - 24px); }
+  #start b { font-size: 22px; font-weight: 600; background: var(--green); color: #06281d; padding: 10px 26px; border-radius: 9px; }
+  #start[hidden] { display: none; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; justify-content: center; }
+  .bar button, .bar .file { font: inherit; color: var(--ink); background: var(--bench); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 16px; cursor: pointer; }
+  .bar button:hover, .bar .file:hover { border-color: var(--dim); }
+  .bar button[aria-pressed=true] { background: var(--green); border-color: var(--green); color: #06281d; }
+  .file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .vol { display: flex; align-items: center; gap: 8px; color: var(--dim); }
+  input[type=range] { accent-color: var(--green); width: 130px; }
+  #state { color: var(--dim); font-variant-numeric: tabular-nums; min-height: 1.5em; text-align: center; }
+  .keys { max-width: 720px; color: var(--dim); display: grid; gap: 4px; }
+  .keys p { margin: 0; }
+  kbd { font: 13px/1 Consolas, monospace; color: var(--ink); background: var(--bench); border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: 4px; padding: 2px 6px; }
+  body.drop .device { border-color: var(--green); }
+</style>
+</head>
+<body>
+<div class="device">
+  <canvas id="glass" width="320" height="240" tabindex="0" aria-label="Экран синтезатора"></canvas>
+  <button id="start"><b>Включить</b><span>звук начнётся после нажатия</span></button>
+</div>
+<div class="bar">
+  <button id="demo" aria-pressed="false">Играть фразу</button>
+  <label class="file">Добавить WAV<input id="wav" type="file" accept=".wav,audio/wav" multiple></label>
+  <label class="vol">Громкость <input id="vol" type="range" min="0" max="100" value="80"></label>
+</div>
+<div id="state" role="status"></div>
+<div class="keys">
+  <p><kbd>Z</kbd> - <kbd>M</kbd> нижняя октава, <kbd>Q</kbd> - <kbd>P</kbd> верхняя, чёрные клавиши рядом выше: <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd>, <kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd></p>
+  <p>Звуки: стрелки у названия или нажми на само название. Ручку тяни вверх и вниз, стрелками клавиатуры тоже можно.</p>
+</div>
+<script>
+'use strict';
+const WASM = '@WASM@';
+const $ = id => document.getElementById(id), glass = $('glass'), g = glass.getContext('2d', { alpha: false });
+const say = t => { $('state').textContent = t; };
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* a page that may keep nothing still plays */ } } };
+const CHUNK = 256, AHEAD = 0.045;
+let x, mem, ctx, node, gain, sent = 0, eaten = 0, eatenAt = 0, dry = 0, spent = 0, made = 0, inside = false;
+
+/* ---- sound: the engine runs here and the output is kept a little ahead ---- */
+const WORKLET = `registerProcessor('out', class extends AudioWorkletProcessor {
+  constructor() { super(); this.q = []; this.at = 0; this.eaten = 0; this.dry = 0; this.n = 0; this.on = false; this.port.onmessage = e => { this.q.push(e.data); this.on = true; }; }
+  process(_, out) {
+    const [l, r] = out[0];
+    for (let i = 0; i < l.length; i++) {
+      const b = this.q[0];
+      if (!b) { if (this.on) { this.dry++; this.on = false; } break; }
+      l[i] = b[this.at] / 32768; r[i] = b[this.at + 1] / 32768; this.at += 2; this.eaten++;
+      if (this.at >= b.length) { this.q.shift(); this.at = 0; }
+    }
+    if (++this.n % 2 === 0) this.port.postMessage([this.eaten, this.dry]);
+    return true;
+  }
+});`;
+/* A page that the browser does not trust has no worklet: there the pieces are put one after another by the clock. */
+let next = 0;
+const plain = { port: { postMessage(b) {
+  const n = b.length / 2, a = ctx.createBuffer(2, n, ctx.sampleRate), q = ctx.createBufferSource();
+  for (let c = 0; c < 2; c++) { const d = a.getChannelData(c); for (let i = 0; i < n; i++) d[i] = b[i * 2 + c] / 32768; }
+  if (next < ctx.currentTime) { if (next) dry++; next = ctx.currentTime + .02; }
+  q.buffer = a; q.connect(gain); q.start(next); next += n / ctx.sampleRate;
+} } };
+function pump() {
+  if (!node || inside) return;
+  inside = true;
+  if (node === plain) { eaten = sent - Math.max(0, next - ctx.currentTime) * ctx.sampleRate; eatenAt = performance.now(); }
+  const gone = eaten + (performance.now() - eatenAt) * ctx.sampleRate / 1000;
+  if (sent < gone) sent = Math.max(sent, eaten);
+  for (let i = 0; i < 24 && sent - Math.min(gone, sent) < (node === plain ? .08 : AHEAD) * ctx.sampleRate; i++) {
+    const t = performance.now(), at = x.render(CHUNK), b = new Int16Array(mem.buffer, at, CHUNK * 2).slice();
+    spent += performance.now() - t; made += CHUNK;
+    node.port.postMessage(b, [b.buffer]);
+    sent += CHUNK;
+  }
+  inside = false;
+}
+async function start() {
+  if (ctx) { await ctx.resume(); return; }
+  ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
+  gain = ctx.createGain(); volume(); gain.connect(ctx.destination);
+  await ctx.resume();
+  try {
+    await ctx.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(WORKLET));
+    node = new AudioWorkletNode(ctx, 'out', { numberOfInputs: 0, outputChannelCount: [2] });
+    node.connect(gain);
+    node.port.onmessage = e => { [eaten, dry] = e.data; eatenAt = performance.now(); pump(); };
+  } catch { node = plain; setInterval(pump, 8); }
+  eatenAt = performance.now(); pump();
+  $('start').hidden = true; glass.focus();
+}
+function volume() { if (gain) gain.gain.value = ($('vol').value / 100) ** 2; }
+$('vol').oninput = volume;
+$('start').onclick = () => start().catch(e => { ctx = null; say('Звук не включился: ' + e.message); });
+
+/* ---- the picture ---- */
+let picture, shown = 0;
+function frame(ms) {
+  requestAnimationFrame(frame);
+  if (!node) x.render(64); /* nothing plays yet, and a table is taken over between blocks */
+  if (x.frame(ms >>> 0)) { picture.data.set(new Uint8ClampedArray(mem.buffer, x.glass(), 320 * 240 * 4)); g.putImageData(picture, 0, 0); }
+  if (ms - shown > 1000) {
+    shown = ms;
+    if (made) { const p = spent / (made / ctx.sampleRate * 1000) * 100; x.load(Math.round(p)); spent = made = 0; say(`Звук занимает ${p.toFixed(1)} % одного ядра ноутбука, разрывов: ${dry}`); }
+    keep();
+  }
+}
+function fit() {
+  const w = Math.min(innerWidth - 60, 1280), h = innerHeight - 230, k = Math.min(w / 320, h / 240), z = Math.max(k >= 2 ? Math.floor(k * devicePixelRatio) / devicePixelRatio : k, .8);
+  glass.style.width = 320 * z + 'px'; glass.style.height = 240 * z + 'px';
+}
+addEventListener('resize', fit);
+
+/* ---- hands ---- */
+const finger = new Map();
+const at = e => { const r = glass.getBoundingClientRect(); return [Math.floor((e.clientX - r.left) * 320 / r.width), Math.floor((e.clientY - r.top) * 240 / r.height)]; };
+glass.onpointerdown = e => {
+  let f = 0; const used = [...finger.values()]; while (used.includes(f)) f++;
+  if (f > 4) return;
+  glass.focus(); glass.setPointerCapture(e.pointerId); finger.set(e.pointerId, f); x.down(f, ...at(e)); e.preventDefault();
+};
+glass.onpointermove = e => { if (finger.has(e.pointerId)) x.move(finger.get(e.pointerId), ...at(e)); };
+glass.onpointerup = glass.onpointercancel = e => { if (finger.has(e.pointerId)) { x.up(finger.get(e.pointerId)); finger.delete(e.pointerId); } };
+const CODE = { Enter: 0x28, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b, Space: 0x2c, Minus: 0x2d, Equal: 0x2e, BracketLeft: 0x2f, BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33, Quote: 0x34, Backquote: 0x35, Comma: 0x36, Period: 0x37, Slash: 0x38,
+  Home: 0x4a, PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e, ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52, NumpadEnter: 0x58, Digit0: 0x27 };
+for (let i = 0; i < 26; i++) CODE['Key' + String.fromCharCode(65 + i)] = 4 + i;
+for (let i = 1; i < 10; i++) CODE['Digit' + i] = 0x1d + i;
+const held = new Set();
+addEventListener('keydown', e => {
+  const c = CODE[e.code];
+  if (!c || e.ctrlKey || e.metaKey || e.altKey || !$('start').hidden) return;
+  if (document.activeElement !== glass && ['Tab', 'Space', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.code)) return; /* the page's own buttons */
+  if (e.code === 'Tab') return;
+  e.preventDefault(); held.add(c);
+  x.key(c, e.key.length === 1 ? e.key.charCodeAt(0) : 0, e.repeat ? 1 : 0);
+});
+addEventListener('keyup', e => { const c = CODE[e.code]; if (held.delete(c)) x.keyup(c); });
+addEventListener('blur', () => { for (const c of held) x.keyup(c); held.clear(); for (const f of finger.values()) x.up(f); finger.clear(); });
+$('demo').onclick = async () => { const on = $('demo').getAttribute('aria-pressed') !== 'true'; if (on && !node) try { await start(); } catch (e) { ctx = null; say('Звук не включился: ' + e.message); return; } $('demo').setAttribute('aria-pressed', on); x.demo(on ? 1 : 0); };
+
+/* ---- files, and what is remembered ---- */
+const bytes = (p, n) => new Uint8Array(mem.buffer, p, n);
+const put = s => { const b = new TextEncoder().encode(s).subarray(0, 8190), p = x.text_at(); bytes(p, b.length + 1).set([...b, 0]); return b.length; };
+const read = p => { const b = new Uint8Array(mem.buffer, p, 8192); return new TextDecoder().decode(b.subarray(0, b.indexOf(0))); };
+async function files(list) {
+  const got = [], bad = [];
+  for (const f of list) {
+    const b = new Uint8Array(await f.arrayBuffer()), p = /\.wav$/i.test(f.name) ? x.wav_room(b.length) : 0;
+    if (p) bytes(p, b.length).set(b);
+    let name = f.name.replace(/\.wav$/i, '').replace(/[^\p{L}\d-]+/gu, '_');
+    while (new TextEncoder().encode(name).length > 27) name = name.slice(0, -1); /* 32 bytes on the board, with .WAV */
+    put(name + '.WAV');
+    (p && x.wav_done(b.length) ? got : bad).push(f.name);
+  }
+  if (bad.length) say('Не читается: ' + bad.join(', '));
+  else if (got.length) say('Добавлено: ' + got.join(', ') + '. Открой страницу «Осц» и нажми WAV.');
+  shown = performance.now() + 5000;
+}
+$('wav').onchange = e => { files(e.target.files); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop'); });
+addEventListener('dragleave', () => document.body.classList.remove('drop'));
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); files(e.dataTransfer.files); });
+let last = '';
+function keep() {
+  if (x.sound_get()) { const s = read(x.text_at()); if (s !== last) { last = s; store.set('morph.sound', s); } }
+  if (x.own_changed()) store.set('morph.own', JSON.stringify(Array.from({ length: x.own_count() }, (_, i) => read(x.own_get(i)))));
+}
+async function midi() {
+  if (!navigator.requestMIDIAccess) return;
+  try {
+    const m = await navigator.requestMIDIAccess(), hear = () => { let n = 0; for (const i of m.inputs.values()) { n++; i.onmidimessage = e => { if (e.data[0] < 0xF0) x.midi(e.data[0], e.data[1] || 0, e.data[2] || 0); }; } x.has_midi(n ? 1 : 0); };
+    m.onstatechange = hear; hear();
+  } catch { /* not allowed: keys and the mouse are left */ }
+}
+const RATE = 44100; /* as on the board */
+(async () => {
+  const code = Uint8Array.from(atob(WASM), c => c.charCodeAt(0));
+  x = (await WebAssembly.instantiate(code, { js: { pump } })).instance.exports; mem = x.memory;
+  if (!x.init(RATE, 0)) throw new Error('engine');
+  try { for (const s of JSON.parse(store.get('morph.own') || '[]')) x.own_put(put(s)); } catch { /* spoiled: begin with none */ }
+  const s = store.get('morph.sound'); if (s) x.sound_put(put(s));
+  picture = g.createImageData(320, 240); fit(); requestAnimationFrame(frame); midi();
+})().catch(e => say('Не запустилось: ' + e.message));
+</script>
+</body>
+</html>
