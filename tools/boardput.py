@@ -9,10 +9,14 @@ needs no protocol at either end - so this drives it.
 
     python tools/boardput.py -p COM4 build/apps/REMDISP.SYS a:\\remdisp.sys
 
-It is not fast and is not meant to be: hex over 115200 with the console echoing
-every line is about 5 KB/s, so a driver is a second and a megabyte is four
-minutes.  Use it for the small things that change often - a .SYS, a config, a
-test image - and the card reader for the game.
+A file over 16 KB goes the fast way, by itself: FASTPUT.AXE on the board takes the
+cable from the console, raises it to 921600 and reads raw blocks with a checksum -
+166 KB in 2.7 s on the S3-CAM (28 Dec 2026), where the hex took nine minutes.  The
+first time it is put on the board too, from build/apps (`argon apps` builds it; it
+has to be for this board's chip), which takes 40 s once.  It needs an OS with ABI
+0.82; on an older one, and with --slow, everything goes as hex, 0.3 KB/s.
+
+One upload at a time to one port, and no other program on that port meanwhile.
 
 Nothing here resets the board.  What is running keeps running, which is the
 point: this is for replacing a driver and rebooting once, not for a harness.
@@ -21,6 +25,7 @@ import argparse
 import http.client
 import os
 import re
+import struct
 import sys
 import time
 import uuid
@@ -88,6 +93,104 @@ def over_http(host, port, name, data):
     return 0 if resp.status in (200, 201, 303) else 1
 
 
+def quiet_port(port, baud, xonxoff):
+    """Open without touching DTR/RTS: see over_serial for why."""
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = 0.05
+    ser.xonxoff = xonxoff
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    return ser
+
+
+def wait_for(ser, what, seconds):
+    end, got = time.time() + seconds, b""
+    while time.time() < end:
+        got += ser.read(4096)
+        if any(w in got for w in what):
+            break
+    return got
+
+
+def fast_once(port, baud, helper, dst, data, speed):
+    """1 it is there and whole, 0 no such helper on the board, -1 it did not work out."""
+    ser = quiet_port(port, baud, False)
+    try:
+        ser.write(b"END\r\n")              # a recv left over from before
+        drain(ser, 0.4)
+        ser.write(("run %s %s %d %d\r" % (helper, dst, len(data), speed)).encode())
+        got = wait_for(ser, (b"fastput: ready", b"fastput: cannot", b"not found",
+                             b"failed", b"cannot"), 8)
+        if b"fastput: cannot" in got:
+            sys.exit("boardput: the board cannot write %s" % dst)
+        if b"fastput: ready" not in got:
+            return 0
+        time.sleep(0.7)                    # it takes the cable 0.4 s after saying so
+        ser.baudrate = speed
+        time.sleep(0.1)
+        ser.reset_input_buffer()
+        at = again = 0
+        t0 = time.time()
+        while at < len(data) and again < 8:
+            block = data[at:at + 1024]
+            total = 2166136261
+            for c in block:
+                total = ((total ^ c) * 16777619) & 0xffffffff
+            ser.write(block + struct.pack("<I", total))
+            end, say = time.time() + 5, b""
+            while not say and time.time() < end:
+                say = ser.read(1)
+            if say == b"K":
+                at += len(block)
+                again = 0
+            elif say == b"E":
+                break
+            else:
+                again += 1
+                time.sleep(0.1)
+        took = time.time() - t0
+        ser.baudrate = baud
+        got = wait_for(ser, (b"fastput: whole %d" % len(data), b"fastput: FAILED"),
+                       6 if at == len(data) else 40)
+        if b"fastput: whole %d" % len(data) in got:
+            print("boardput: %d bytes written in %.1f s" % (len(data), took))
+            return 1
+        print("boardput: the fast way stopped at %d of %d" % (at, len(data)))
+        return -1
+    finally:
+        ser.close()
+
+
+def over_fast(port, baud, dst, data):
+    """True when the file is there; False: go the slow way."""
+    here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "build", "apps", "FASTPUT.AXE")
+    drives = [dst[0].lower() + ":"] if dst[1:2] == ":" else []
+    drives += [d for d in ("a:", "c:") if d not in drives]
+    for d in drives:
+        for speed in (921600, 115200):
+            r = fast_once(port, baud, d + "\\fastput.axe", dst, data, speed)
+            if r > 0:
+                return True
+            if r == 0:
+                break
+        else:
+            return False
+    if not os.path.exists(here):
+        print("boardput: no FASTPUT.AXE on the board nor in build/apps "
+              "(`argon apps` builds it) - as hex, 0.3 KB/s")
+        return False
+    print("boardput: putting FASTPUT.AXE on the board first, once")
+    with open(here, "rb") as f:
+        helper = f.read()
+    if not over_serial(port, baud, drives[0] + "\\fastput.axe", helper):
+        return False
+    return fast_once(port, baud, drives[0] + "\\fastput.axe", dst, data, 921600) > 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-p", "--port", help="serial port, for the hex path")
@@ -97,6 +200,8 @@ def main():
                          "running on it.  Two hundred times faster than the "
                          "console and the only way that scales to a megabyte")
     ap.add_argument("--http-port", type=int, default=80)
+    ap.add_argument("--slow", action="store_true",
+                    help="as hex through `recv`, whatever the size")
     ap.add_argument("src", help="file on this machine")
     ap.add_argument("dst", nargs="?",
                     help="path on the board, e.g. a:\\remdisp.sys "
@@ -116,6 +221,10 @@ def main():
     if not args.port or not args.dst:
         sys.exit("boardput: need -p PORT and a destination, or --http HOST")
     print("boardput: %s -> %s, %d bytes" % (args.src, args.dst, len(data)))
+
+    if len(data) > 16 * 1024 and not args.slow:
+        if over_fast(args.port, args.baud, args.dst, data):
+            return
 
     #
     # And try again if it came up short.
@@ -148,14 +257,7 @@ def over_serial(port, baud, dst, data):
     # They have to be off before the handle exists, not cleared after it, which
     # is too late; pyserial does that if they are set before open().
     #
-    ser = serial.Serial()
-    ser.port = port
-    ser.baudrate = baud
-    ser.timeout = 0.05
-    ser.xonxoff = True
-    ser.dtr = False
-    ser.rts = False
-    ser.open()
+    ser = quiet_port(port, baud, True)
     try:
         #
         # END first, in case the last run of this was interrupted.  A `recv`

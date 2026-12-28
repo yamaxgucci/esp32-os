@@ -262,6 +262,13 @@
     { "out": "GC2145.SYS", "group": "core", "include": ["apps/gc2145"], "src": ["apps/gc2145/gc2145.c"] },
     { "out": "CAM.AXE", "group": "core", "src": ["apps/cam/cam.c"] },
     {
+      "out": "FASTPUT.AXE", "group": "core",
+      "_note": "the board's end of tools/boardput.py: a file over the console's cable, raw and at 921600",
+      "include": ["apps/common/libc"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin",
+      "src": ["apps/fastput/fastput.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
       "out": "TONE.AXE", "group": "core",
       "_note": "A pure sine to /dev/pcm0 at a chosen frequency, level and length - the level is the volume (the I2S DAC has no gain of its own). A steady tone is the cleanest dropout test. Needs [audio] pins in BOARD.CFG.",
       "include": ["apps/common", "apps/common/libc"],
