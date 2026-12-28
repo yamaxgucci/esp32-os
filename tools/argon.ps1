@@ -824,6 +824,13 @@ switch ($Command.ToLowerInvariant()) {
         exit $LASTEXITCODE
     }
 
+    'morphcyd' {
+        # MORPH32 on an emulated ESP32 without external memory: does it fit,
+        # and what is left.  Wants a tree set to esp32-cyd; see the script.
+        Invoke-Ps1 (Join-Path $PSScriptRoot '..\apps\morph\cyd.ps1') $Rest
+        exit $LASTEXITCODE
+    }
+
     'nettest' {
         # The network in the emulator, against servers this PC runs.  Not part
         # of `check`: it wants two ports and a Python that can bind them, and a

@@ -12,6 +12,7 @@
  *                                 a key sooner, more forgive a slow moment
  *   rate=N                        44100 unless the output wants another
  *   pcm0 | pcmmix | pcmnull | ... where it sounds
+ *   blind                         no screen is looked for, but all is painted: for a test
  *   en | ru, quit=SEC, log=SEC
  *
  * Threads: one makes sound and owns the engine, another lends it the second
@@ -34,7 +35,7 @@
 #include "morph_ui.h"
 #include "wt_math.h"
 
-#ifdef WT_SMALL /* a chip with no memory outside: everything comes from the inner kind, and the card gives back its 44 KB while the program runs */
+#ifdef WT_SMALL /* a chip with no memory outside: everything comes from the inner kind, and the card may have to give back its 44 KB while the program runs */
 AG_APP_SIZED("MORPH", "1.0", "argon", 0, 8 * 1024, 4 * 1024);
 #define BAND 8
 #define AHEAD_MS 35
@@ -67,11 +68,11 @@ static wt_expr      s_expr;
 static wt_table     s_tab[3]; /* two that sound and one to make the next in */
 static ag_pcm_t     s_out;
 static int16_t      s_pcm[CHUNK * 2];
-static uint16_t     s_band[MUI_W * BAND];
+static uint16_t     s_band[MUI_W * BAND] __attribute__((aligned(4)));
 static char         s_sink[AG_PATH_MAX], s_path[AG_PATH_MAX], s_text[TEXT_MAX];
 static uint32_t     s_rate = RATE, s_turn;
 static volatile int s_run, s_mate, s_live; /* the sound thread, its helper; s_live: somebody renders */
-static int          s_ahead, s_screen, s_quit, s_ejected;
+static int          s_ahead, s_screen, s_quit, s_ejected, s_blind;
 static volatile int s_need; /* need: tables to be made, a bit each */
 static ag_gfxinfo_t s_info;
 static ag_sem_t     s_go;
@@ -171,17 +172,18 @@ static void sound_turn(void)
     /* All that was kept ready is spent and more: this sound is broken already.
      * The core is shared with the thread that feeds the screen, so it is let
      * in, and what is lost is not run after. */
-    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay((uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; }
+    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; }
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
     if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
 }
+static volatile uint32_t s_left[2]; /* of the stacks: never used */
 static void sound_thread(void *arg)
 {
     (void)arg;
     for (int i = 0; i < s_ahead; i++) (void)ag_pcm_write(&s_out, s_pcm, CHUNK); /* silence: so much to be late in */
     ag_pcm_pace_start(&s_out);
-    while (s_run) sound_turn();
+    while (s_run) { sound_turn(); if (!(s_turns & 255)) s_left[0] = ag_stack_left(); }
 }
 
 /* ---- MIDI ---------------------------------------------------------------- */
@@ -346,7 +348,7 @@ static int room(wt_table *t, int frames) /* as many frames as there is memory fo
 #ifdef WT_SMALL
     ag_meminfo_t m; /* the screen, the keyboards and the card on its way back want some too */
     ag_meminfo(&m);
-    const int32_t most = ((int32_t)m.fast_free - 12 * 1024) / (int32_t)wt_table_bytes(1);
+    const int32_t most = ((int32_t)m.fast_free - 20 * 1024) / (int32_t)wt_table_bytes(1);
     if (frames > most) frames = most;
 #endif
     for (; frames >= 1; frames = frames > 8 ? frames * 3 / 4 : frames - 1) if ((t->d = get(wt_table_bytes(frames))) != NULL) break;
@@ -405,8 +407,8 @@ static void make_table(int o)
 }
 static void sample_load(void)
 {
-    static float x[256];
-    static uint8_t tmp[1024];
+    float   *const x = (float *)(void *)s_band; /* neither is wanted now: this thread paints and saves */
+    uint8_t *const tmp = (uint8_t *)s_text;
     if (!strcmp(s_waveof, s_t.sample)) return;
     s_next = (wt_sample){ 0 };
     send(0, EV_SAMPLE, 0, 0);
@@ -424,7 +426,7 @@ static void sample_load(void)
         if (s_wave) {
             for (uint32_t i = 0; i < n; i += 256) {
                 const int k = n - i < 256 ? (int)(n - i) : 256;
-                (void)wt_wav_read(&f, i, x, k, tmp, sizeof tmp);
+                (void)wt_wav_read(&f, i, x, k, tmp, 1024);
                 for (int j = 0; j < k; j++) s_wave[i + (uint32_t)j] = (int16_t)(wt_clamp(x[j], -1, 1) * 32700);
                 if (i % 16384 == 0) { ag_heartbeat(); s_ui->busy = 1 + (int)(i / (n / 98 + 1)); }
             }
@@ -533,7 +535,7 @@ static void present(mui_rect r)
         const mui_rect q = { r.x, (int16_t)y, r.w, (int16_t)(r.y + r.h - y < BAND ? r.y + r.h - y : BAND) };
         mui_band(s_ui, s_band, q);
         const ag_blit_t b = { .px = s_band, .stride = (uint32_t)q.w * 2, .surf_w = MUI_W, .surf_h = MUI_H, .x = (uint16_t)q.x, .y = (uint16_t)q.y, .w = (uint16_t)q.w, .h = (uint16_t)q.h };
-        (void)ag_gfx_present(&b);
+        if (!s_blind) (void)ag_gfx_present(&b);
     }
 }
 static void turn(uint32_t wait)
@@ -571,7 +573,7 @@ static void turn(uint32_t wait)
     mui_rect r;
     /* a rectangle at a time, and the fingers in between: a key must not wait for a whole page */
     if (s_screen && ag_focused()) { if (mui_take(s_ui, &r)) present(r); }
-    else while (mui_take(s_ui, &r)) { }
+    else while (mui_take(s_ui, &r)) if (s_blind) present(r);
 }
 
 /* ---- a phrase played by itself -------------------------------------------- */
@@ -689,6 +691,7 @@ static int program(int argc, char **argv)
         if (same(a, "en") || same(a, "ru")) { lang = same(a, "en"); continue; }
         if (same(a, "bench")) { measure = 1; continue; }
         if (same(a, "demo")) { demo = 1; continue; }
+        if (same(a, "blind")) { s_blind = 1; continue; }
         if (ends(a, ".mph")) { open_ = a; continue; }
         if (ends(a, ".wav")) wav = 1;
         else if (!same(a, "null") && (a[0] | 32) != 'p' && a[0] != '/' && !same(a, "mix")) {
@@ -700,7 +703,10 @@ static int program(int argc, char **argv)
     }
 #ifdef WT_SMALL
     const int had_open = open_ && sound_read(open_); /* before the card goes */
-    if (!wav && AG_HAS(ag_api()->fs, media) && ag_media(0) == AG_OK) s_ejected = 1;
+    ag_meminfo_t have;
+    ag_meminfo(&have);
+    /* the program takes 155 KB with its tables; the card is let go only if that leaves too little */
+    if (!wav && have.fast_free < 190 * 1024 && AG_HAS(ag_api()->fs, media) && ag_media(0) == AG_OK) s_ejected = 1;
     if (rate > 24000) rate = RATE; /* its lines are short */
 #endif
     s_rate = (uint32_t)(rate < 22050 ? 22050 : rate > 48000 ? 48000 : rate);
@@ -781,7 +787,7 @@ static int program(int argc, char **argv)
         goto free_all;
     }
 
-    s_screen = ag_gfx_acquire(&s_info) == AG_OK;
+    s_screen = !s_blind && ag_gfx_acquire(&s_info) == AG_OK;
     if (s_screen && (s_info.width < MUI_W || s_info.height < MUI_H)) { ag_gfx_release(); s_screen = 0; }
     if (!s_screen) ag_printf("morph: no 320x240 display - it can be played by MIDI and keys, Esc quits\n");
 
@@ -807,7 +813,7 @@ static int program(int argc, char **argv)
     ag_printf("morph: sound to %s, %u ms ahead, %s\n", s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), mate ? "two cores" : "one core");
 
     const uint32_t t0 = ag_millis();
-    uint32_t       had = 0, told = t0, looked = t0, changed = t0, sum = patch_sum(), kept_sum = sum;
+    uint32_t       had = 0, told = t0, looked = t0, changed = t0, begun = t0, sum = patch_sum(), kept_sum = sum;
     int            making = 0;
     while (!s_quit) {
         turn(s_ui->nd || (s_need && !s_making) ? 0 : 6);
@@ -818,6 +824,7 @@ static int program(int argc, char **argv)
         else if (s_need) { making = 1; make(); }
         const uint32_t now = ag_millis();
         if (demo && !(s_need & 1)) phrase(now - t0);
+        if (s_blind && s_ui->page != (int)((now - t0) / 1500 % MP_N)) { s_ui->page = (int)((now - t0) / 1500 % MP_N); mui_all(s_ui); }
         /* As it was left, for a board is switched off, not closed.  A write to flash
          * holds up what plays, so it waits until nothing does. */
         if (now - looked > 1000) {
@@ -831,8 +838,14 @@ static int program(int argc, char **argv)
             had = n; told = now;
             ag_printf("morph: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, voices %d of %d, loudest %u%%, frames copied %u, not had %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_s->sounding, s_limit, (unsigned)s_heard, (unsigned)(s_s->lane[0].cache.copies + s_s->lane[1].cache.copies), (unsigned)(s_s->lane[0].cache.misses + s_s->lane[1].cache.misses));
             s_worst = s_deepest = s_heard = s_sends = 0;
+#ifdef WT_SMALL
+            ag_meminfo_t m;
+            ag_meminfo(&m);
+            ag_printf("morph: %u KB free, stacks never used: this one %u, sound %u\n", (unsigned)(m.fast_free / 1024), (unsigned)ag_stack_left(), (unsigned)s_left[0]);
+#endif
         }
-        if (quit && now - t0 > (uint32_t)quit * 1000u) s_quit = 1;
+        if (s_blind && s_need) begun = now; /* an emulator takes its time over a table */
+        if (quit && now - begun > (uint32_t)quit * 1000u) s_quit = 1;
     }
     send(0, EV_QUIET, 0, 1);
     drained();

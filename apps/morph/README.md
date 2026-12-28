@@ -115,6 +115,36 @@ were given to a search that turned MORPH's knobs. The spectrum over time, 25 Hz
 to 12 kHz, came within 2.2-3.5 dB on average. Resonance at full takes 4 dB from
 the lows of the ladder filter, and nothing from the 12 and 24 dB ones.
 
+## A plain ESP32 without external memory
+
+`MORPH32.AXE` is the same program built with `WT_SMALL` for the CYD: put it on
+the card as `MORPH.AXE`.  **It has run in the emulator only, not on a board**
+(28 December 2026): how much of the processor it takes and how it sounds there
+are not known yet.
+
+| | MORPH | MORPH32 |
+|---|---|---|
+| rate, sides | 44.1 kHz, two | 22 kHz, one (it has one speaker) |
+| voices | 16 | 6 |
+| a frame of a table | 2048 points, 512 harmonics | 512 points, 128 harmonics |
+| frames | up to 64 | up to 8, 4 when both oscillators sound |
+| echo | 2 s | .37 s; a longer one is halved until it fits, so it stays in time |
+| room | 330 KB | 22 KB, rings a little: repeats .33 against .11 |
+| a recording as noise | 512K samples | 6000 samples |
+| filters of the comb kind | every voice | four at once, the rest are low-pass |
+
+The numbers of a sound are the same, so files go from one to the other.  The 33
+factory sounds have the same spectrum within a few dB, some are 2-5 dB louder.
+
+It takes 112 KB of the 205 KB an ESP32 has free with nothing else running, and
+the tables 4-31 KB more; 63-93 KB are left while it plays. With less than 190 KB
+free at the start it lets the card go (44 KB) and mounts it again at the end: until
+then sounds and WAVs come from C: only.  Fonts and the texts of the sounds are
+read out of flash.
+
+`argon morphcyd` starts it on an emulated ESP32, `host-tests/test_wt_small.c`
+holds the engine to its size.
+
 ## Memory
 
 3 MB of external memory: up to three tables of 16.4 KB a frame, a recording of
