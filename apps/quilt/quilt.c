@@ -743,8 +743,8 @@ static int free_name(char *to, const char *dir, const char *ext)
     plain_name(n);
     for (int i = 1; i < 1000; i++) {
         ag_stat_t st;
-        const int room = i < 2 ? 8 : i < 10 ? 7 : i < 100 ? 6 : 5;
-        if (i < 2) snprintf(x, sizeof x, "%s%s", n, ext); else snprintf(x, sizeof x, "%.*s%d%s", room, n, i, ext);
+        n[i < 2 ? 8 : i < 10 ? 7 : i < 100 ? 6 : 5] = 0; /* no "%.*s": this snprintf has none */
+        if (i < 2) snprintf(x, sizeof x, "%s%s", n, ext); else snprintf(x, sizeof x, "%s%d%s", n, i, ext);
         join(to, dir, x, "");
         const ag_err_t e = ag_stat(to, &st);
         if (e == -AG_ENOENT) return 1;
@@ -1136,7 +1136,7 @@ static int check_names(void)
     new_song(); CALLED("QTSTNAMES"); s_s->tempo = 1000; SAVED(0);
     const uint32_t first = sum_of(p[0]);
     new_song(); CALLED("QTSTNAMES"); s_s->tempo = 1100; SAVED(1);
-    SURE(!same(p[0], p[1]) && sum_of(p[0]) == first);              /* the same name */
+    SURE(ends(p[0], "\\qtstname.qlt") && ends(p[1], "\\qtstnam2.qlt") && sum_of(p[0]) == first);              /* the same name */
     const uint32_t second = sum_of(p[1]);
     s_s->tempo = 1110; SAVED(2);
     SURE(same(p[1], p[2]) && sum_of(p[1]) != second);              /* again: over itself */
