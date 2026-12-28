@@ -574,7 +574,7 @@ static void line(const char *name)
 }
 static void bench(void)
 {
-    static const struct { const char *name; int uni, warp, two, filt, lfo; } k[] = { { "a table and a filter", 1, 0, 0, 1, 0 }, { "the same, no filter", 1, 0, 0, 0, 0 }, { "position moves", 1, 0, 0, 1, 1 }, { "two tables, 2 filters", 1, 0, 1, 2, 0 }, { "bent", 1, WW_BENDP, 0, 1, 0 }, { "7 wide", 7, 0, 0, 1, 0 }, { "two, each 7 wide", 7, 0, 1, 1, 0 } };
+    static const struct { const char *name; int uni, warp, two, filt, lfo; } k[] = { { "a table and a filter", 1, 0, 0, 1, 0 }, { "the same, no filter", 1, 0, 0, 0, 0 }, { "position moves", 1, 0, 0, 1, 1 }, { "two tables, 2 filters", 1, 0, 1, 2, 0 }, { "bent", 1, WW_BENDP, 0, 1, 0 }, { "7 wide", 7, 0, 0, 1, 0 }, { "two, each 7 wide", 7, 0, 1, 1, 0 }, { "a filter and the room", 1, 0, 0, 1, 2 } };
     ag_printf("one core, %u Hz, percent of real time; `fit`: voices in 85%%\n", (unsigned)s_rate);
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
         wt_preset_init(&s_t);
@@ -583,7 +583,8 @@ static void bench(void)
         s_need = 3; while (s_need) make();
         v[WP_A_UNI] = v[WP_B_UNI] = (int16_t)k[i].uni; v[WP_A_WARP] = (int16_t)k[i].warp; v[WP_A_AMT] = 400;
         v[WP_B_ON] = (int16_t)k[i].two; v[WP_F1_ON] = k[i].filt > 0; v[WP_F2_ON] = k[i].filt > 1; v[WP_E1_SUS] = 1000;
-        if (k[i].lfo) s_s->p.slot[0] = (wt_slot){ WS_LFO1, WP_A_POS, 0, WT_BIPOLAR, 60 };
+        v[WP_R_ON] = k[i].lfo == 2;
+        if (k[i].lfo == 1) s_s->p.slot[0] = (wt_slot){ WS_LFO1, WP_A_POS, 0, WT_BIPOLAR, 60 };
         line(k[i].name);
     }
     for (int i = 0; i < wt_nfpresets; i++) {

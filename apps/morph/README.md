@@ -96,6 +96,16 @@ a band repeats itself later (1 is an exact repeat) at 0.2-0.9, 1-3.5, 4-12 kHz:
 | the steps of the JP-8000 (as it is) | 0.69 | 0.35 | 0.24 |
 | a model of the JP-8000 (Szabo, 2010) | 0.68 | 0.35 | 0.23 |
 
+*The room.* One click into it, size 60 %, against noise that dies away, which
+is what a perfect tail is. Density is 1 when no single echo is heard; `repeats`
+is how much of the tail comes round again, the metal in it:
+
+| | density after 40, 80, 150 ms | repeats | single tones above the rest | one note against another |
+|---|---|---|---|---|
+| as it was | 0.11, 0.48, 0.95 | 0.56 | 14 dB | up to 8 dB louder or softer |
+| as it is | 0.74, 0.91, 1.09 | 0.11 | 10-12 dB | mostly 1-2 dB, single ones 3-5 |
+| noise | 1 | 0.03 | 9 dB | |
+
 *Bass.* Four notes of Moog basses (free samples of MusicRadar, not kept here)
 were given to a search that turned MORPH's knobs. The spectrum over time, 25 Hz
 to 12 kHz, came within 2.2-3.5 dB on average. Resonance at full takes 4 dB from

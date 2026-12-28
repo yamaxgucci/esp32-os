@@ -14,6 +14,7 @@
 
 #include "wt.h"
 #include "wt_factory.h"
+#include "wt_osc.h"
 #include "wt_math.h"
 
 #define RATE 44100
@@ -449,10 +450,51 @@ static void test_factory(void)
     }
 }
 
+/* One click into the room.  Soon it is as dense as noise - no single echoes are
+ * heard - and the tail does not come round again: that is the ringing. */
+static void room_run(float *to, int blocks, int click)
+{
+    static float l[64], r[64];
+    for (int b = 0; b < blocks; b++) {
+        for (int i = 0; i < 64; i++) l[i] = r[i] = 0;
+        if (!b && click) l[0] = r[0] = 1;
+        wt_fx_run(s_s, l, r);
+        if (to) for (int i = 0; i < 64; i++) to[b * 64 + i] = b ? l[i] : 0;
+    }
+}
+static void test_room(void)
+{
+    enum { N = 64 * 700 };
+    float *x = malloc(N * sizeof *x);
+    table(0, "sin(t)", 0); table(1, "sin(t)", 0);
+    for (int size = 300; size <= 900; size += 300) {
+        fresh(); s_s->p.v[WP_R_ON] = 1; s_s->p.v[WP_R_SIZE] = (int16_t)size; s_s->p.v[WP_R_DECAY] = 600; s_s->p.v[WP_R_MIX] = 1000;
+        take(0, 640); room_run(x, N / 64, 1);
+        const int at = RATE * 8 / 100, w = 441;
+        double    q = 0, top = 0, all = 0;
+        int       out = 0;
+        for (int i = at - w; i < at + w; i++) q += x[i] * x[i];
+        q = sqrt(q / (2 * w));
+        for (int i = at - w; i < at + w; i++) out += fabs(x[i]) > q;
+        const double dense = out / (2. * w) / .3173;
+        const int    from = RATE / 5, n = 12000;
+        for (int i = 0; i < n + 4000; i++) x[i] = x[from + i] * (float)exp((from + i) * 6.9 / (RATE * 3.));
+        for (int i = 0; i < n; i++) all += x[i] * x[i];
+        for (int d = 300; d < 4000; d++) { double c = 0; for (int i = 0; i < n; i++) c += x[i] * x[i + d]; if (fabs(c) > top) top = fabs(c); }
+        printf("  wt: room %d: density %.2f after 80 ms (noise: 1), repeats itself %.2f\n", size, dense, top / all);
+        AG_CHECK(dense > .75); AG_CHECK(top / all < .3);
+        /* off, and on again: nothing is left of what was there */
+        s_s->p.v[WP_R_ON] = 0; take(0, 64 * 90); s_s->p.v[WP_R_ON] = 1; take(0, 640); room_run(x, 400, 0);
+        double left = 0; for (int i = 0; i < 400 * 64; i++) left = fmax(left, fabs(x[i]));
+        AG_CHECK(left < 1e-5);
+    }
+    free(x);
+}
+
 /* in parts, so that they can also be run beside each other */
 int wt_test_part(int i)
 {
-    static void (*const k[])(void) = { test_math, test_expr, test_table, test_wav, test_alias, test_clicks, test_filter, test_matrix, test_voices, test_preset, test_any, test_factory };
+    static void (*const k[])(void) = { test_math, test_expr, test_table, test_wav, test_alias, test_clicks, test_filter, test_matrix, test_voices, test_preset, test_any, test_factory, test_room };
     if (i >= (int)(sizeof k / sizeof k[0])) return 0;
     ready();
     k[i]();

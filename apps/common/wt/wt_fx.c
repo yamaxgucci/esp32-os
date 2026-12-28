@@ -14,14 +14,17 @@
 #define GC(id) wt_clamp(G(id), 0, 1)
 
 #define CHO 2048
-#define ROOM 4096
+#define ROOM 8192
 #define PRE 8192
 #define FDN 8
-#define AP 512
+#define APS 8         /* all-passes before the room, four a side */
+#define AP 1024
+#define WALLS 6
+#define SWAY 22       /* points; at the quickest that is 5 cents */
 
 struct wt_fx {
     /* lines: in slow memory behind this */
-    float   *cho[2], *room[FDN], *pre, *ap[4];
+    float   *cho[2], *room[FDN], *pre, *ap[APS], *in[FDN];
     int16_t *echo[2];
     int      echon;
     /* where they are */
@@ -36,7 +39,7 @@ struct wt_fx {
     int      ed, ed1, efade, eage;               /* eage: how much of the line has been written since it was switched on */
     float    elow[2], efb;
     int      rsize, rclean;                       /* rclean: lines still to be emptied after it was switched off */
-    float    rlow[FDN], rg[FDN], rwet;
+    float    rlow[FDN], rcut[2], rwet, rphase, rmod[FDN], rgain[FDN];
     float    env, cgain;
 };
 enum { X_D, X_C, X_H, X_Q, X_Y, X_R, X_K };
@@ -44,7 +47,7 @@ enum { X_D, X_C, X_H, X_Q, X_Y, X_R, X_K };
 static int echo_len(uint32_t rate) { return (int)(rate * 2) & ~(WT_B - 1); }
 uint32_t wt_fx_size(uint32_t rate)
 {
-    const uint32_t n = (uint32_t)sizeof(struct wt_fx) + 2 * CHO * 4 + FDN * ROOM * 4 + PRE * 4 + 4 * AP * 4 + 2u * 2u * (uint32_t)echo_len(rate) + 64;
+    const uint32_t n = (uint32_t)sizeof(struct wt_fx) + 2 * CHO * 4 + FDN * ROOM * 4 + PRE * 4 + (APS + FDN) * AP * 4 + 2u * 2u * (uint32_t)echo_len(rate) + 64;
     return n > sizeof(wt_work) ? n : (uint32_t)sizeof(wt_work);
 }
 void wt_fx_init(wt *s, void *mem)
@@ -58,7 +61,8 @@ void wt_fx_init(wt *s, void *mem)
     LINE(x->cho[0], CHO); LINE(x->cho[1], CHO);
     for (int i = 0; i < FDN; i++) LINE(x->room[i], ROOM);
     LINE(x->pre, PRE);
-    for (int i = 0; i < 4; i++) LINE(x->ap[i], AP);
+    for (int i = 0; i < APS; i++) LINE(x->ap[i], AP);
+    for (int i = 0; i < FDN; i++) LINE(x->in[i], AP);
     x->echon = echo_len((uint32_t)s->rate);
     LINE(x->echo[0], x->echon); LINE(x->echo[1], x->echon);
 #undef LINE
@@ -247,21 +251,40 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
     if (x->eage < n) x->eage += WT_B;
 }
 
-/* ---- room: eight lines that feed one another (a Hadamard matrix) --------- */
+/* ---- room ----------------------------------------------------------------
+ *
+ * Three things one after another.  The first walls: a few echoes a side, so
+ * that there is a room before the tail has grown.  Four all-passes a side,
+ * which smear every click into hundreds.  Then eight lines that feed one
+ * another through a Hadamard matrix, each with an all-pass of its own, and
+ * each getting longer and shorter all the time by a few points: a line that
+ * stands still rings at the same tones for as long as it is heard, and that
+ * is the metal of a cheap reverb. */
 
+static void smear(float *q, float *line, uint32_t at, uint32_t d, float g) /* d >= WT_B */
+{
+    for (uint32_t i = 0; i < WT_B; i++) {
+        const float z = line[(at + i - d) & (AP - 1)], u = q[i] + g * z;
+        line[(at + i) & (AP - 1)] = u;
+        q[i] = z - g * u;
+    }
+}
 static void room(wt *s, wt_fx *x, float *l, float *r)
 {
-    static const int16_t len[FDN] = { 3989, 3643, 3203, 2857, 2473, 2111, 1709, 1381 }, dif[4] = { 142, 379, 107, 277 };
-    float          w, dw, (*const v)[WT_B] = s->lane[0].w, (*const in)[WT_B] = s->lane[0].w + FDN;
+    static const int16_t len[FDN] = { 5303, 4759, 4211, 3767, 3257, 2857, 2441, 2089 }, in[FDN] = { 613, 547, 797, 443, 691, 379, 877, 311 };
+    static const int16_t dif[APS] = { 159, 211, 563, 411, 173, 229, 541, 389 }, wall[2][WALLS] = { { 89, 487, 1013, 1583, 2203, 367 }, { 131, 577, 919, 1487, 2069, 283 } };
+    static const float   wallg[WALLS] = { 0.6f, 0.5f, -0.45f, 0.4f, 0.3f, -0.5f };
+    float          w, dw, (*const v)[WT_B] = s->lane[0].w, (*const q)[WT_B] = s->lane[0].w + FDN, (*const e)[WT_B] = s->lane[0].w + FDN + 2;
     const uint32_t at = x->at;
-    if (x->rclean) { /* a quarter of a line at a time: 45 ms, and no block waits for it */
-        float *q = x->room[(x->rclean - 1) >> 2] + ((x->rclean - 1) & 3) * (ROOM / 4);
-        for (int i = 0; i < ROOM / 4; i++) q[i] = 0;
-        x->rclean--;
+    if (x->rclean) { /* a piece of a line at a time: 90 ms, and no block waits for it */
+        const int c = --x->rclean;
+        float    *z = (c >> 3 < FDN ? x->room[c >> 3] : x->pre) + (c & 7) * (ROOM / 8); /* PRE is as long */
+        for (int i = 0; i < ROOM / 8; i++) z[i] = 0;
+        if (c < APS + FDN) { z = c < APS ? x->ap[c] : x->in[c - APS]; for (int i = 0; i < AP; i++) z[i] = 0; }
         return;
     }
     if (!amount(x, X_R, s->p.v[WP_R_ON] ? GC(WP_R_MIX) : 0, &w, &dw)) {
-        if (x->rsize >= 0) { x->rsize = -1; x->rclean = FDN * 4; for (int i = 0; i < FDN; i++) x->rlow[i] = 0; }
+        if (x->rsize >= 0) { x->rsize = -1; x->rclean = (FDN + 1) * 8; x->rcut[0] = x->rcut[1] = 0; for (int i = 0; i < FDN; i++) x->rlow[i] = 0; }
         return;
     }
     const int size = wt_clampi(s->p.v[WP_R_SIZE], 0, 1000);
@@ -269,42 +292,72 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
     /* another size is another room: this one is left, and then that one entered */
     const float wet0 = x->rwet;
     if (size != x->rsize) { x->rwet = wt_max(0, x->rwet - 0.12f); if (x->rwet == 0) x->rsize = size; } else x->rwet = wt_min(1, x->rwet + 0.06f);
-    const float scale = (0.25f + 0.75f * (float)x->rsize * 0.001f) * s->rate * (1.0f / 44100), dec = GC(WP_R_DECAY), t60 = 0.25f * wt_exp2(dec * 6.4f), hz = 700 * wt_exp2((1 - GC(WP_R_DAMP)) * 4.6f);
-    const float lp = wt_min(1, 1 - wt_exp2(-9.0647f * hz * s->per)), per = -9.9658f * wt_rcp(t60) * s->per;
+    const float big = 0.25f + 0.75f * (float)x->rsize * 0.001f, khz = s->rate * (1.0f / 44100), scale = big * khz;
+    const float dec = GC(WP_R_DECAY), t60 = 0.25f * wt_exp2(dec * 6.4f), hz = 1100 * wt_exp2((1 - GC(WP_R_DAMP)) * 4.0f);
+    const float lp = wt_min(1, 1 - wt_exp2(-9.0647f * hz * s->per)), per = -9.9658f * wt_rcp(t60) * s->per, hp = 1 - wt_exp2(-9.0647f * 110 * s->per);
     const uint32_t pre = (uint32_t)((float)wt_clampi(s->p.v[WP_R_PRE], 0, 1000) * 0.0001f * s->rate) + WT_B;
 
-    /* in: later by a little, then smeared by all-passes */
-    for (int i = 0; i < WT_B; i++) x->pre[(at + (uint32_t)i) & (PRE - 1)] = 0.5f * (l[i] + r[i]);
-    for (int i = 0; i < WT_B; i++) { in[0][i] = x->pre[(at + (uint32_t)i - (pre - WT_B)) & (PRE - 1)]; in[1][i] = in[0][i] * 0.8f + 0.1f * (l[i] - r[i]); }
-    for (int k = 0; k < 4; k++) {
-        float *q = in[k >> 1], *line = x->ap[k];
-        for (int i = 0; i < WT_B; i++) {
-            const float d = line[(at + (uint32_t)i - (uint32_t)dif[k]) & (AP - 1)], u = q[i] + 0.62f * d;
-            line[(at + (uint32_t)i) & (AP - 1)] = u;
-            q[i] = d - 0.62f * u;
-        }
+    /* in, without the lowest: a bass in a room is mud */
+    float c0 = x->rcut[0], c1 = x->rcut[1];
+    for (int i = 0; i < WT_B; i++) {
+        const float m = 0.5f * (l[i] + r[i]), d = 0.35f * (l[i] - r[i]);
+        c0 += (m - c0) * hp;
+        x->pre[(at + (uint32_t)i) & (PRE - 1)] = m - c0;
+        c1 += (d - c1) * hp;
+        q[1][i] = d - c1;
     }
+    x->rcut[0] = c0; x->rcut[1] = c1;
+    for (int i = 0; i < WT_B; i++) { const float m = x->pre[(at + (uint32_t)i - (pre - WT_B)) & (PRE - 1)], d = q[1][i]; q[0][i] = m + d; q[1][i] = m - d; }
+    for (int h = 0; h < 2; h++) {
+        for (int i = 0; i < WT_B; i++) e[h][i] = 0;
+        for (int k = 0; k < WALLS; k++) { /* out of the lines themselves: what goes in there is smeared already */
+            const uint32_t from = at - (uint32_t)wt_max((float)wall[h][k] * scale, WT_B);
+            const float   *line = x->room[(2 * k + h) & (FDN - 1)];
+            for (int i = 0; i < WT_B; i++) e[h][i] += line[(from + (uint32_t)i) & (ROOM - 1)] * wallg[k];
+        }
+        for (int k = 0; k < 4; k++) smear(q[h], x->ap[h * 4 + k], at, (uint32_t)((float)dif[h * 4 + k] * khz), 0.7f);
+    }
+    x->rphase += WT_B * s->per * 0.13f;
+    x->rphase -= wt_floor(x->rphase);
     for (int k = 0; k < FDN; k++) {
-        const float    n = wt_clamp((float)len[k] * scale, WT_B + 1, ROOM - 1), g = wt_exp2(per * n);
-        const uint32_t from = at - (uint32_t)n;
-        const float   *line = x->room[k];
-        float          z = x->rlow[k];
-        for (int i = 0; i < WT_B; i++) { z += (line[(from + (uint32_t)i) & (ROOM - 1)] - z) * lp; v[k][i] = z * g; }
-        x->rlow[k] = z;
+        const float  n = wt_clamp((float)len[k] * scale, WT_B + 2 * SWAY, ROOM - WT_B - 2 * SWAY), a = (float)in[k] * scale;
+        const float  g = wt_exp2(per * (n + wt_max(a, WT_B)));
+        const float *line = x->room[k];
+        /* each at its own pace: 0.4 .. 0.9 Hz */
+        const float to = SWAY * khz * wt_sin1(x->rphase * (float)(3 + (k * 3 & 7) % 5) + (float)k * 0.137f), d0 = x->rmod[k], dd = (to - d0) * STEPS;
+        float       z = x->rlow[k], d = n + d0, h = x->rgain[k] > 0 ? x->rgain[k] : g;
+        const float dh = (g - h) * STEPS;
+        for (int i = 0; i < WT_B; i++) {
+            const int      j = (int)d;
+            const float    f = d - (float)j;
+            const uint32_t p = at + (uint32_t)i - (uint32_t)j;
+            const float    y = line[p & (ROOM - 1)];
+            z += (y + (line[(p - 1) & (ROOM - 1)] - y) * f - z) * lp;
+            v[k][i] = z * h;
+            d += dd; h += dh;
+        }
+        x->rlow[k] = z; x->rmod[k] = to; x->rgain[k] = g;
     }
     float m = w * wet0;
     const float dm = ((w + dw * WT_B) * x->rwet - m) * STEPS;
     for (int i = 0; i < WT_B; i++) {
-        const float a = v[0][i], b = v[1][i], c = v[2][i], d = v[3][i], e = v[4][i], f = v[5][i], g = v[6][i], h = v[7][i];
-        l[i] = l[i] * (1 - 0.3f * m) + (a - c + e - g) * m * 0.9f; r[i] = r[i] * (1 - 0.3f * m) + (b - d + f - h) * m * 0.9f;
-        const float a1 = a + b, b1 = a - b, c1 = c + d, d1 = c - d, e1 = e + f, f1 = e - f, g1 = g + h, h1 = g - h;
-        const float a2 = a1 + c1, c2 = a1 - c1, b2 = b1 + d1, d2 = b1 - d1, e2 = e1 + g1, g2 = e1 - g1, f2 = f1 + h1, h2 = f1 - h1;
-        const float k = 0.35355339f, p = in[0][i], q = in[1][i];
-        v[0][i] = (a2 + e2) * k + p; v[4][i] = (a2 - e2) * k + p; v[1][i] = (b2 + f2) * k + q; v[5][i] = (b2 - f2) * k + q;
-        v[2][i] = (c2 + g2) * k - p; v[6][i] = (c2 - g2) * k - p; v[3][i] = (d2 + h2) * k - q; v[7][i] = (d2 - h2) * k - q;
+        const float a = v[0][i], b = v[1][i], c = v[2][i], d = v[3][i], f0 = v[4][i], f = v[5][i], g = v[6][i], h = v[7][i];
+        l[i] = l[i] * (1 - 0.3f * m) + (a - c + f0 - g + e[0][i]) * m * 0.76f; r[i] = r[i] * (1 - 0.3f * m) + (b - d + f - h + e[1][i]) * m * 0.76f;
+        const float a1 = a + b, b1 = a - b, c1_ = c + d, d1 = c - d, e1 = f0 + f, f1 = f0 - f, g1 = g + h, h1 = g - h;
+        const float a2 = a1 + c1_, c2 = a1 - c1_, b2 = b1 + d1, d2 = b1 - d1, e2 = e1 + g1, g2 = e1 - g1, f2 = f1 + h1, h2 = f1 - h1;
+        const float k = 0.35355339f, p = q[0][i], u = q[1][i];
+        v[0][i] = (a2 + e2) * k + p; v[4][i] = (a2 - e2) * k + p; v[1][i] = (b2 + f2) * k + u; v[5][i] = (b2 - f2) * k + u;
+        v[2][i] = (c2 + g2) * k - p; v[6][i] = (c2 - g2) * k - p; v[3][i] = (d2 + h2) * k - u; v[7][i] = (d2 - h2) * k - u;
         m += dm;
     }
-    for (int k = 0; k < FDN; k++) { float *line = x->room[k]; for (int i = 0; i < WT_B; i++) line[(at + (uint32_t)i) & (ROOM - 1)] = v[k][i]; }
+    for (int k = 0; k < FDN; k++) {
+        smear(v[k], x->in[k], at, (uint32_t)wt_max((float)in[k] * scale, WT_B), 0.6f);
+        float *line = x->room[k];
+        /* while one size gives way to another the lines go down to nothing with it: a step that got into them would come back */
+        float       o = wet0;
+        const float od = (x->rwet - wet0) * STEPS;
+        for (int i = 0; i < WT_B; i++) { line[(at + (uint32_t)i) & (ROOM - 1)] = v[k][i] * o; o += od; }
+    }
 }
 
 /* ---- compressor ---------------------------------------------------------- */
