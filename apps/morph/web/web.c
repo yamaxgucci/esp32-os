@@ -29,7 +29,7 @@ static wt_work   work;
 static wt_expr   expr;
 static wt_table  tab[3];
 static int16_t   frames[3][WT_FRAMES * WT_FRAME_PTS], pcm[BLOCK * 2], scope[150 * 2 + 640], wave[512 * 1024];
-static uint8_t   slow[1024 * 1024] __attribute__((aligned(16))), fast[96 * 1024] __attribute__((aligned(16)));
+static uint8_t   slow[1536 * 1024] __attribute__((aligned(16))), fast[96 * 1024] __attribute__((aligned(16)));
 static uint16_t  band[MUI_W * MUI_H];
 static uint32_t  glass[MUI_W * MUI_H];
 static int       need, making, stop, demo;
