@@ -99,6 +99,8 @@ ArgonOS
                            WebSocket, wire format, HID reports (19 checks);
                            add `picture` to run the agent and check the screen
                            as well (`keep` leaves the emulator up)
+  argon morphtest          MORPH in QEMU: a picture of every page, its sound
+                           measured
   argon miditest           a musical keyboard in QEMU: /dev/midi, then DX7,
                            SYNTH and GRAIN played through MIDIVIRT.SYS
   python tools/netfixture.py serve   the same servers, to try things by hand
@@ -812,6 +814,13 @@ switch ($Command.ToLowerInvariant()) {
         # A musical keyboard in the emulator, over MIDIVIRT.SYS.  Outside
         # `check` for the reason kvmtest is: it wants ports.
         Invoke-Ps1 (Join-Path $PSScriptRoot 'miditest.ps1') $Rest
+        exit $LASTEXITCODE
+    }
+
+    'morphtest' {
+        # MORPH in the emulator: every page photographed, its sound measured.
+        # Outside `check` for the reason kvmtest is: it wants ports.
+        Invoke-Ps1 (Join-Path $PSScriptRoot '..\apps\morph\check.ps1') $Rest
         exit $LASTEXITCODE
     }
 

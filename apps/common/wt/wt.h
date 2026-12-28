@@ -265,6 +265,7 @@ typedef struct wt {
     int             lanes;
     volatile uint32_t job, done;
     void          (*call)(void *); void *callarg;
+    void          (*rest)(void);      /* the caller's to set, may be 0: give the core away for a moment */
     float           bus[2][WT_B], late[2][WT_B], lgain, lpeak, vol, nothing[WT_B];
     wt_fx          *fx;
 } wt;

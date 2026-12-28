@@ -672,7 +672,12 @@ static void block(wt *s)
     const int both = load[1] > 0;
     if (both) { __sync_synchronize(); s->job++; s->call(s->callarg); }
     lane_run(s, 0);
-    if (both) { while (s->done != s->job) { } __sync_synchronize(); }
+    if (both) {
+        /* The other half takes as long as this one.  If it is not there long after,
+         * its core has other business, and that may be waiting for this one. */
+        for (uint32_t n = 0; s->done != s->job;) if (++n > 50000 && s->rest) { s->rest(); n = 40000; }
+        __sync_synchronize();
+    }
 
     const wt_voice *v = &s->v[s->last];
     matrix(s, v, s->gm);

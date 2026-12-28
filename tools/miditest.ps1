@@ -5,7 +5,7 @@
 # Boots the firmware in QEMU and plays into it: tools\miditest.py is the
 # keyboard, over MIDIVIRT.SYS, and says whether /dev/midi gave the notes out as
 # they were played, let go of what was held when the keyboard went away, and
-# whether DX7, GRAIN and SYNTH take the keyboard by themselves.
+# whether DX7, GRAIN, SYNTH and MORPH take the keyboard by themselves.
 #
 # What it cannot check is the two radios and wires a real keyboard uses: QEMU
 # has neither USB host nor Bluetooth.  Those have their own host tests
@@ -25,7 +25,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH.AXE')) {
+foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH.AXE', 'MORPH.AXE')) {
     if (-not (Test-Path "build\sd_card\$img")) {
         Write-Error "build\sd_card\$img is missing - run: argon apps"
     }

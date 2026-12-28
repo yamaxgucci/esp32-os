@@ -3,7 +3,7 @@
 
 This is the keyboard: it connects to MIDIVIRT.SYS and sends MIDI, and then
 reads the guest's console to see what /dev/midi made of it - first with
-`midi listen`, then under DX7, SYNTH and GRAIN, each started with no switch
+`midi listen`, then under DX7, SYNTH, GRAIN and MORPH, each started with no switch
 that names a keyboard, because that is how somebody will start them.
 
     python tools/miditest.py        against a guest already running
@@ -165,7 +165,7 @@ def main():
                 break
         seen(con, "autoload on boot", drv.upper() + ".SYS installs", 1)
     # Fetched now: H: is a serial port, and a guest busy with sound loses it.
-    for app in ("dx7", "synth", "grain"):
+    for app in ("dx7", "synth", "grain", "morph"):
         for _ in range(3):
             con.buf = b""
             con.send(r"copy h:\%s.axe t:\%s.axe" % (app, app))
@@ -177,6 +177,7 @@ def main():
     program(con, args.host, args.midi, r"run t:\dx7.axe pcmnull", "DX7", True)
     program(con, args.host, args.midi, r"run t:\synth.axe", "SYNTH", False)
     program(con, args.host, args.midi, r"run t:\grain.axe pcmnull", "GRAIN", False)
+    program(con, args.host, args.midi, r"run t:\morph.axe pcmnull", "MORPH", False)
 
     bad = [r for r in RESULTS if not r[0]]
     print("%d checks, %d failed" % (len(RESULTS), len(bad)))
