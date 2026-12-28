@@ -68,9 +68,12 @@ ESP32-S3 at 240 MHz, 44.1 kHz, `morph bench` on the S3-CAM board (28 December
 | two tables, two filters | 6.4 | 8.8 | 8 |
 | 7 wide, a filter | 6.5 | 10.7 | 7 |
 | two, each 7 wide | 6.5 | 15.5 | 5 |
-| factory sounds | 6.5 - 33 | 3.7 - 21.7 | |
+| a filter and the room | 43 | 5.5 | 7 |
+| factory sounds | 6.5 - 57 | 3.7 - 22.3 | |
 
-The effects are most of "nothing sounds".
+The effects are most of "nothing sounds", and the room is most of the effects:
+37 % of a core.  That is the external memory, not the arithmetic: reading and
+writing by the block instead of by the point changed nothing.
 
 ### Is the sound whole
 
@@ -79,9 +82,10 @@ The effects are most of "nothing sounds".
 clock.  What a USB card really got is in the command `usb`: *ran dry* must not
 grow while MORPH plays.
 
-On the S3-CAM with a USB card all 29 sounds, 8 s of the demo each: 0 gaps
-(28 December 2026). A chord costs up to 83 % of the cores; the heaviest sounds
-keep 3 to 5 notes of it (Drift 3, Choir 3-5, Wall of saws 4), the rest fade out.
+On the S3-CAM with a USB card all 33 sounds, 5 s of the demo each: 0 gaps, at
+most 61 % of the two cores (28 December 2026). The heaviest of
+them then sound with 4 to 6 voices (Titan and Wall of saws 4, Drift 5, Choir 6);
+of a chord that is too much for the cores some notes fade out.
 
 ### How it compares
 
