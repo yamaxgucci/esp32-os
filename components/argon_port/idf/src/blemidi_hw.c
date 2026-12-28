@@ -74,6 +74,7 @@ static bool     s_eager;
 static uint16_t s_conn = NONE;
 static uint16_t s_val, s_end, s_cccd;
 static uint16_t s_changed; /* GATT's "my services have changed", 0 if none     */
+static volatile bool s_takes; /* notes as well                          */
 static bool     s_paired; /* asked for already on this connection            */
 static bool     s_told;   /* the kernel knows of the keyboard                */
 static int      s_dropped; /* the reason of the last disconnection           */
@@ -270,6 +271,7 @@ static int chr_cb(uint16_t conn, const struct ble_gatt_error *e, const struct bl
     }
     if (e->status == 0) {
         s_val = c->val_handle;
+        s_takes = (c->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) != 0;
         return 0;
     }
     if (s_val == 0u) {
@@ -324,7 +326,7 @@ static void linked(uint16_t conn)
 {
     s_conn = conn;
     s_val = s_end = s_cccd = s_changed = 0u;
-    s_paired = s_encrypted = false;
+    s_paired = s_encrypted = s_takes = false;
     s_dropped = 0;
     s_packets = 0u;
     if (s_packet == NULL) {
@@ -574,6 +576,27 @@ static void step(struct ble_npl_event *ev)
     }
 }
 
+/* ---- notes to it --------------------------------------------------------- */
+
+uint32_t ag_port_blemidi_room(void)
+{
+    const uint16_t conn = s_conn;
+    if (s_state != AG_BLEMIDI_OPEN || conn == NONE || !s_takes) {
+        return 0u;
+    }
+    const uint16_t mtu = ble_att_mtu(conn);
+    return mtu > 3u ? mtu - 3u : 0u;
+}
+
+ag_err_t ag_port_blemidi_send(const uint8_t *data, uint32_t len)
+{
+    const uint16_t conn = s_conn;
+    if (s_state != AG_BLEMIDI_OPEN || conn == NONE || !s_takes) {
+        return -AG_ENODEV;
+    }
+    return ble_gattc_write_no_rsp_flat(conn, s_val, data, (uint16_t)len) == 0 ? AG_OK : -AG_EIO;
+}
+
 /* ---- from bt_hw.c -------------------------------------------------------- */
 
 void ag_blemidi_up(void)
@@ -688,6 +711,7 @@ void ag_port_blemidi_status(ag_port_blemidi_status_t *o)
     o->packets = s_packets;
     o->interval_us = s_interval_us;
     o->encrypted = s_encrypted;
+    o->output = s_takes;
     o->tries = s_tries;
     o->why = s_why;
 }

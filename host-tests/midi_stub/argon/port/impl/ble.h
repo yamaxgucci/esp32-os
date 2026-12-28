@@ -1,0 +1,1 @@
+#define AG_PORT_HAS_BLE_CENTRAL 1

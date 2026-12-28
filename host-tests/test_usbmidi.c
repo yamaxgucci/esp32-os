@@ -35,9 +35,9 @@ struct fake_dev {
 struct fake_client { usb_host_client_event_cb_t cb; };
 
 static const uint8_t k_piano[] = {
-    9, 2, 57, 0, 2, 1, 0, 0x80, 50,
+    9, 2, 64, 0, 2, 1, 0, 0x80, 50,
     9, 4, 0, 0, 1, 3, 1, 1, 0,  7, 5, 0x81, 3, 8, 0, 10,
-    9, 4, 1, 0, 1, 1, 3, 0, 0,  7, 5, 0x82, 2, 64, 0, 0,
+    9, 4, 1, 0, 1, 1, 3, 0, 0,  7, 5, 0x82, 2, 64, 0, 0,  7, 5, 0x02, 2, 64, 0, 0,
     9, 4, 2, 0, 1, 1, 3, 0, 0,  7, 5, 0x83, 2, 64, 0, 0,
 };
 static const uint8_t k_mouse[] = { 9, 2, 25, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 1, 3, 1, 2, 0, 7, 5, 0x81, 3, 8, 0, 10 };
@@ -182,6 +182,18 @@ static void unplug(uint8_t a)
     }
 }
 
+/* What the kernel has for it: n packets, taken as the port asks. */
+static int s_mine, s_took, s_asked_lost;
+static uint32_t more(uint32_t unit, uint8_t *data, uint32_t max)
+{
+    if (data == NULL) { s_asked_lost++; return 0; }
+    uint32_t n = 0;
+    AG_CHECK(max == 64u);
+    for (; unit == 0u && s_mine > 0 && n + 4u <= max; s_mine--, n += 4u) { data[n] = 9; data[n + 1] = 0x90; data[n + 2] = 60; data[n + 3] = (uint8_t)s_mine; }
+    s_took += (int)n;
+    return n;
+}
+
 static const char *s_script;
 static int         s_rounds;
 esp_err_t usb_host_client_handle_events(usb_host_client_handle_t c, uint32_t ticks)
@@ -203,6 +215,10 @@ esp_err_t usb_host_client_handle_events(usb_host_client_handle_t c, uint32_t tic
     case 'm': back(0x83, &s_devs[1], USB_TRANSFER_STATUS_COMPLETED, on2, 8); break;
     case 'z': back(0x82, &s_devs[1], USB_TRANSFER_STATUS_COMPLETED, NULL, 0); break;
     case 's': back(0x82, &s_devs[1], USB_TRANSFER_STATUS_STALL, NULL, 0); break;
+    case 'w': s_mine += 1; ag_port_usbmidi_send(0); break;
+    case 'W': s_mine += 40; ag_port_usbmidi_send(0); ag_port_usbmidi_send(0); break;
+    case 'a': back(0x02, &s_devs[1], USB_TRANSFER_STATUS_COMPLETED, NULL, 0); break;
+    case 'f': back(0x02, &s_devs[1], USB_TRANSFER_STATUS_STALL, NULL, 0); break;
     case '2': s_devs[2].plugged = true; ag_usbmidi_look(&s_main, 2); break; /* another */
     case '3': s_devs[3].plugged = true; ag_usbmidi_look(&s_main, 3); break; /* one too many */
     case 'r': unplug(1); s_devs[1].plugged = true; ag_usbmidi_look(&s_main, 1); break; /* out and in */
@@ -232,6 +248,7 @@ static void clean(void)
 {
     AG_CHECK(s_clients == 0 && s_xfers == 0 && !s_up);
     AG_CHECK(s_unit[0] == NULL && s_unit[1] == NULL);
+    ag_port_usbmidi_send(0); /* to nobody */
     for (int i = 0; i < 4; i++) { AG_CHECK(s_devs[i].opened == 0 && s_devs[i].claimed == 0u); }
     for (int i = 0; i < 8; i++) { AG_CHECK(s_air[i] == NULL); }
 }
@@ -257,6 +274,7 @@ static void play(const char *script, const char *want)
 int main(void)
 {
     ag_port_usbmidi_on_event(heard);
+    ag_port_usbmidi_on_more(more);
 
     s_devs[1] = (struct fake_dev){ .cfg = k_mouse, .plugged = true };
     ag_usbmidi_look(&s_main, 1);
@@ -269,10 +287,24 @@ int main(void)
     play("no", "+0Ke?s d0:4 -0 ");                   /* `usb off`              */
     play("nrn", "+0Ke?s d0:4 -0 +0Ke?s d0:4 -0 ");   /* a loose plug           */
 
+    play("wawa", "+0Ke?s -0 ");                      /* played to              */
+    AG_CHECK(s_took == 8 && s_mine == 0);
+    s_took = 0;
+    play("Wana", "+0Ke?s d0:4 -0 ");                 /* more than one packet: 64 bytes, 64, ... */
+    AG_CHECK(s_took == 160 && s_mine == 0);
+    s_took = 0;
+    play("wwwa", "+0Ke?s -0 ");                      /* asked while one flies: the next has the rest */
+    AG_CHECK(s_took == 12 && s_mine == 0);
+    s_took = 0;
+    play("wfwa", "+0Ke?s -0 ");                      /* refused: said so, and goes on */
+    AG_CHECK(s_took == 8 && s_mine == 0 && s_asked_lost == 1);
+    play("w", "+0Ke?s -0 ");                         /* pulled out while one flies */
+    s_mine = 0;
+
     /* refused at every step in turn, whatever comes of it: nothing stays */
-    for (int k = 1; k < 24; k++) {
+    for (int k = 1; k < 34; k++) {
         s_fail = k;
-        play("nsm2n", NULL);
+        play("nwsamWa2nf", NULL);
         s_fail = 0;
         play("n", "+0Ke?s d0:4 -0 "); /* and the next one plays */
     }

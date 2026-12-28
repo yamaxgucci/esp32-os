@@ -26,6 +26,16 @@ ag_err_t ag_midi_init(void); /* registers the device; before any USB host    */
 void     ag_midi_info(uint32_t source, ag_midi_info_t *out);
 uint32_t ag_midi_readers(uint32_t *lost);
 
+/* /dev/midiout, as `midi` in the shell shows it.  False: no such cord. */
+#define AG_MIDI_CORDS 12
+typedef struct {
+    int32_t  pid;
+    uint32_t to; /* argon/midiout.h */
+    uint32_t events, held;
+    bool     keys; /* its program alone hears the keyboards */
+} ag_midi_cord_t;
+bool ag_midi_cord(uint32_t i, ag_midi_cord_t *out);
+
 /* A note of the shell's own (`midi note`), to every reader. */
 void     ag_midi_inject(uint8_t status, uint8_t d1, uint8_t d2);
 

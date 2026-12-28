@@ -567,6 +567,23 @@ else()
 endif()
 add_test(NAME usbmidi_tests COMMAND usbmidi_tests)
 
+# /dev/midi and /dev/midiout between programs, on a stand-in kernel (midi_stub/),
+# and the mixer's gate: the files that ship, #included.
+add_executable(midiout_tests
+    test_midiout.c
+    "${ARGON_ROOT}/components/argon_kernel/src/dev/midicore.c")
+target_include_directories(midiout_tests BEFORE PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/midi_stub")
+target_include_directories(midiout_tests PRIVATE
+    "${ARGON_ROOT}/components/argon_kernel/src"
+    ${ARGON_INCLUDES})
+if(MSVC)
+    target_compile_definitions(midiout_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(midiout_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME midiout_tests COMMAND midiout_tests)
+
 # QUILT's engine, twice: as it is, and in the sizes of a chip without external
 # memory (the same files with another #define).
 file(GLOB ARGON_DAW "${ARGON_ROOT}/apps/common/daw/*.c")

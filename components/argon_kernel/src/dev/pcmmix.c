@@ -2,8 +2,9 @@
  * ArgonOS - software PCM mixer (/dev/pcmmix).
  *
  * Several apps may open this device at once.  Each open gets a private ring;
- * write() pushes interleaved s16 frames into that ring.  Whenever any client
- * has a full mix period, samples are summed (int32 → saturating s16) and
+ * write() pushes interleaved s16 frames into that ring.  When every client that
+ * is playing has a full mix period (pcmmix_gate.h), they are summed (int32 →
+ * saturating s16) and
  * written to a single exclusive sink: pcmvirt if present, then pcmusb, pcmrem,
  * pcm0, else pcmnull.  Missing clients contribute silence for that period.
  *
@@ -24,6 +25,8 @@
 #include "argon/device.h"
 #include "argon/devdefault.h"
 #include "argon/log.h"
+#include "argon/port/time.h"
+#include "dev/pcmmix_gate.h"
 
 #define TAG "pcmmix"
 
@@ -54,6 +57,7 @@ typedef struct pcmmix_client {
     uint64_t       bytes_in;
     uint64_t       bytes_drop_overflow;
     uint32_t       overflow_events;
+    int64_t        wrote_us; /* last, to tell who is playing (pcmmix_gate.h) */
 } pcmmix_client_t;
 
 typedef struct {
@@ -406,11 +410,6 @@ static int16_t sat16(int32_t v)
     return (int16_t)v;
 }
 
-static int client_has_period(const pcmmix_client_t *c, size_t fb)
-{
-    return c->used && c->fmt_set && c->ring_used >= fb * PCMMIX_PERIOD;
-}
-
 /*
  * A PERIOD NOT PLAYED STILL TAKES ITS TIME (2 Oct 2026).  A sink paces its
  * writers; without one, or with one that refuses, a period was gone in
@@ -521,16 +520,24 @@ static void mix_drain(pcmmix_state_t *st)
     if (!st->mix_fmt_set) {
         return;
     }
+    const int64_t period_us = PCMMIX_PERIOD * 1000000ll / (int64_t)st->mix_fmt.rate;
     while (guard-- > 0) {
-        int ready = 0;
-        size_t i;
-        for (i = 0; i < PCMMIX_CLIENTS; i++) {
-            if (client_has_period(&st->clients[i], fb)) {
-                ready = 1;
-                break;
+        uint32_t have[PCMMIX_CLIENTS], n = 0;
+        int64_t  quiet[PCMMIX_CLIENTS];
+        bool     full = false;
+        for (size_t i = 0; i < PCMMIX_CLIENTS; i++) {
+            const pcmmix_client_t *c = &st->clients[i];
+            if (c->used && c->fmt_set) {
+                have[n] = (uint32_t)(c->ring_used / (fb * PCMMIX_PERIOD));
+                quiet[n++] = ag_port_us() - c->wrote_us;
+                full = full || c->ring_used > PCMMIX_RING_BYTES / 2u;
             }
         }
-        if (!ready) {
+        const ag_mix_gate_t go = ag_mix_gate(have, quiet, n, period_us);
+        if (go == AG_MIX_WAIT && full) {
+            period_pause(st); /* it runs ahead of the others: hold it back */
+        }
+        if (go != AG_MIX_GO) {
             break;
         }
         mix_one_period(st);
@@ -550,6 +557,7 @@ static pcmmix_client_t *alloc_client(pcmmix_state_t *st)
             memset(c, 0, sizeof(*c));
             c->ring = ring;
             c->used = 1;
+            c->wrote_us = ag_port_us() - 1000000; /* not playing until it writes */
             st->client_count++;
             return c;
         }
@@ -717,6 +725,7 @@ static int32_t mix_write_session(ag_device_t *dev, void *session,
     bytes = frames * fb;
     ring_push(c, (const uint8_t *)buf, bytes);
     c->bytes_in += (uint64_t)bytes;
+    c->wrote_us = ag_port_us();
     mix_drain(s_st);
     return (int32_t)bytes;
 }
