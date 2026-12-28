@@ -114,7 +114,16 @@ ag_device_t *ag_dev_default(ag_dev_class_t cls, const char *const *prefer) { (vo
 int  ag_dev_default_group(ag_dev_class_t cls, ag_device_t **out, int max) { (void)cls; (void)out; (void)max; return 0; }
 ag_err_t ag_dev_open(ag_device_t *d, uint32_t f) { (void)d; (void)f; return AG_OK; }
 ag_err_t ag_dev_close(ag_device_t *d) { (void)d; return AG_OK; }
-ag_err_t ag_dev_ioctl(ag_device_t *d, uint32_t c, void *a, size_t n) { (void)d; (void)c; (void)a; (void)n; return AG_OK; }
+static int s_tells; /* the sink says how much room it has, as pcmusb and pcm0 do */
+ag_err_t ag_dev_ioctl(ag_device_t *d, uint32_t c, void *a, size_t n)
+{
+    (void)d; (void)n;
+    if (c != AG_IOC_AUDIO_GETSTATS) { return AG_OK; }
+    const int64_t in = s_k.empty > s_now ? (s_k.empty - s_now) * s_sinkrate / 1000000 : 0;
+    memset(a, 0, sizeof(ag_audio_stats_t));
+    if (s_tells) { ((ag_audio_stats_t *)a)->ring_cap = (uint32_t)(in < s_k.cap ? s_k.cap - in : 0) * 4u; }
+    return AG_OK;
+}
 int32_t  ag_dev_write(ag_device_t *d, const void *b, size_t n, uint64_t o) { (void)d; (void)o; return sink_write(b, n); }
 ag_err_t ag_dev_register(const ag_dev_desc_t *d, ag_device_t **o) { static ag_device_t mix; (void)d; *o = &mix; return AG_OK; }
 ag_err_t ag_dev_on_revoke(void (*fn)(ag_device_t *)) { (void)fn; return AG_OK; }
@@ -226,8 +235,10 @@ static void whole(int i, int short_of) { AG_CHECK(s_p[i].wrote - s_k.heard[i] <=
 int main(void)
 {
     static const int k_sink[] = { 1024, 4096 };
-    for (int k = 0; k < 2; k++) {
-        const int c = k_sink[k];
+    for (int k = 0; k < 4; k++) {
+        const int c = k_sink[k & 1];
+        s_tells = k > 1;
+        if (!(k & 1)) { printf("the sink %s how full it is\n", s_tells ? "tells" : "does not tell"); }
         /* one alone, each kind: never worse than without a mixer */
         s_p[0] = QUILT; run("music", 1, c, 5000); whole(0, 300); AG_CHECK_INT(s_k.dry, 0);
         s_p[0] = PCMPLAY; run("a player, 100 ms in hand", 1, c, 5000); whole(0, 300); AG_CHECK_INT(s_k.dry, 0);

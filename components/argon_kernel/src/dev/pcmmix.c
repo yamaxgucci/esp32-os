@@ -45,6 +45,7 @@
 #define PCMMIX_RING_BYTES  (16u * 1024u)
 #define PCMMIX_PERIOD      256u /* frames per mix tick */
 #define PCMMIX_LOOK_MS     2u   /* how often one that waits for room looks */
+#define PCMMIX_GONE_US     100000 /* not seen for so long: it is not coming back */
 #define PCMMIX_WAIT_MS     500u /* and how long at most */
 
 typedef struct pcmmix_client {
@@ -86,6 +87,9 @@ typedef struct {
     uint32_t         underrun_events;
     int64_t          dry_us;   /* when the sink runs dry, as far as is known here */
     int64_t          deep_us;  /* how much it takes: known since it first made us wait */
+    uint32_t         most;     /* frames of room in the sink when empty; 0: it does not say */
+    pcmmix_client_t *busy;     /* whose write feeds the sink now, perhaps asleep */
+    int64_t          busy_us;  /* and when it was last seen at it */
     int              nosink_said; /* so a silence is reported once, not per period */
     int16_t         *mix_scratch; /* PCMMIX_PERIOD * 2, heap */
 } pcmmix_state_t;
@@ -393,6 +397,7 @@ static ag_err_t ensure_sink(pcmmix_state_t *st)
     st->sink = want;
     st->sink_held = 1;
     st->dry_us = st->deep_us = 0;
+    st->most = 0;
     {
         size_t i = 0;
         while (want->name[i] && i + 1u < sizeof(st->sink_name)) {
@@ -542,16 +547,47 @@ static void mix_one_period(pcmmix_state_t *st)
     }
 }
 
-static void mix_drain(pcmmix_state_t *st)
+/* Frames the sink would take without making us wait; -1 when it does not say.
+ * A far one is not asked: each question is a journey over the wire. */
+static int32_t sink_room(pcmmix_state_t *st)
 {
-    const size_t fb = frame_bytes(&st->mix_fmt);
-    int          guard = 32;
+    ag_audio_stats_t is;
+    if (st->sink == NULL || !st->sink_held || strchr(st->sink_name, '.') != NULL ||
+        ag_dev_ioctl(st->sink, AG_IOC_AUDIO_GETSTATS, &is, sizeof(is)) != AG_OK ||
+        is.ring_cap < is.ring_used) {
+        return -1;
+    }
+    const uint32_t room = (is.ring_cap - is.ring_used) / (uint32_t)frame_bytes(&st->mix_fmt);
+    if (room > st->most) {
+        st->most = room;
+    }
+    return st->most >= 2u * PCMMIX_PERIOD ? (int32_t)room : -1;
+}
 
+/*
+ * Mix while there is what to mix.  One write does it at a time, `me`; the others
+ * leave their sound in their rings and go.
+ *
+ * The sink is waited for WITHOUT the device's lock when it says how full it is:
+ * with it in hand a write that had a few periods to catch up kept everybody else
+ * out for 40 ms, and they were late in their turn (S3-CAM, 28 Dec 2026).
+ */
+static void mix_drain(ag_device_t *dev, pcmmix_state_t *st, pcmmix_client_t *me, uint32_t brought)
+{
     if (!st->mix_fmt_set) {
         return;
     }
-    const int64_t period_us = PCMMIX_PERIOD * 1000000ll / (int64_t)st->mix_fmt.rate;
-    while (guard-- > 0) {
+    const size_t   fb = frame_bytes(&st->mix_fmt);
+    const int64_t  period_us = PCMMIX_PERIOD * 1000000ll / (int64_t)st->mix_fmt.rate;
+    const uint32_t gen = me->gen;
+    int            guard = 32;
+    uint32_t       mixed = 0;
+    int64_t        full_us = 0;
+    if (st->busy != NULL && st->busy != me && ag_port_us() - st->busy_us < PCMMIX_GONE_US) {
+        return;
+    }
+    st->busy = me;
+    while (guard > 0) {
         uint32_t have[PCMMIX_CLIENTS], n = 0;
         int64_t  quiet[PCMMIX_CLIENTS];
         for (size_t i = 0; i < PCMMIX_CLIENTS; i++) {
@@ -566,11 +602,47 @@ static void mix_drain(pcmmix_state_t *st)
                 n++;
             }
         }
-        if (ag_mix_gate(have, quiet, n, period_us, st->dry_us - ag_port_us()) != AG_MIX_GO) {
+        const int64_t now = ag_port_us();
+        const int32_t room = sink_room(st);
+        const int64_t lead = room < 0 ? st->dry_us - now
+                                      : (int64_t)(st->most - (uint32_t)room) * 1000000ll / (int64_t)st->mix_fmt.rate;
+        if (ag_mix_gate(have, quiet, n, period_us, lead) != AG_MIX_GO) {
             break;
         }
+        if (room >= 0 && room < (int32_t)PCMMIX_PERIOD) {
+            /* Its own is all in, or it has room to spare and somebody else is
+             * playing: the next write goes on with it.  A program short of time
+             * must not stand here for one that has plenty. */
+            bool others = false;
+            for (size_t i = 0; i < PCMMIX_CLIENTS; i++) {
+                const pcmmix_client_t *c = &st->clients[i];
+                others = others || (c->used && c != me && !c->leaving && now - c->wrote_us < PCMMIX_GONE_US);
+            }
+            if (!me->leaving && me->ring_used < (others ? PCMMIX_RING_BYTES / 2u : fb * PCMMIX_PERIOD)) {
+                break;
+            }
+            if (!me->leaving && mixed > brought / (fb * PCMMIX_PERIOD)) { /* nor longer than it plays itself */
+                break;
+            }
+            full_us = full_us != 0 ? full_us : now;
+            if (now - full_us < PCMMIX_GONE_US) {
+                st->busy_us = now;
+                ag_dev_call_let_go(dev);
+                ag_port_task_delay(ag_port_ms_to_ticks(1u));
+                ag_dev_call_again(dev);
+                if (st->busy != me || me->gen != gen) {
+                    return; /* taken for gone, or closed meanwhile */
+                }
+                continue;
+            }
+        }
+        full_us = 0;
+        guard--;
+        mixed++;
+        st->busy_us = ag_port_us();
         mix_one_period(st);
     }
+    st->busy = NULL;
 }
 
 static pcmmix_client_t *alloc_client(pcmmix_state_t *st)
@@ -631,7 +703,6 @@ static ag_err_t mix_close_session(ag_device_t *dev, void *session)
 {
     pcmmix_client_t *c = (pcmmix_client_t *)session;
 
-    (void)dev;
     if (c == NULL || !c->used || c->leaving) {
         return -AG_EBADF;
     }
@@ -640,15 +711,20 @@ static ag_err_t mix_close_session(ag_device_t *dev, void *session)
      * millisecond, long before the music has come to where it is heard: it plays
      * out with the writes of the others.  With nobody left to do that, here.
      */
-    if (c->ring_used > 0u) {
-        c->leaving = 1;
-    } else {
-        client_free(c);
+    if (s_st->busy == c) {
+        s_st->busy = NULL; /* it was ended while asleep in a write */
     }
     if (s_st->client_count > 0) {
         s_st->client_count--;
     }
-    mix_drain(s_st);
+    if (c->ring_used > 0u) {
+        c->leaving = 1;
+        if (s_st->client_count == 0) {
+            mix_drain(dev, s_st, c, 0);
+        }
+    } else {
+        client_free(c);
+    }
     if (s_st->client_count == 0) {
         for (size_t i = 0; i < PCMMIX_CLIENTS; i++) {
             if (s_st->clients[i].used) {
@@ -750,7 +826,6 @@ static int32_t mix_write_session(ag_device_t *dev, void *session,
     size_t           frames;
     size_t           bytes;
 
-    (void)dev;
     (void)off;
     if (c == NULL || !c->used) {
         return -AG_EBADF;
@@ -798,7 +873,10 @@ static int32_t mix_write_session(ag_device_t *dev, void *session,
             c->bytes_in += (uint64_t)now;
             c->wrote_us = ag_port_us();
         }
-        mix_drain(s_st);
+        mix_drain(dev, s_st, c, (uint32_t)bytes);
+        if (!c->used || c->leaving || c->gen != gen) {
+            return -AG_EBADF; /* closed under us, by another thread of the program */
+        }
         if (left == 0u) {
             break;
         }
