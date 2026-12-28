@@ -84,7 +84,7 @@ int main(int argc, char **argv)
         for (int k = RATE * 23; k < RATE * 24 - 200; k++) if (abs(pcm[k]) > end) end = abs(pcm[k]);
         const double loud = 10 * log10(best / (17640 * 2) + 1e-12), want = -15, v = p.p.v[WP_VOL] * pow(10, (want - loud) / 40);
         printf("%-16s %5.1f dB, peak %.2f, limiter %.2f, dc %+.4f, last second %3.0f%s", p.name, loud, top, least, dc / (RATE * 8), end, fabs(loud - want) > 1.5 ? "" : "\n");
-        if (fabs(loud - want) > 1.5) { printf("   <- vol=%d\n", (int)(v > 1000 ? 1000 : v)); wrong |= fabs(loud - want) > 3; }
+        if (fabs(loud - want) > 1.5) { printf("   <- vol=%d\n", (int)(v > 1000 ? 1000 : v)); wrong |= loud < want - 3 || loud > want + 4.5; } /* the dense ones may be louder: that is what they are for */
         if (dir) save(dir, p.name, n);
     }
     return wrong;

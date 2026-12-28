@@ -52,9 +52,18 @@ const wt_fpreset wt_fpresets[] = {
       "osc1=w:saw(x)\nosc2=w:pulse(x,.5-.47*w)\na.oct=-1\na.rand=0\nb.on=1\nb.oct=-1\nb.fine=7\nb.pos=250\nb.level=600\nb.rand=0\ns.on=1\ns.level=750\ns.shape=0\n"
       "f1.type=8\nf1.cut=330\nf1.res=350\nf1.drive=420\nf1.key=300\ne1.att=0\ne1.dec=560\ne1.sus=700\ne1.rel=190\ne2.att=0\ne2.dec=360\ne2.sus=150\nmode=2\nglide=130\n"
       "mod=env2>f1.cut 34\nmod=vel>f1.cut 10\nmod=m1>f1.cut 35\nd.on=1\nd.drive=180\nd.tone=900\nvol=690\n" },
+    { WC_BASS, "Таран", "Battering ram",
+      "osc1=w:saw(x)\nosc2=w:saw(x)\na.oct=0\na.uni=6\na.det=407\na.width=900\nb.on=1\nb.oct=-1\nb.fine=11\nb.warp=1\nb.amt=300\nb.uni=5\nb.det=300\nb.level=943\ns.on=1\ns.shape=0\ns.oct=-1\ns.level=331\ns.route=3\nf1.type=8\nf1.cut=586\nf1.res=253\nf1.drive=528\ne1.att=0\ne1.dec=600\ne1.sus=900\ne1.rel=170\ne2.att=0\ne2.dec=430\ne2.sus=300\nmode=1\nglide=130\nd.on=1\nd.type=1\nd.drive=536\nd.tone=809\nk.on=1\nk.amt=712\nvol=620\na.level=712\nq.on=1\nq.lof=300\nq.log=20\nq.hif=774\nq.hig=67\n"
+      "mod=env2>f1.cut 30\nmod=env2>b.amt 45\nmod=m1>f1.cut 30\n" },
     { WC_LEAD, "Супер-пила", "Super saw",
       "osc1=w:saw(x)\nosc2=w:saw(x)\na.uni=7\na.det=520\na.width=900\na.rand=1000\nf1.type=4\nf1.cut=340\nf1.res=0\nf1.key=1000\ne1.att=30\ne1.sus=1000\ne1.rel=320\n"
       "mod=m1>a.det 45\nq.on=1\nq.hig=20\nr.on=1\nr.mix=160\npoly=8\nvol=709\n" },
+    { WC_LEAD, "Титан", "Titan",
+      "osc1=w:saw(x)\nosc2=w:saw(x)\na.uni=7\na.det=460\na.width=1000\na.level=798\nb.on=1\nb.oct=-1\nb.uni=5\nb.det=380\nb.width=500\nb.level=600\ns.on=1\ns.oct=-1\ns.level=282\ns.route=3\nf1.type=0\nf1.cut=843\nf1.res=179\nf1.drive=261\nf1.key=300\ne1.att=0\ne1.dec=600\ne1.sus=850\ne1.rel=330\ne2.att=0\ne2.dec=520\ne2.sus=350\nd.on=1\nd.type=1\nd.drive=777\nd.tone=1000\nq.on=1\nq.lof=330\nq.log=-4\nq.hif=768\nq.hig=0\nk.on=1\nk.amt=540\nr.on=1\nr.size=700\nr.mix=170\npoly=6\nvol=630\n"
+      "mod=env2>f1.cut 25\nmod=m1>f1.cut -40\n" },
+    { WC_LEAD, "Гувер", "Hoover",
+      "osc1=w:pulse(x,.5-.42*w)\nosc2=w:saw(x)\na.uni=5\na.det=600\na.width=1000\nb.on=1\nb.oct=0\nb.uni=5\nb.det=520\nb.level=551\ns.on=1\ns.shape=3\ns.oct=-1\ns.level=250\nf1.type=0\nf1.cut=850\nf1.res=0\nf1.drive=815\ne1.att=30\ne1.sus=1000\ne1.rel=260\ne3.att=0\ne3.dec=330\ne3.sus=0\nl1.rate=600\nmode=2\nglide=330\nc.on=1\nc.rate=560\nc.depth=600\nc.mix=600\nd.on=1\nd.drive=464\nd.tone=870\nk.on=1\nk.amt=850\nr.on=1\nr.mix=150\nvol=740\na.oct=0\nb.fine=7\nq.on=1\nq.lof=350\nq.log=-18\nq.hif=800\nq.hig=39\na.level=693\nd.type=1\n"
+      "mod=lfo1>a.pos 80\nmod=env3>pitch -9\nmod=m1>f1.cut -40\n" },
     { WC_LEAD, "Стена пил", "Wall of saws",
       SAWS "b.on=1\na.uni=7\nb.uni=5\na.det=420\nb.det=520\nb.oct=1\nb.level=450\nn.on=1\nn.level=70\nf1.cut=880\nf1.res=100\ne1.att=90\ne1.sus=900\ne1.rel=300\nmod=m1>f1.cut -40\nmod=wheel>pitch 0 bi\nq.on=1\nq.log=-40\nq.hig=25\ny.on=1\ny.mix=180\nr.on=1\nr.mix=250\npoly=6\nvol=620\n" },
     { WC_LEAD, "Синхро-соло", "Sync lead",
@@ -99,6 +108,9 @@ const wt_fpreset wt_fpresets[] = {
       "osc1=w:sin(t)\nosc2=w:sin(t)\na.rand=0\na.oct=-2\nf1.on=0\ne1.att=0\ne1.hold=150\ne1.dec=430\ne1.sus=0\ne1.rel=350\ne2.att=0\ne2.dec=190\ne2.sus=0\ne3.att=0\ne3.dec=90\ne3.sus=0\nn.on=1\nn.level=0\nmod=env2>pitch 46\nmod=env3>n.level 50\nmod=m1>e1.dec 25\nd.on=1\nd.type=0\nd.drive=300\nd.tone=600\nk.on=1\nk.amt=300\nvol=513\npoly=2\n" },
     { WC_FX, "Капли", "Drips",
       "osc1=w:sin(t)\nosc2=w:sin(t)\na.level=0\nf1.on=0\ne1.sus=1000\ne1.rel=400\nl1.rate=800\nl2.rate=800\nlfo1=ffd0a880604830201408040200000000ffd0a8806048302014080402000000ff\nlfo2=s20202020202020202020202020202020d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0\nl3.rate=590\nl3.mode=0\nlfo3=s10e06090c02040f0307080a0d05000b010e06090c02040f0307080a0d05000b0\nmod=lfo1>a.level 80\nmod=lfo1>a.semi 9\nmod=lfo3>pitch 24\nmod=lfo2>a.pan 50 bi\nmod=m1>l1.rate 20\ny.on=1\ny.div=8\ny.fb=600\ny.mix=400\nr.on=1\nr.mix=400\nr.decay=600\nvol=598\npoly=6\n" },
+    { WC_FX, "Бездна", "Abyss",
+      "osc1=w:saw(x)\nosc2=w:saw(x)\na.oct=0\na.uni=7\na.det=363\na.width=1000\nb.on=1\nb.oct=-1\nb.uni=5\nb.det=420\nb.level=447\nb.width=500\ns.on=1\ns.oct=-1\ns.level=250\ns.route=3\nn.on=1\nn.type=1\nn.level=90\nf1.type=8\nf1.cut=701\nf1.res=419\nf1.drive=739\ne1.att=130\ne1.dec=700\ne1.sus=850\ne1.rel=520\ne2.att=430\ne2.dec=640\ne2.sus=450\nd.on=1\nd.type=1\nd.drive=800\nd.tone=735\nk.on=1\nk.amt=694\nr.on=1\nr.size=1000\nr.decay=650\nr.mix=300\npoly=4\nmode=0\nvol=690\nq.on=1\nq.lof=320\nq.log=-1\nq.hif=715\nq.hig=45\na.level=771\n"
+      "mod=env2>f1.cut 45\nmod=m1>f1.cut 30\n" },
     { WC_FX, "Восьмибитный", "Eight bits",
       "osc1=w:pulse(x,.5-.47*w)\nosc2=w:crush(sin(t),1+14*(1-w)^2)\na.rand=0\nf1.on=0\ne1.att=0\ne1.dec=430\ne1.sus=500\ne1.rel=100\nl1.rate=940\nl1.mode=1\nlfo1=s00000000000000000000000055555555555555555555558080808080808080c0\nmod=lfo1>pitch 24 via m1\nmod=wheel>a.pos 80\nd.on=1\nd.type=4\nd.drive=350\nd.tone=900\nvol=600\npoly=4\n" },
 };
