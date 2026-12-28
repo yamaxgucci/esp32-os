@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MORPH - синтезатор ArgonOS в браузере</title>
+<title>MORPH - the ArgonOS synthesizer in a browser</title>
 <style>
   :root { --back: #14171b; --bench: #1d2126; --edge: #323941; --ink: #e8ebee; --dim: #98a2ad; --green: #3ddcaa; color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -30,18 +30,18 @@
 </head>
 <body>
 <div class="device">
-  <canvas id="glass" width="320" height="240" tabindex="0" aria-label="Экран синтезатора"></canvas>
-  <button id="start"><b>Включить</b><span>звук начнётся после нажатия</span></button>
+  <canvas id="glass" width="320" height="240" tabindex="0" aria-label="The screen of the synthesizer"></canvas>
+  <button id="start"><b>Start</b><span>sound begins after the click</span></button>
 </div>
 <div class="bar">
-  <button id="demo" aria-pressed="false">Играть фразу</button>
-  <label class="file">Добавить WAV<input id="wav" type="file" accept=".wav,audio/wav" multiple></label>
-  <label class="vol">Громкость <input id="vol" type="range" min="0" max="100" value="100"></label>
+  <button id="demo" aria-pressed="false">Play a phrase</button>
+  <label class="file">Add a WAV<input id="wav" type="file" accept=".wav,audio/wav" multiple></label>
+  <label class="vol">Volume <input id="vol" type="range" min="0" max="100" value="100"></label>
 </div>
 <div id="state" role="status"></div>
 <div class="keys">
-  <p><kbd>Z</kbd> - <kbd>M</kbd> нижняя октава, <kbd>Q</kbd> - <kbd>P</kbd> верхняя, чёрные клавиши рядом выше: <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd>, <kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd></p>
-  <p>Звуки: стрелки у названия или нажми на само название. Ручку тяни вверх и вниз, стрелками клавиатуры тоже можно.</p>
+  <p><kbd>Z</kbd> - <kbd>M</kbd> lower octave, <kbd>Q</kbd> - <kbd>P</kbd> upper octave, black keys are in the row above: <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd>, <kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd></p>
+  <p>Sounds: the arrows beside the name, or click the name itself. Drag a knob up and down; the arrow keys work too.</p>
 </div>
 <script>
 'use strict';
@@ -105,7 +105,7 @@ async function start() {
 }
 function volume() { if (gain) gain.gain.value = ($('vol').value / 100) ** 2; }
 $('vol').oninput = volume;
-$('start').onclick = () => start().catch(e => { ctx = null; say('Звук не включился: ' + e.message); });
+$('start').onclick = () => start().catch(e => { ctx = null; say('No sound: ' + e.message); });
 
 /* ---- the picture ---- */
 let picture, shown = 0;
@@ -115,7 +115,7 @@ function frame(ms) {
   if (x.frame(ms >>> 0)) { picture.data.set(new Uint8ClampedArray(mem.buffer, x.glass(), 320 * 240 * 4)); g.putImageData(picture, 0, 0); }
   if (ms - shown > 1000) {
     shown = ms;
-    if (made) { const p = spent / (made / ctx.sampleRate * 1000) * 100; x.load(Math.round(p)); spent = made = 0; say(`Звук занимает ${p.toFixed(1)} % одного ядра ноутбука, разрывов: ${dry}`); }
+    if (made) { const p = spent / (made / ctx.sampleRate * 1000) * 100; x.load(Math.round(p)); spent = made = 0; say(`Sound takes ${p.toFixed(1)} % of one core, dropouts: ${dry}`); }
     keep();
   }
 }
@@ -150,7 +150,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { const c = CODE[e.code]; if (held.delete(c)) x.keyup(c); });
 addEventListener('blur', () => { for (const c of held) x.keyup(c); held.clear(); for (const f of finger.values()) x.up(f); finger.clear(); });
-$('demo').onclick = async () => { const on = $('demo').getAttribute('aria-pressed') !== 'true'; if (on && !node) try { await start(); } catch (e) { ctx = null; say('Звук не включился: ' + e.message); return; } $('demo').setAttribute('aria-pressed', on); x.demo(on ? 1 : 0); };
+$('demo').onclick = async () => { const on = $('demo').getAttribute('aria-pressed') !== 'true'; if (on && !node) try { await start(); } catch (e) { ctx = null; say('No sound: ' + e.message); return; } $('demo').setAttribute('aria-pressed', on); x.demo(on ? 1 : 0); };
 
 /* ---- files, and what is remembered ---- */
 const bytes = (p, n) => new Uint8Array(mem.buffer, p, n);
@@ -166,8 +166,8 @@ async function files(list) {
     put(name + '.WAV');
     (p && x.wav_done(b.length) ? got : bad).push(f.name);
   }
-  if (bad.length) say('Не читается: ' + bad.join(', '));
-  else if (got.length) say('Добавлено: ' + got.join(', ') + '. Открой страницу «Осц» и нажми WAV.');
+  if (bad.length) say('Cannot read: ' + bad.join(', '));
+  else if (got.length) say('Added: ' + got.join(', ') + '. Open the page Osc and press WAV.');
   shown = performance.now() + 5000;
 }
 $('wav').onchange = e => { files(e.target.files); e.target.value = ''; };
@@ -190,11 +190,11 @@ const RATE = 44100; /* as on the board */
 (async () => {
   const code = Uint8Array.from(atob(WASM), c => c.charCodeAt(0));
   x = (await WebAssembly.instantiate(code, { js: { pump } })).instance.exports; mem = x.memory;
-  if (!x.init(RATE, 0)) throw new Error('engine');
+  if (!x.init(RATE, 1)) throw new Error('engine');
   try { for (const s of JSON.parse(store.get('morph.own') || '[]')) x.own_put(put(s)); } catch { /* spoiled: begin with none */ }
   const s = store.get('morph.sound'); if (s) x.sound_put(put(s));
   picture = g.createImageData(320, 240); fit(); requestAnimationFrame(frame); midi();
-})().catch(e => say('Не запустилось: ' + e.message));
+})().catch(e => say('Could not start: ' + e.message));
 </script>
 </body>
 </html>

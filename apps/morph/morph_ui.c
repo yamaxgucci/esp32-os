@@ -132,12 +132,12 @@ static size_t len(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 typedef struct { const char *ru, *en; } word;
 #define W(i, t) L((t)[i].ru, (t)[i].en)
 static const word k_page[MP_N] = { { "Звук", "Sound" }, { "Осц", "Osc" }, { "Фильтр", "Filter" }, { "Огиб", "Env" }, { "LFO", "LFO" }, { "Матр", "Matrix" }, { "Эфф", "FX" } };
-static const word k_osc[WT_OSCP] = { { "вкл", "on" }, { "громк", "level" }, { "пан", "pan" }, { "путь", "route" }, { "октава", "octave" }, { "полут", "semi" }, { "точно", "fine" }, { "форма", "shape" }, { "голоса", "unison" }, { "расстр", "detune" }, { "смесь", "blend" }, { "шир", "width" }, { "фаза", "phase" }, { "случай", "random" }, { "искаж", "warp" }, { "сила", "amount" } };
+static const word k_osc[WT_OSCP] = { { "вкл", "on" }, { "громк", "level" }, { "пан", "pan" }, { "путь", "route" }, { "октава", "octave" }, { "полут", "semi" }, { "точно", "fine" }, { "форма", "shape" }, { "голоса", "unison" }, { "расстр", "detune" }, { "смесь", "blend" }, { "шир", "width" }, { "фаза", "phase" }, { "случай", "random" }, { "искаж", "warp" }, { "сила", "amt" } };
 static const word k_sub[] = { { "вкл", "on" }, { "волна", "wave" }, { "октава", "octave" }, { "громк", "level" }, { "путь", "route" }, { "вкл", "on" }, { "вид", "kind" }, { "громк", "level" }, { "пан", "pan" }, { "путь", "route" }, { "тон", "pitch" }, { "по кл.", "by key" }, { "петля", "loop" }, { "старт", "start" }, { "нота", "root" } };
 static const word k_filt[WT_FILTP] = { { "вкл", "on" }, { "тип", "type" }, { "срез", "cutoff" }, { "резон", "reson" }, { "драйв", "drive" }, { "по кл.", "by key" }, { "смесь", "mix" } };
 static const word k_env[WT_ENVP] = { { "ждать", "delay" }, { "атака", "attack" }, { "держать", "hold" }, { "спад", "decay" }, { "уровень", "sustain" }, { "затух", "release" } };
 static const word k_lfo[WT_LFOP] = { { "скор", "rate" }, { "темп", "sync" }, { "доля", "beats" }, { "режим", "mode" }, { "рост", "rise" }, { "фаза", "phase" } };
-static const word k_all[] = { { "громк", "volume" }, { "пан", "pan" }, { "тон", "pitch" }, { "голоса", "voices" }, { "режим", "mode" }, { "глайд", "glide" }, { "питч", "bend" }, { "удар", "touch" }, { "темп", "tempo" } };
+static const word k_all[] = { { "громк", "volume" }, { "пан", "pan" }, { "тон", "pitch" }, { "голоса", "voices" }, { "режим", "mode" }, { "глайд", "glide" }, { "питч", "bend" }, { "удар", "veloc" }, { "темп", "tempo" } };
 static const word k_fx[] = { /* from WP_D_ON on */
     { "вкл", "on" }, { "вид", "kind" }, { "драйв", "drive" }, { "тон", "tone" }, { "смесь", "mix" },
     { "вкл", "on" }, { "скор", "rate" }, { "глуб", "depth" }, { "задерж", "delay" }, { "возвр", "feedb" }, { "смесь", "mix" },
@@ -149,7 +149,7 @@ static const word k_fx[] = { /* from WP_D_ON on */
 static const word k_fxname[] = { { "Искажение", "Drive" }, { "Хорус", "Chorus" }, { "Фазер", "Phaser" }, { "Эквал.", "EQ" }, { "Эхо", "Echo" }, { "Зал", "Reverb" }, { "Сжатие", "Comp" } };
 static const uint8_t k_fxat[8] = { WP_D_ON, WP_C_ON, WP_H_ON, WP_Q_ON, WP_Y_ON, WP_R_ON, WP_K_ON, WT_NP };
 
-static const word k_route[] = { { "Ф1", "F1" }, { "Ф2", "F2" }, { "1+2", "1+2" }, { "мимо", "past" } };
+static const word k_route[] = { { "Ф1", "F1" }, { "Ф2", "F2" }, { "1+2", "1+2" }, { "мимо", "direct" } };
 static const word k_warp[] = { { "нет", "off" }, { "синхр", "sync" }, { "мягк.с", "s.sync" }, { "изг +", "bend+" }, { "изг -", "bend-" }, { "ШИМ", "PWM" }, { "зерк", "mirror" }, { "ЧМ", "FM" }, { "ЧМ саб", "FM sub" }, { "АМ", "AM" }, { "кольц", "ring" } };
 static const word k_shape[] = { { "синус", "sine" }, { "треуг", "tri" }, { "пила", "saw" }, { "прямоуг", "square" } };
 static const word k_noise[] = { { "белый", "white" }, { "розов", "pink" }, { "бурый", "brown" }, { "треск", "dust" }, { "ступен", "steps" }, { "файл", "file" } };
@@ -159,13 +159,13 @@ static const word k_mode[] = { { "аккорд", "poly" }, { "один", "mono" 
 static const word k_drive[] = { { "мягко", "soft" }, { "жёстко", "hard" }, { "лампа", "tube" }, { "склад", "fold" }, { "биты", "bits" } };
 static const word k_src[WT_NSRC] = { { "нет", "none" }, { "огиб 1", "env 1" }, { "огиб 2", "env 2" }, { "огиб 3", "env 3" }, { "LFO 1", "LFO 1" }, { "LFO 2", "LFO 2" }, { "LFO 3", "LFO 3" }, { "LFO 4", "LFO 4" }, { "удар", "veloc." }, { "нота", "note" }, { "колесо", "wheel" }, { "питч", "bend" }, { "нажим", "touch" }, { "случай", "random" }, { "мак 1", "mac 1" }, { "мак 2", "mac 2" }, { "мак 3", "mac 3" }, { "мак 4", "mac 4" }, { "через 1", "every 2" } };
 static const word k_cat[WT_NCAT + 1] = { { "Басы", "Bass" }, { "Соло", "Lead" }, { "Пэды", "Pads" }, { "Клавиши", "Keys" }, { "Эффекты", "Effects" }, { "Мои", "Mine" } };
-static const word k_lshape[6] = { { "синус", "sine" }, { "треуг", "tri" }, { "вверх", "up" }, { "вниз", "down" }, { "прям", "square" }, { "жребий", "random" } };
+static const word k_lshape[6] = { { "синус", "sine" }, { "треуг", "tri" }, { "вверх", "up" }, { "вниз", "down" }, { "прям", "square" }, { "жребий", "rand" } };
 /* groups of numbers, for the list of targets */
 static const struct { uint8_t from, to; word w, brief; } k_group[] = {
     { WP_A_ON, WP_B_ON, { "Осц A", "Osc A" }, { "A", "A" } }, { WP_B_ON, WP_SUB_ON, { "Осц B", "Osc B" }, { "B", "B" } }, { WP_SUB_ON, WP_NOI_ON, { "Саб", "Sub" }, { "саб", "sub" } }, { WP_NOI_ON, WP_F1_ON, { "Шум", "Noise" }, { "шум", "noise" } },
     { WP_F1_ON, WP_F2_ON, { "Фильтр 1", "Filter 1" }, { "Ф1", "F1" } }, { WP_F2_ON, WP_PARALLEL, { "Фильтр 2", "Filter 2" }, { "Ф2", "F2" } },
     { WP_E1_DLY, WP_E2_DLY, { "Огиб 1", "Env 1" }, { "о1", "e1" } }, { WP_E2_DLY, WP_E3_DLY, { "Огиб 2", "Env 2" }, { "о2", "e2" } }, { WP_E3_DLY, WP_L1_RATE, { "Огиб 3", "Env 3" }, { "о3", "e3" } },
-    { WP_L1_RATE, WP_M1, { "LFO", "LFO" }, { "L", "L" } }, { WP_VOL, WP_D_ON, { "Общее", "Whole" }, { "", "" } },
+    { WP_L1_RATE, WP_M1, { "LFO", "LFO" }, { "L", "L" } }, { WP_VOL, WP_D_ON, { "Общее", "Global" }, { "", "" } },
     { WP_D_ON, WP_C_ON, { "Искажение", "Drive" }, { "иск", "drv" } }, { WP_C_ON, WP_H_ON, { "Хорус", "Chorus" }, { "хор", "cho" } }, { WP_H_ON, WP_Q_ON, { "Фазер", "Phaser" }, { "фаз", "pha" } }, { WP_Q_ON, WP_Y_ON, { "Эквал.", "EQ" }, { "экв", "eq" } }, { WP_Y_ON, WP_R_ON, { "Эхо", "Echo" }, { "эхо", "echo" } }, { WP_R_ON, WT_NP, { "Зал", "Reverb" }, { "зал", "rev" } } };
 #define NGROUP ((int)(sizeof k_group / sizeof k_group[0]))
 
@@ -174,7 +174,7 @@ static const char *name_of(const mui *u, int p)
     if (p < WP_SUB_ON) return W(p % WT_OSCP, k_osc);
     if (p < WP_F1_ON) return W(p - WP_SUB_ON, k_sub);
     if (p < WP_PARALLEL) return W((p - WP_F1_ON) % WT_FILTP, k_filt);
-    if (p == WP_PARALLEL) return L("рядом", "side by");
+    if (p == WP_PARALLEL) return L("рядом", "parallel");
     if (p < WP_L1_RATE) return W((p - WP_E1_DLY) % WT_ENVP, k_env);
     if (p < WP_M1) return W((p - WP_L1_RATE) % WT_LFOP, k_lfo);
     if (p < WP_VOL) return W(p - WP_M1 + WS_M1, k_src);
@@ -585,8 +585,8 @@ static const char *title(const mui *u, char *s)
     case MO_CHOICE: full_name(u, u->what, s); return s;
     case MO_TABLES: return L("Таблицы", "Tables");
     case MO_WAVES: return u->wavfor < 2 ? L("WAV в таблицу", "WAV to table") : L("WAV в шум", "WAV as noise");
-    case MO_SOURCE: return u->what == B_VIA ? L("Умножить ещё на", "Times also") : L("Что управляет", "What moves");
-    case MO_GROUP: return L("Чем управлять", "What is moved");
+    case MO_SOURCE: return u->what == B_VIA ? L("Умножить ещё на", "Multiply by") : L("Что управляет", "Source");
+    case MO_GROUP: return L("Чем управлять", "Target");
     case MO_TARGET: return W(0, &k_group[u->group].w);
     case MO_SETUP: return L("Настройки", "Settings");
     default: return "";
@@ -623,7 +623,7 @@ static void paint_btn(const mui *u, const band *b, const mui_item *q)
     case B_SETUP: button(b, r, L("Настр.", "Setup"), 0, MINT); break;
     case B_STATE:
         if (u->busy) { (void)put(num(put(s, L("считаю таблицу ", "making a table ")), u->busy), " %"); text(b, SMALL, r.x + 2, r.y + 1, s, AMBER); break; }
-        (void)put(num(put(num(put(s, L("голосов ", "voices ")), u->voices), L(", ядро ", ", core ")), u->load), " %");
+        (void)put(num(put(num(put(s, L("голосов ", "voices ")), u->voices), L(", ядро ", ", CPU ")), u->load), " %");
         text(b, SMALL, r.x + 2, r.y + 1, s, u->load > 90 ? RED : DIM);
         break;
     case B_SUBTAB:
@@ -642,7 +642,7 @@ static void paint_btn(const mui *u, const band *b, const mui_item *q)
         if (q->v == 100) { /* in place of a hint: what is being done, or how much the table has */
             if (u->busy) { (void)put(num(put(s, L("считаю ", "making ")), u->busy), " %"); center(b, SMALL, r, 3, s, AMBER); }
             else if (u->s->table[lim(u->tab[MP_OSC], 0, 1)]) { (void)num(put(s, L("кадров: ", "frames: ")), u->s->table[lim(u->tab[MP_OSC], 0, 1)]->frames); center(b, SMALL, r, 3, s, DIM); }
-        } else button(b, r, u->assign ? L("коснись ручки...", "touch a knob...") : L("дать ручке", "give to a knob"), u->assign != 0, BLUE);
+        } else button(b, r, u->assign ? L("коснись ручки...", "touch a knob...") : L("дать ручке", "assign to knob"), u->assign != 0, BLUE);
         break;
     case B_SHAPE: button(b, r, W(q->v, k_lshape), 0, BLUE); break;
     case B_STEPS: button(b, r, L("ступени", "steps"), u->s->p.shape[u->tab[MP_LFO]].steps, BLUE); break;
@@ -655,14 +655,14 @@ static void paint_btn(const mui *u, const band *b, const mui_item *q)
     case B_MODE: button(b, r, u->partials ? L("спектр a(n)", "partials") : L("волна f(x)", "wave f(x)"), 1, LILAC); break;
     case B_OK: button(b, r, u->over == MO_NAME ? L("Сохранить", "Save") : L("Готово", "Done"), !(u->over == MO_FORMULA && u->bad), MINT); break;
     case B_LANG: button(b, r, "Язык: Русский", 0, MINT); if (u->en) button(b, r, "Language: English", 0, MINT); break;
-    case B_QUIT: button(b, r, L("Выйти из программы", "Leave the program"), 0, RED); break;
+    case B_QUIT: button(b, r, L("Выйти из программы", "Quit"), 0, RED); break;
     case B_CYCLE: { const int c = u->wavfor < 2 ? u->t->osc[u->wavfor].size : -1; if (c < 0) break; if (c) (void)num(put(s, L("кадр ", "cycle ")), c); else (void)put(s, L("кадр: сам", "cycle: auto")); button(b, r, s, c != 0, LILAC); break; }
     case B_SAMPLE: { const char *p = u->t->sample, *k = p; for (; *p; p++) if (*p == '\\' || *p == '/') k = p + 1; button(b, r, u->t->sample[0] ? k : L("выбрать WAV", "choose a WAV"), u->s->p.v[WP_NOI_TYPE] == WN_SAMPLE, LILAC); break; }
     case B_MORE: button(b, r, L("дальше", "more"), 0, MINT); break;
     case B_KILL: button(b, r, u->what == B_KILL ? L("какой удалить?", "delete which?") : L("Удалить", "Delete"), u->what == B_KILL, RED); break;
     case B_INFO: (void)put(put(s, L("Звук идёт в ", "Sound goes to ")), u->out); text(b, SMALL, r.x, r.y, s, DIM); break;
     case B_INFO2: text(b, SMALL, r.x, r.y, u->midi ? L("MIDI подключён: клавиатура или ПК", "MIDI: a keyboard or the PC") : L("MIDI не найден", "No MIDI here"), DIM); break;
-    case B_INFO3: (void)put(num(put(s, L("Ядро занято звуком на ", "Sound takes of a core ")), u->load), " %"); text(b, SMALL, r.x, r.y, s, DIM); break;
+    case B_INFO3: (void)put(num(put(s, L("Ядро занято звуком на ", "CPU used by the sound: ")), u->load), " %"); text(b, SMALL, r.x, r.y, s, DIM); break;
     default: break;
     }
 }
@@ -756,7 +756,7 @@ static void paint(mui *u, const band *b, const mui_item *q)
     case I_TYPE: {
         const char *k;
         char        c[2] = { 0, 0 };
-        if (q->id >= 100) { c[0] = k_abc[(q->id - 100) / 10][(q->id - 100) % 10]; k = c; if (q->id == 139) k = ""; else if (c[0] == ' ') k = "_|"; if (q->id == 138) k = L("проб", "space"); } else k = k_calc[q->id / 10][q->id % 10];
+        if (q->id >= 100) { c[0] = k_abc[(q->id - 100) / 10][(q->id - 100) % 10]; k = c; if (q->id == 139) k = ""; else if (c[0] == ' ') k = "_|"; if (q->id == 138) k = L("проб", "spc"); } else k = k_calc[q->id / 10][q->id % 10];
         int n = 0;
         while (k[n] && k[n] != '(') s[n] = k[n], n++;
         if (n == 0 && k[0]) s[n++] = k[0];

@@ -516,7 +516,11 @@ static void opened(void) /* s_t is another sound */
     s_s->p = s_t.p;
     s_need = 3;
     s_ui->preset = -1;
-    for (int i = 0; i < wt_nfpresets; i++) if (!strcmp(s_t.name, wt_fpresets[i].ru) || !strcmp(s_t.name, wt_fpresets[i].en)) { s_ui->preset = i; s_ui->cat = wt_fpresets[i].cat; }
+    for (int i = 0; i < wt_nfpresets; i++) if (!strcmp(s_t.name, wt_fpresets[i].ru) || !strcmp(s_t.name, wt_fpresets[i].en)) {
+        s_ui->preset = i; s_ui->cat = wt_fpresets[i].cat;
+        ag_strlcpy(s_t.name, s_ui->en ? wt_fpresets[i].en : wt_fpresets[i].ru, sizeof s_t.name); /* kept in one language, opened in another */
+        break;
+    }
     sample_load();
     mui_loaded(s_ui);
 }
@@ -537,7 +541,7 @@ static void wishes(void)
     case MW_OPEN:
         if (a < 0 || a >= s_ui->nmine) break;
         join(s_path, k_own[s_minein[a]], s_ui->mine[a], ".MPH");
-        if (sound_read(s_path)) { opened(); s_ui->preset = -1; } else mui_say(s_ui, "файл испорчен", "the file is spoiled");
+        if (sound_read(s_path)) { opened(); s_ui->preset = -1; } else mui_say(s_ui, "файл испорчен", "the file is damaged");
         break;
     case MW_KILL:
         if (a < 0 || a >= s_ui->nmine) break;
@@ -809,7 +813,7 @@ static int program(int argc, char **argv)
     s_s->p = s_t.p;
     s_s->limit = WT_POLY;
     mui_init(s_ui, s_s, &s_t);
-    s_ui->en = lang >= 0 ? lang : ag_setting_get_int("english", 0) != 0;
+    s_ui->en = lang >= 0 ? lang : ag_setting_get_int("english", 1) != 0;
     s_ui->note = ui_note; s_ui->pcm = s_pcm;
     const int en = s_ui->en;
     ag_strlcpy(s_ui->out, s_out.path, sizeof s_ui->out);
