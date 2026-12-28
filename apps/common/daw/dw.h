@@ -326,7 +326,8 @@ typedef struct dw {
 
     /* two at once */
     dw_lane  lane[2];
-    volatile uint32_t ticket, busy; int pair;
+    volatile uint32_t *two; /* [0] which track is next, [1] is the helper wanted (1), at work (2) */
+    uint32_t two_own[2]; int pair;
     void   (*wake)(void *), (*rest)(void); void *wake_arg;
 
     /* after the tracks */
@@ -343,7 +344,7 @@ typedef struct dw {
 size_t dw_slow_size(uint32_t rate); /* ordinary memory for the echo and the effects of tracks */
 size_t dw_room_size(void);          /* for the room: fast memory if there is some */
 void   dw_init(dw *d, dw_song *s, uint32_t rate, void *slow, void *room);
-void   dw_pair(dw *d, void (*wake)(void *), void *arg, void (*rest)(void)); /* `dw` in fast memory only: atomics do not work outside */
+void   dw_pair(dw *d, void (*wake)(void *), void *arg, void (*rest)(void), uint32_t *two); /* two words in fast memory: atomics do not work outside it */
 void   dw_render(dw *d, int16_t *out);  /* DW_CHUNK frames of two sides */
 void   dw_help(dw *d);
 int    dw_send(dw *d, int ring, int what, int a, int b, int c); /* 0: the ring is full */

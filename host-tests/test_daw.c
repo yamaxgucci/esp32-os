@@ -363,7 +363,7 @@ static void pairs(void) /* two threads make what one does */
         dw_demo(&s, 2);
         for (int t = 0; t < s.ntr; t++) if (s.tr[t].kind == DK_PCM) s.tr[t].kind = DK_VA;
         fresh(DW_RATE);
-        if (how) dw_pair(d, how == 1 ? now_help : never, d, rest);
+        if (how) dw_pair(d, how == 1 ? now_help : never, d, rest, NULL);
         dw_send(d, 0, DC_PLAY, 2, 1, 0);
         int worst = 0;
         for (int i = 0; i < 172 * 6; i++) { turn(); if (!how) memcpy(one[i], pcm, sizeof pcm); else for (int q = 0; q < DW_CHUNK * 2; q++) if (abs(pcm[q] - one[i][q]) > worst) worst = abs(pcm[q] - one[i][q]); }

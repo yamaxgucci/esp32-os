@@ -351,20 +351,20 @@ static void lane_clear(dw_lane *y) { memset(y->l, 0, sizeof y->l); memset(y->r, 
 static void work(dw *d, dw_lane *y)
 {
     for (;;) {
-        const uint32_t k = d->pair ? __sync_fetch_and_add(&d->ticket, 1) : d->ticket++;
+        const uint32_t k = d->pair ? __sync_fetch_and_add(&d->two[0], 1) : d->two[0]++;
         if ((k & 255) >= d->s->ntr) return;
         dwi_track(d, (int)(k & 255), y);
     }
 }
 void dw_help(dw *d)
 {
-    if (!d->pair || !__sync_bool_compare_and_swap(&d->busy, 1, 2)) return; /* too late: it is all done */
+    if (!d->pair || !__sync_bool_compare_and_swap(&d->two[1], 1, 2)) return; /* too late: it is all done */
     lane_clear(&d->lane[1]);
     work(d, &d->lane[1]);
     FENCE();
-    d->busy = 3;
+    d->two[1] = 3;
 }
-void dw_pair(dw *d, void (*wake)(void *), void *arg, void (*rest)(void)) { d->wake = wake; d->wake_arg = arg; d->rest = rest; d->pair = wake != NULL; }
+void dw_pair(dw *d, void (*wake)(void *), void *arg, void (*rest)(void), uint32_t *two) { d->two = two ? two : d->two_own; d->two[0] = d->two[1] = 0; d->wake = wake; d->wake_arg = arg; d->rest = rest; d->pair = wake != NULL; }
 
 void dw_render(dw *d, int16_t *out)
 {
@@ -373,14 +373,14 @@ void dw_render(dw *d, int16_t *out)
     dwi_seq(d);
     if (d->lock) d->lock(d->lock_arg, 0);
     lane_clear(&d->lane[0]);
-    d->ticket = 0;
-    if (d->pair) { d->busy = 1; FENCE(); d->wake(d->wake_arg); }
+    d->two[0] = 0;
+    if (d->pair) { d->two[1] = 1; FENCE(); d->wake(d->wake_arg); }
     work(d, &d->lane[0]);
-    if (d->pair && !__sync_bool_compare_and_swap(&d->busy, 1, 0)) { /* it did come */
-        for (int i = 0; d->busy != 3; i++) if (i > 2000 && d->rest) { d->rest(); i = 0; }
+    if (d->pair && !__sync_bool_compare_and_swap(&d->two[1], 1, 0)) { /* it did come */
+        for (int i = 0; d->two[1] != 3; i++) if (i > 2000 && d->rest) { d->rest(); i = 0; }
         FENCE();
         for (int i = 0; i < DW_CHUNK; i++) { d->lane[0].l[i] += d->lane[1].l[i]; d->lane[0].r[i] += d->lane[1].r[i]; d->lane[0].d[i] += d->lane[1].d[i]; d->lane[0].s[i] += d->lane[1].s[i]; }
-        d->busy = 0;
+        d->two[1] = 0;
     }
     dwi_after(d, out);
     int n = 0;
@@ -399,6 +399,7 @@ void dw_init(dw *d, dw_song *s, uint32_t rate, void *slow, void *room)
     memset(slow, 0, dw_slow_size(rate));
     memset(room, 0, dw_room_size());
     d->s = s;
+    d->two = d->two_own;
     d->rate = rate;
     d->per = rate == 44100 ? 1 / 44100.f : rate == 22050 ? 1 / 22050.f : rate == 48000 ? 1 / 48000.f : dw_rcp((float)rate);
     d->next = -1; d->marked = DW_NONE;

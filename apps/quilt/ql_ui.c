@@ -1195,7 +1195,7 @@ static void pick(qui *u, int i)
     case QO_OUT: u->wish = QW_OUT; u->arg = i; break;
     case QO_DEMO: u->wish = QW_DEMO; u->arg = i; break;
     case QO_QUIT: u->wish = i ? QW_QUIT : QW_SAVE; u->arg = i ? 0 : QW_QUIT; break;
-    case QO_NEW: u->wish = i ? QW_NEW : QW_SAVE; u->arg = 0; break;
+    case QO_NEW: u->wish = i ? QW_NEW : QW_SAVE; u->arg = i ? 0 : QW_NEW; break;
     default: break;
     }
 }
