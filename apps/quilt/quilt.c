@@ -54,7 +54,7 @@ static int16_t      s_pcm[DW_CHUNK * 2];
 static uint16_t    *s_band;
 static char         s_sink[AG_PATH_MAX], s_path[AG_PATH_MAX], s_new[AG_PATH_MAX];
 static uint32_t     s_rate = DW_RATE, s_turn;
-static volatile int s_run, s_mate, s_live, s_hold, s_held;
+static volatile int s_run, s_mate, s_live, s_hold, s_held, s_diskheld = 1;
 static int          s_ahead, s_screen, s_quit, s_blind, s_nocord;
 static ag_gfxinfo_t s_info;
 static ag_sem_t     s_go;
@@ -151,11 +151,12 @@ static void sound_thread(void *arg)
     ag_pcm_pace_start(&s_out);
     while (s_run) sound_turn();
 }
-/* the engine to this thread alone, and back */
+/* the engine and the card's files to this thread alone, and back */
 static void hold(int on)
 {
     s_hold = on;
     for (int i = 0; s_live && i < 200 && s_held != on; i++) ag_delay(1);
+    for (int i = 0; s_live && i < (on ? 3000 : 50) && s_diskheld != on; i++) ag_delay(1); /* it may be in the middle of a long reading */
 }
 
 /* ---- MIDI ---------------------------------------------------------------- */
@@ -423,12 +424,14 @@ static void disk_thread(void *arg)
     int seen = -1, scene = 0;
     (void)arg;
     while (s_run) {
-        if (s_hold) { ag_delay(2); continue; }
+        s_diskheld = s_hold;
+        if (s_diskheld) { ag_delay(2); continue; }
         if (seen != s_filesgen || scene != s_d->scene) { seen = s_filesgen; scene = s_d->scene; files_look(); }
         const int did = streams_turn();
         input_write(0);
         if (!did) ag_delay(4);
     }
+    s_diskheld = 1;
 }
 
 /* ---- instruments ------------------------------------------------------------ */
