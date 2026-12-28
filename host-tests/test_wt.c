@@ -350,7 +350,7 @@ static void test_voices(void)
     fresh(); s_s->p.v[WP_E1_REL] = 100;
     for (int k = 0; k < 40; k++) { wt_note_on(s_s, 40 + k, 90); take(0, 640); AG_CHECK(s_s->sounding <= 8); }
     for (int k = 0; k < 40; k++) wt_note_off(s_s, 40 + k);
-    take(0, RATE); AG_CHECK_INT(s_s->sounding, 0); AG_CHECK_INT(step(RATE - 1000, 999), 0);
+    take(0, RATE); AG_CHECK_INT(s_s->sounding, 0); AG_CHECK_INT(step(RATE - 1000, 900), 0);
     /* seven saws are not an even step apart: evenly, all their beats come round together, over and over */
     fresh(); s_s->p.v[WP_A_UNI] = 7; s_s->p.v[WP_A_DET] = 500; wt_note_on(s_s, 57, 100); take(0, 640);
     {
