@@ -5,9 +5,9 @@
 
 const wt_ftable wt_ftables[] = {
     { "Простые", "Basic", 0, "w<1/3?mix(sin(t),tri(x),3*w):w<2/3?mix(tri(x),saw(x),3*w-1):mix(saw(x),sqr(x),3*w-2)" },
-    { "Ширина импульса", "Pulse width", 0, "pulse(x,.5-.47*w)" },
+    { "Импульс", "Pulse width", 0, "pulse(x,.5-.47*w)" },
     { "Пила ярче", "Saw opening", 1, "exp(-(n-1)*(1-w)^3)/n" },
-    { "Нечётные-чётные", "Odd to even", 1, "(n%2?1:w)/n" },
+    { "Нечёт-чёт", "Odd to even", 1, "(n%2?1:w)/n" },
     { "Дерево", "Hollow", 1, "(n%2?1:w*.3)/n^(2-w)" },
     { "Голос и-а", "Voice ee-ah", 1, "gauss(n*110,300+500*w,90)+.6*gauss(n*110,2300-1200*w,140)+.3*gauss(n*110,2900,200)+.03/n" },
     { "Голос у-э", "Voice oo-eh", 1, "gauss(n*110,320+200*w,80)+.5*gauss(n*110,700+1100*w,130)+.2*gauss(n*110,2500,220)+.03/n" },
