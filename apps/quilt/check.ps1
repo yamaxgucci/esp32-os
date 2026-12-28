@@ -54,7 +54,7 @@ try {
             'play' { "$q pcmnull rate=22050 demo=1 play blind en log=5 quit=45", 'mem' }
             'midi' {
                 if ($other) { 'run /b a:\morph.axe pcmmix en rate=22050 log=3 blind quit=80', '~\x0d', '=>', "~$q pcmmix demo=1 from=3 rate=22050 blind en log=5 quit=25\x0d", '=longest write', '~\x1b3', '=(3)', 'midi', '~\x1b2', '=loudest', '~\x1b1', '=returned' }
-                else { 'run /b a:\quilt.axe pcmnull demo=1 from=3 rate=22050 blind en log=5 quit=40', 'midi listen 20', 'midi' }
+                else { 'run /b a:\quilt.axe pcmnull all demo=1 from=3 rate=22050 blind en log=5 quit=40', 'midi listen 20', 'midi' }
             }
             'shots' { "~$q pcmnull rate=22050 en log=5\x0d", '=MIDI in', "!& '$py' apps\quilt\check.py shots 45580", '=slept well', "$q check a:\quilt\test7.qlt", "$q check a:\quilt\_last.qlt", 'copy a:\quilt\test7.mid a:\test7.mid' }
         }

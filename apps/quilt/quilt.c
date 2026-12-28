@@ -12,6 +12,7 @@
  *   rate=N                        44100 unless the output wants another
  *   pcm0 | pcmmix | pcmnull | ... where it sounds; pcm0 is needed to record from an input
  *   blind                         no screen is looked for: for a test
+ *   all                           MIDI tracks play every program, whomever they name
  *   en | ru, quit=SEC, log=SEC
  *
  * Threads: one makes sound and owns the engine, another lends it the second
@@ -55,7 +56,7 @@ static uint16_t    *s_band;
 static char         s_sink[AG_PATH_MAX], s_path[AG_PATH_MAX], s_new[AG_PATH_MAX];
 static uint32_t     s_rate = DW_RATE, s_turn;
 static volatile int s_run, s_mate, s_live, s_hold, s_held, s_diskheld = 1;
-static int          s_ahead, s_screen, s_quit, s_blind, s_nocord;
+static int          s_ahead, s_screen, s_quit, s_blind, s_nocord, s_all;
 static ag_gfxinfo_t s_info;
 static ag_sem_t     s_go;
 static ag_mutex_t   s_lock, s_wirelock;
@@ -257,9 +258,21 @@ static void cords(void)
         if (s_cord[t] < 0) { s_cord[t] = ag_dev_open("/dev/midiout"); s_to[t] = ~0u; if (s_cord[t] < 0) continue; }
         uint32_t    id = AG_MIDIOUT_ALL;
         const char *name = s_s->tr[t].out;
-        int         found = !name[0];
+        int         found = !name[0] || s_all;
         for (int i = 0; i < s_nwho && !found; i++) if (alike(s_who[i].name, name, (int)sizeof s_s->tr[t].out - 1)) { id = s_who[i].id; found = 1; }
-        if (!found) { s_ready[t] = 0; s_to[t] = ~0u; continue; }
+        if (!found) {
+            /* a silent track says why, once a start of the song */
+            static int told;
+            if (!s_d->playing) told = 0;
+            else if (!(told >> t & 1) && s_d->t[t].clip != DW_NONE) {
+                char a[64], b[64];
+                told |= 1 << t;
+                snprintf(a, sizeof a, "%s не запущен", name); snprintf(b, sizeof b, "%s is not running", name);
+                qui_say(s_ui, a, b);
+            }
+            s_ready[t] = 0; s_to[t] = ~0u;
+            continue;
+        }
         if (id == s_to[t] && s_ready[t]) continue;
         if (ag_dev_ioctl(s_cord[t], AG_IOC_MIDIOUT_TO, &id, sizeof id) < 0) { s_ready[t] = 0; continue; }
         s_to[t] = id; s_ready[t] = 1;
@@ -1089,6 +1102,7 @@ int ag_main(int argc, char **argv)
         if (same(a, "en") || same(a, "ru")) { lang = same(a, "en"); continue; }
         if (same(a, "check")) { checks = 1; continue; }
         if (same(a, "play")) { begin = 1; continue; }
+        if (same(a, "all")) { s_all = 1; continue; }
         if (same(a, "blind")) { s_blind = 1; continue; }
         if (ends(a, ".qlt") || ends(a, ".mid")) { open_ = a; continue; }
         if (ends(a, ".wav")) wav = 1;

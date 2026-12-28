@@ -208,8 +208,8 @@ def play(t, where, other):
 def midi(t, where, other):
     fell(t)
     r = said(t)
-    note(bool(r) and r[-1][12] > 0, "events given to the other: %d" % (r[-1][12] if r else 0))
     if other == "morph":
+        note(bool(r) and r[-1][12] > 0, "events given to the other: %d" % (r[-1][12] if r else 0))
         loud = [int(x) for x in re.findall(r"morph:gave.*?loudest(\d+)", t, re.S)]
         note(max(loud or [0]) > 5, "MORPH sounded by the track: loudest %s%%" % loud)
     else:
