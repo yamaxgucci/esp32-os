@@ -59,7 +59,7 @@ static void tram(dw_song *s) /* A minor, four bars: Am F C G */
     static const char *const nm[7] = { "In", "Verse", "Full", "Break", "Full 2", "Out", "" };
     s->tempo = 1180; s->ntr = DW_TRACKS; s->nsc = 6;
     s->g[DG_DTIME] = 3; s->g[DG_DFB] = 56; s->g[DG_RSIZE] = 84; s->g[DG_PUSH] = 20;
-    track(s, 0, "Drums: box", 100, 64);
+    track(s, 0, "Drum box", 100, 64);
     track(s, 1, "Round bass", 104, 64);
     s->tr[1].p[DP_FX] = DF_PUMP; s->tr[1].p[DP_FXA] = 60; s->tr[1].p[DP_FXB] = 70;
     track(s, 2, "Plucks", 112, 44);
@@ -126,7 +126,7 @@ static void rain(dw_song *s) /* D minor, four bars: Dm9 G13 Cmaj9 A7 */
     static const char *const nm[5] = { "In", "Rain", "Tune", "Dry", "End" };
     s->tempo = 780; s->swing = 62; s->nsc = 5; s->ntr = DW_TRACKS > 5 ? 6 : DW_TRACKS;
     s->g[DG_DTIME] = 5; s->g[DG_DFB] = 40; s->g[DG_RSIZE] = 70; s->g[DG_RDAMP] = 80; s->g[DG_PUSH] = 26;
-    track(s, 0, "Drums: room", 98, 64);
+    track(s, 0, "Live drums", 98, 64);
     track(s, 1, "Bass guitar", 104, 64);
     track(s, 2, "Electric piano", 100, 56);
     track(s, 3, "Bells", 96, 84);
@@ -166,13 +166,13 @@ static void lift(dw_song *s) /* E, one bar that never ends */
     static const char *const nm[5] = { "Up", "1", "2", "3", "Down" };
     s->tempo = 1320; s->nsc = 5; s->ntr = DW_TRACKS > 5 ? 6 : DW_TRACKS;
     s->g[DG_DTIME] = 3; s->g[DG_DFB] = 60; s->g[DG_RSIZE] = 60; s->g[DG_PUSH] = 40;
-    track(s, 0, "Drums: dirt", 100, 64);
+    track(s, 0, "Dirty beat", 100, 64);
     track(s, 1, "Acid", 80, 64); s->tr[1].p[DP_DLY] = 34;
     track(s, 2, "Rave stab", 80, 64);
     track(s, 3, "Riser", 70, 64);
 #if DW_TRACKS > 5
     track(s, 4, "Chip", 92, 90); s->tr[4].p[DP_DLY] = 60;
-    track(s, 5, "Drums: room", 84, 40);
+    track(s, 5, "Live drums", 84, 40);
 #endif
     for (int i = 0; i < 5; i++) { named(s->sc[i].name, sizeof s->sc[i].name, nm[i]); s->sc[i].rep = i == 2 || i == 3 ? 2 : 1; }
     dw_clip *c = clip(s, 1, 0, 1);

@@ -333,7 +333,7 @@ int dw_song_ok(dw_song *s)
     uint8_t seen[DW_CLIPS] = { 0 };
     s->tempo = (uint16_t)hold(&bad, s->tempo, 200, 3000);
     if (s->den != 2 && s->den != 4 && s->den != 8 && s->den != 16) { s->den = 4; bad = 1; }
-    s->num = (uint8_t)hold(&bad, s->num, 1, 2 * s->den);
+    s->num = (uint8_t)hold(&bad, s->num, 1, 16);
     s->swing = (uint8_t)hold(&bad, s->swing, 0, 100);
     s->ntr = (uint8_t)hold(&bad, s->ntr, 1, DW_TRACKS);
     s->nsc = (uint8_t)hold(&bad, s->nsc, 1, DW_SCENES);

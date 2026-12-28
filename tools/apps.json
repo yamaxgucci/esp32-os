@@ -481,6 +481,19 @@
       "src": ["apps/esim/esim.c", "apps/esim/es_ui.c", "apps/musicgen/mg_font.c", "apps/common/euicc/eu_tlv.c", "apps/common/euicc/eu_crypto.c", "apps/common/euicc/eu_x509.c", "apps/common/euicc/eu_card.c", "apps/common/euicc/eu_wire.c", "third_party/p256-m/p256-m.c", "apps/common/libc/libc_shim.c"]
     },
     {
+      "out": "QUILT.AXE", "group": "core", "arena": true, "split_hot": true,
+      "hot_src": ["dw_voice.c", "dw_fx.c"],
+      "_note": "songs made of scenes: two synthesizers, audio from the card, MIDI to other programs; the engine and its tests: apps/common/daw, host-tests/test_daw.c",
+      "icon": "apps/quilt/quilt.icon",
+      "include": ["apps/common", "apps/common/pcm", "apps/common/libc", "apps/common/daw", "apps/musicgen", "apps/quilt"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin",
+      "hot_cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin",
+      "src": ["apps/quilt/quilt.c", "apps/quilt/ql_ui.c", "apps/musicgen/mg_font.c",
+              "apps/common/daw/dw_song.c", "apps/common/daw/dw_seq.c", "apps/common/daw/dw_voice.c", "apps/common/daw/dw_play.c", "apps/common/daw/dw_fx.c",
+              "apps/common/daw/dw_make.c", "apps/common/daw/dw_factory.c", "apps/common/daw/dw_demo.c", "apps/common/daw/dw_wav.c", "apps/common/daw/dw_file.c", "apps/common/daw/dw_smf.c", "apps/common/daw/dw_sfz.c",
+              "apps/common/pcm/ag_pcm.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
       "out": "MUSICGEN.AXE", "group": "core", "arena": true, "split_hot": true,
       "hot_src": ["mg_synth.c", "mg_live_run.c"],
       "_note": "composes and plays music on a 320x240 screen; notes checked against the browser version by apps/common/musicgen/host/compare.mjs",
