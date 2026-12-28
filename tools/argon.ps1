@@ -101,6 +101,7 @@ ArgonOS
                            as well (`keep` leaves the emulator up)
   argon morphtest          MORPH in QEMU: a picture of every page, its sound
                            measured
+  argon morphcyd           MORPH32 on an emulated ESP32 without external memory
   argon miditest           a musical keyboard in QEMU: /dev/midi, then DX7,
                            SYNTH and GRAIN played through MIDIVIRT.SYS
   python tools/netfixture.py serve   the same servers, to try things by hand

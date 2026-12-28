@@ -152,4 +152,5 @@ up to 512K samples, delays of the effects.  Of internal memory: the engine (46 K
 stacks of the threads (19 KB) and up to 2 x 48 KB for the frames that sound now,
 as long as 40 KB are free before the threads start.  On the S3-CAM without a
 radio 23 KB stay free while it plays.  It
-works with none of it, slower.  A board without external memory cannot run it.
+works with none of it, slower.  A board without external memory wants
+MORPH32.
