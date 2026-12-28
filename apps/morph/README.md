@@ -71,6 +71,10 @@ The effects are most of "nothing sounds".
 clock.  What a USB card really got is in the command `usb`: *ran dry* must not
 grow while MORPH plays.
 
+On the S3-CAM with a USB card all 29 sounds, 8 s of the demo each: 0 gaps
+(28 December 2026). A chord costs up to 83 % of the cores; the heaviest sounds
+keep 3 to 5 notes of it (Drift 3, Choir 3-5, Wall of saws 4), the rest fade out.
+
 ### How it compares
 
 Measured on a computer, not on a board (28 December 2026).
