@@ -13,18 +13,31 @@
 #define G(id) (s->base[id] + s->gm[id])
 #define GC(id) wt_clamp(G(id), 0, 1)
 
+#define FDN 8
+#ifdef WT_SMALL       /* 43 KB in all, for 22 kHz; the long lines in 16 bits */
+#define CHO 1024
+#define ROOM 1024
+#define PRE 1024
+#define ECHO 8192     /* .37 s */
+#define APS 4
+#define AP 256
+#define SWAY 14
+typedef int16_t line_t;
+#else
 #define CHO 2048
 #define ROOM 8192
 #define PRE 8192
-#define FDN 8
 #define APS 8         /* all-passes before the room, four a side */
 #define AP 1024
 #define WALLS 6
 #define SWAY 22       /* points; at the quickest that is 5 cents */
+typedef float line_t;
+#endif
 
 struct wt_fx {
     /* lines: in slow memory behind this */
-    float   *cho[2], *room[FDN], *pre, *ap[APS], *in[FDN];
+    float   *cho[2], *ap[APS], *in[FDN];
+    line_t  *room[FDN], *pre;
     int16_t *echo[2];
     int      echon;
     /* where they are */
@@ -44,12 +57,21 @@ struct wt_fx {
 };
 enum { X_D, X_C, X_H, X_Q, X_Y, X_R, X_K };
 
+#ifdef WT_SMALL
+static int echo_len(uint32_t rate) { (void)rate; return ECHO; }
+uint32_t wt_fx_size(uint32_t rate)
+{
+    (void)rate;
+    return (uint32_t)(sizeof(struct wt_fx) + CHO * 4 + APS * AP * 4 + (FDN * ROOM + PRE + ECHO) * sizeof(line_t) + 64);
+}
+#else
 static int echo_len(uint32_t rate) { return (int)(rate * 2) & ~(WT_B - 1); }
 uint32_t wt_fx_size(uint32_t rate)
 {
     const uint32_t n = (uint32_t)sizeof(struct wt_fx) + 2 * CHO * 4 + FDN * ROOM * 4 + PRE * 4 + (APS + FDN) * AP * 4 + 2u * 2u * (uint32_t)echo_len(rate) + 64;
     return n > sizeof(wt_work) ? n : (uint32_t)sizeof(wt_work);
 }
+#endif
 void wt_fx_init(wt *s, void *mem)
 {
     uint8_t *m = mem;
@@ -58,13 +80,13 @@ void wt_fx_init(wt *s, void *mem)
     wt_fx *x = mem;
     m += (sizeof *x + 15) & ~(size_t)15;
 #define LINE(p, len) do { (p) = (void *)m; m += (len) * sizeof *(p); } while (0)
-    LINE(x->cho[0], CHO); LINE(x->cho[1], CHO);
+    for (int i = 0; i < WT_SIDES; i++) LINE(x->cho[i], CHO);
     for (int i = 0; i < FDN; i++) LINE(x->room[i], ROOM);
     LINE(x->pre, PRE);
     for (int i = 0; i < APS; i++) LINE(x->ap[i], AP);
-    for (int i = 0; i < FDN; i++) LINE(x->in[i], AP);
+    for (int i = 0; i < FDN && WT_SIDES > 1; i++) LINE(x->in[i], AP);
     x->echon = echo_len((uint32_t)s->rate);
-    LINE(x->echo[0], x->echon); LINE(x->echo[1], x->echon);
+    for (int i = 0; i < WT_SIDES; i++) LINE(x->echo[i], x->echon);
 #undef LINE
     x->cgain = 1; x->rsize = -1;
     s->fx = x;
@@ -109,7 +131,7 @@ static void drive(wt *s, wt_fx *x, float *l, float *r)
     const int   type = wt_clampi(s->p.v[WP_D_TYPE], 0, 4);
     const float d = GC(WP_D_DRIVE), g1 = 1 + d * d * 30, dg = ((x->drive > 0 ? g1 - x->drive : 0)) * STEPS, g0 = x->drive > 0 ? x->drive : g1;
     const float level = type == WD_FOLD ? 0.7f : wt_rcp(1 + d * 0.8f), hz = 400 * wt_exp2(GC(WP_D_TONE) * 5.6f), lp = wt_min(1, 1 - wt_exp2(-9.0647f * hz * s->per));
-    for (int h = 0; h < 2; h++) {
+    for (int h = 0; h < WT_SIDES; h++) {
         float *q = h ? r : l, g = g0, m = w, z = x->tone[h], c = x->dc[h];
         if (type == WD_CRUSH) { /* fewer steps and fewer moments: what it does wrong is what it is for */
             const float step = wt_exp2(9 * d - 11), inv = wt_rcp(step), rate = 1 - d * 0.93f;
@@ -121,7 +143,7 @@ static void drive(wt *s, wt_fx *x, float *l, float *r)
                 q[i] += (z - q[i]) * m; m += dw;
             }
             x->crush[h] = held;
-            if (h) x->crushp = p;
+            if (h == WT_SIDES - 1) x->crushp = p;
         } else for (int i = 0; i < WT_B; i++) {
             float a, b;
             twice(x->up[h], q[i] * g, &a, &b);
@@ -144,14 +166,14 @@ static void chorus(wt *s, wt_fx *x, float *l, float *r)
     const int go = amount(x, X_C, s->p.v[WP_C_ON] ? GC(WP_C_MIX) : 0, &w, &dw);
     const uint32_t at = x->at;
     if (!go) { /* the lines go on being filled, or what was in them long ago is heard first */
-        for (int i = 0; i < WT_B; i++) { const uint32_t k = (at + (uint32_t)i) & (CHO - 1); x->cho[0][k] = l[i]; x->cho[1][k] = r[i]; }
+        for (int i = 0; i < WT_B; i++) { const uint32_t k = (at + (uint32_t)i) & (CHO - 1); x->cho[0][k] = l[i]; if (WT_SIDES > 1) x->cho[1][k] = r[i]; }
         x->cd[0] = x->cfb[0] = x->cfb[1] = 0;
         return;
     }
     const float t = GC(WP_C_DELAY), mid = (0.0004f + 0.024f * t * t) * s->rate, sway = mid * 0.95f * GC(WP_C_DEPTH), fb = 0.95f * wt_clamp(G(WP_C_FB), -1, 1);
     x->cphase += WT_B * s->per * 0.02f * wt_exp2(GC(WP_C_RATE) * 11);
     x->cphase -= wt_floor(x->cphase);
-    for (int h = 0; h < 2; h++) {
+    for (int h = 0; h < WT_SIDES; h++) {
         float      *q = h ? r : l, *line = x->cho[h], m = w, z = x->cfb[h];
         const float to = wt_clamp(mid + sway * wt_sin1(x->cphase + (h ? 0.25f : 0)), 1, CHO - WT_B - 4);
         if (x->cd[0] == 0 && !h) x->cd[1] = 0;
@@ -175,7 +197,7 @@ static void phase(wt *s, wt_fx *x, float *l, float *r)
     if (!amount(x, X_H, s->p.v[WP_H_ON] ? GC(WP_H_MIX) : 0, &w, &dw)) return;
     x->pphase += WT_B * s->per * 0.02f * wt_exp2(GC(WP_H_RATE) * 11);
     x->pphase -= wt_floor(x->pphase);
-    for (int h = 0; h < 2; h++) {
+    for (int h = 0; h < WT_SIDES; h++) {
         float *q = h ? r : l, wet[WT_B], m = 2 * w;
         const float o = GC(WP_H_FREQ) * 10 + 2.5f * GC(WP_H_DEPTH) * wt_sin1(x->pphase + (h ? 0.12f : 0));
         const float g = wt_tan1(wt_min(20 * wt_exp2(wt_clamp(o, 1, 9.8f)) * s->per, 0.45f)), a = (g - 1) * wt_rcp(g + 1), fb = 0.92f * wt_clamp(G(WP_H_FB), -1, 1);
@@ -184,7 +206,7 @@ static void phase(wt *s, wt_fx *x, float *l, float *r)
         wt_phaser(wet, x->ph[h], c, d); /* half of it is the way straight through: at 50 % the notches are deepest */
         for (int i = 0; i < WT_B; i++) { q[i] += (wet[i] - q[i]) * wt_min(m, 1) ; m += 2 * dw; }
         x->pc[h] = a;
-        if (h) x->pfb = fb;
+        if (h == WT_SIDES - 1) x->pfb = fb;
     }
 }
 
@@ -202,7 +224,8 @@ static void equal(wt *s, wt_fx *x, float *l, float *r)
         else { wt_poles(c, t * wt_rcp(root), kk); c[3] = 1; c[4] = kk * (A - 1); c[5] = A * A - 1; }
         const int first = x->qc[k][0] == 0;
         for (int i = 0; i < 6; i++) { if (first) x->qc[k][i] = c[i]; d[i] = (c[i] - x->qc[k][i]) * STEPS; }
-        wt_svf(l, x->q[k][0], x->qc[k], d); wt_svf(r, x->q[k][1], x->qc[k], d);
+        wt_svf(l, x->q[k][0], x->qc[k], d);
+        if (WT_SIDES > 1) wt_svf(r, x->q[k][1], x->qc[k], d);
         for (int i = 0; i < 6; i++) x->qc[k][i] = c[i];
     }
 }
@@ -221,12 +244,15 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
     float w, dw;
     const float mix = GC(WP_Y_MIX);
     if (!amount(x, X_Y, s->p.v[WP_Y_ON] ? mix : 0, &w, &dw)) { x->ed = 0; x->efade = 0; return; }
-    const float sec = s->p.v[WP_Y_SYNC] ? wt_div_beats[wt_clampi(s->p.v[WP_Y_DIV], 0, WT_NDIV - 1)] * 60 * wt_rcp(wt_max(s->base[WP_TEMPO], 1)) : wt_time_s(wt_clampi(s->p.v[WP_Y_TIME], 0, 500));
+    float       sec = s->p.v[WP_Y_SYNC] ? wt_div_beats[wt_clampi(s->p.v[WP_Y_DIV], 0, WT_NDIV - 1)] * 60 * wt_rcp(wt_max(s->base[WP_TEMPO], 1)) : wt_time_s(wt_clampi(s->p.v[WP_Y_TIME], 0, 500));
+#ifdef WT_SMALL
+    while (sec * s->rate > ECHO - WT_B) sec *= 0.5f; /* longer than there is: half of it is in time as well */
+#endif
     const int   n = x->echon, want = wt_clampi((int)(sec * s->rate), WT_B, n - WT_B);
     if (!x->ed) { x->ed = want; x->elow[0] = x->elow[1] = 0; x->eage = 0; }
     if (!x->efade && want != x->ed) { x->ed1 = want; x->efade = 16; } /* the old time goes out as the new one comes in */
     float (*const a)[WT_B] = s->lane[0].w, *const b = s->lane[0].w[2]; /* the voices are done with it */
-    for (int h = 0; h < 2; h++) {
+    for (int h = 0; h < WT_SIDES; h++) {
         take(x->echo[h], n, x->ew, x->ed, x->eage, a[h]);
         if (x->efade) {
             take(x->echo[h], n, x->ew, x->ed1, x->eage, b);
@@ -238,6 +264,17 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
     const float hz = 300 * wt_exp2(GC(WP_Y_TONE) * 6), lp = wt_min(1, 1 - wt_exp2(-9.0647f * hz * s->per)), fb = GC(WP_Y_FB) * 0.98f, wide = GC(WP_Y_WIDE);
     float       z0 = x->elow[0], z1 = x->elow[1];
     int         at = x->ew;
+#ifdef WT_SMALL
+    (void)r; (void)wide; (void)z1;
+    for (int i = 0; i < WT_B; i++) {
+        z0 += (a[0][i] - z0) * lp;
+        x->echo[0][at] = (int16_t)(int32_t)wt_clamp((l[i] + fb * z0) * 16384, -32767, 32767);
+        if (++at == n) at = 0;
+        l[i] += z0 * w;
+        w += dw;
+    }
+    x->elow[0] = z0; x->ew = at;
+#else
     for (int i = 0; i < WT_B; i++) {
         z0 += (a[0][i] - z0) * lp; z1 += (a[1][i] - z1) * lp;
         const float mid = 0.5f * (l[i] + r[i]) * wide;
@@ -248,6 +285,7 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
         w += dw;
     }
     x->elow[0] = z0; x->elow[1] = z1; x->ew = at;
+#endif
     if (x->eage < n) x->eage += WT_B;
 }
 
@@ -261,6 +299,7 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
  * stands still rings at the same tones for as long as it is heard, and that
  * is the metal of a cheap reverb. */
 
+#ifndef WT_SMALL
 /* A block of a line that goes round.  Blocks are written where no line ends,
  * and read from anywhere: `to` is only for the one that lies across the end. */
 static const float *piece(const float *line, uint32_t from, uint32_t size, float *to)
@@ -371,6 +410,87 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
         for (int i = 0; i < WT_B; i++) { line[i] = v[k][i] * o; o += od; }
     }
 }
+#else
+/* The same with short lines, one side, and no all-passes among them: a small
+ * room in 22 KB instead of 330.  Lines are in 16 bits, 1.0 is 8192. */
+static void room(wt *s, wt_fx *x, float *l, float *r)
+{
+    static const int16_t len[FDN] = { 1007, 907, 811, 719, 641, 557, 467, 401 }, dif[APS] = { 79, 113, 167, 229 }, wall[4] = { 97, 241, 389, 587 };
+    static const float   wallg[4] = { 0.7f, -0.55f, 0.5f, 0.4f };
+    float          w, dw, (*const v)[WT_B] = s->lane[0].w, *const q = s->lane[0].w[FDN], *const e = s->lane[0].w[FDN + 1];
+    const uint32_t at = x->at, here = at & (ROOM - 1);
+    (void)r;
+    if (x->rclean) {
+        line_t *z = --x->rclean < FDN ? x->room[x->rclean] : x->pre;
+        for (int i = 0; i < ROOM; i++) z[i] = 0;
+        if (x->rclean < APS) for (int i = 0; i < AP; i++) x->ap[x->rclean][i] = 0;
+        return;
+    }
+    if (!amount(x, X_R, s->p.v[WP_R_ON] ? GC(WP_R_MIX) : 0, &w, &dw)) {
+        if (x->rsize >= 0) { x->rsize = -1; x->rclean = FDN + 1; x->rcut[0] = 0; for (int i = 0; i < FDN; i++) x->rlow[i] = 0; }
+        return;
+    }
+    const int size = wt_clampi(s->p.v[WP_R_SIZE], 0, 1000);
+    if (x->rsize < 0) { x->rsize = size; x->rwet = 1; }
+    const float wet0 = x->rwet;
+    if (size != x->rsize) { x->rwet = wt_max(0, x->rwet - 0.25f); if (x->rwet == 0) x->rsize = size; } else x->rwet = wt_min(1, x->rwet + 0.12f);
+    const float scale = 0.25f + 0.75f * (float)x->rsize * 0.001f;
+    const float t60 = 0.25f * wt_exp2(GC(WP_R_DECAY) * 6.4f), hz = 1100 * wt_exp2((1 - GC(WP_R_DAMP)) * 4.0f);
+    const float lp = wt_min(1, 1 - wt_exp2(-9.0647f * hz * s->per)), per = -9.9658f * wt_rcp(t60) * s->per, hp = 1 - wt_exp2(-9.0647f * 110 * s->per);
+    const uint32_t pre = (uint32_t)wt_min((float)wt_clampi(s->p.v[WP_R_PRE], 0, 1000) * 0.0001f * s->rate, PRE - WT_B);
+
+    float c0 = x->rcut[0];
+    for (int i = 0; i < WT_B; i++) {
+        c0 += (l[i] - c0) * hp;
+        x->pre[here + (uint32_t)i] = (int16_t)(int32_t)wt_clamp((l[i] - c0) * 8192, -32767, 32767);
+        q[i] = (float)x->pre[(at + (uint32_t)i - pre) & (PRE - 1)] * (1.0f / 8192);
+        e[i] = 0;
+    }
+    x->rcut[0] = c0;
+    for (int k = 0; k < APS; k++) for (int i = 0; i < WT_B; i++) {
+        float *const o = &x->ap[k][(at + (uint32_t)i) & (AP - 1)];
+        const float  z = x->ap[k][(at + (uint32_t)(i - dif[k])) & (AP - 1)], u = q[i] + 0.65f * z;
+        *o = u;
+        q[i] = z - 0.65f * u;
+    }
+    for (int k = 0; k < 4; k++) {
+        const uint32_t from = at - (uint32_t)wt_max((float)wall[k] * scale, WT_B);
+        const line_t  *line = x->room[2 * k];
+        for (int i = 0; i < WT_B; i++) e[i] += (float)line[(from + (uint32_t)i) & (ROOM - 1)] * (wallg[k] * (1.0f / 8192));
+    }
+    x->rphase += WT_B * s->per * 0.13f;
+    x->rphase -= wt_floor(x->rphase);
+    for (int k = 0; k < FDN; k++) {
+        const float   n = wt_min((float)len[k] * scale, ROOM - SWAY - 2), g = wt_exp2(per * n) * (1.0f / 8192);
+        const line_t *line = x->room[k];
+        const float   to = SWAY * wt_sin1(x->rphase * (float)(3 + (k * 3 & 7) % 5) + (float)k * 0.137f), d0 = x->rmod[k], dd = (to - d0) * STEPS;
+        float         z = x->rlow[k], d = n + d0, h = x->rgain[k] > 0 ? x->rgain[k] : g;
+        const float   dh = (g - h) * STEPS;
+        for (int i = 0; i < WT_B; i++) {
+            const int      j = (int)d;
+            const float    f = d - (float)j;
+            const uint32_t p = at + (uint32_t)i - (uint32_t)j;
+            const float    y = (float)line[p & (ROOM - 1)];
+            z += (y + ((float)line[(p - 1) & (ROOM - 1)] - y) * f - z) * lp;
+            v[k][i] = z * h;
+            d += dd; h += dh;
+        }
+        x->rlow[k] = z; x->rmod[k] = to; x->rgain[k] = g;
+    }
+    float       m = w * wet0, o = wet0 * 8192;
+    const float dm = ((w + dw * WT_B) * x->rwet - m) * STEPS, od = (x->rwet - wet0) * 8192 * STEPS;
+    for (int i = 0; i < WT_B; i++) {
+        const float a = v[0][i], b = v[1][i], c = v[2][i], d = v[3][i], f0 = v[4][i], f = v[5][i], g = v[6][i], h = v[7][i];
+        l[i] = l[i] * (1 - 0.3f * m) + (a - c + f0 - g + e[i]) * m * 0.38f;
+        const float a1 = a + b, b1 = a - b, c1 = c + d, d1 = c - d, e1 = f0 + f, f1 = f0 - f, g1 = g + h, h1 = g - h;
+        const float a2 = a1 + c1, c2 = a1 - c1, b2 = b1 + d1, d2 = b1 - d1, e2 = e1 + g1, g2 = e1 - g1, f2 = f1 + h1, h2 = f1 - h1;
+        const float k = 0.35355339f, p = q[i];
+        const float t[FDN] = { (a2 + e2) * k + p, (b2 + f2) * k - p, (c2 + g2) * k + p, (d2 + h2) * k + p, (a2 - e2) * k - p, (b2 - f2) * k - p, (c2 - g2) * k + p, (d2 - h2) * k - p }; /* signs found by trying: others ring more */
+        for (int n = 0; n < FDN; n++) x->room[n][here + (uint32_t)i] = (int16_t)(int32_t)wt_clamp(t[n] * o, -32767, 32767);
+        m += dm; o += od;
+    }
+}
+#endif
 
 /* ---- compressor ---------------------------------------------------------- */
 

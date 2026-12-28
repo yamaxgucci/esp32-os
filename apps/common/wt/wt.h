@@ -23,8 +23,24 @@
 
 #include "wt_table.h"
 
+/* WT_SMALL is the build for a chip without external memory (the CYD): shorter
+ * tables and lines, fewer voices, and one side only - it has one speaker. */
 #define WT_B 64
+#define WT_NOTES 16          /* what a patch may ask for */
+#ifdef WT_SMALL
+#define WT_POLY 6            /* what there is */
+#define WT_VOICES (WT_POLY + 2)
+#define WT_SIDES 1
+#define WT_COMBS 4           /* lines for the filters that need one, shared by all voices */
+#define WT_LINE 512
+#define WT_SLABS 1           /* the tables are in fast memory already */
+#else
 #define WT_POLY 16
+#define WT_VOICES (WT_POLY + 4) /* some on their way out */
+#define WT_SIDES 2
+#define WT_LINE 1024
+#define WT_SLABS 24
+#endif
 #define WT_UNI 7
 #define WT_SLOTS 16
 #define WT_SHAPE 32
@@ -111,7 +127,7 @@ enum {
     X(VOL, "vol", WK_PCT, 0, 1000, 700, 1) \
     X(PAN, "pan", WK_BI, -1000, 1000, 0, 1) \
     X(PITCH, "pitch", WK_INT, -24, 24, 0, 100) \
-    X(POLY, "poly", WK_INT, 1, WT_POLY, 8, 0) \
+    X(POLY, "poly", WK_INT, 1, WT_NOTES, 8, 0) \
     X(MODE, "mode", WK_ENUM, 0, 2, 0, 0) \
     X(GLIDE, "glide", WK_TIME, 0, 1000, 0, 1) \
     X(BEND, "bend", WK_INT, 0, 24, 2, 0) \
@@ -202,7 +218,6 @@ typedef struct { const int16_t *d; uint32_t frames; float rate; } wt_sample;
 
 #define WT_PAGE 1028         /* bytes: 512 points and the one after them, even */
 #define WT_SLAB (4 * WT_PAGE)
-#define WT_SLABS 24
 /* Frames that sound now, copied into fast memory */
 typedef struct {
     uint8_t *mem;
@@ -256,10 +271,14 @@ typedef struct wt {
     /* its own */
     float           rate, per, lim;
     float           base[WT_NP];
+#ifdef WT_SMALL
+    float          *combs[WT_COMBS];
+#else
     wt_table        basic;              /* sine, triangle, saw, square */
+#endif
     uint32_t        seq, rng;
     float           clock[4];           /* LFOs that run by themselves */
-    wt_voice        v[WT_POLY + 4];
+    wt_voice        v[WT_VOICES];
     int             last;               /* the voice whose sources move the effects */
     uint8_t         held[24]; int nheld, pedal; uint8_t vels[24]; uint8_t kept[16];
     float           gm[WT_NP];

@@ -8,8 +8,9 @@
 
 int wt_level_at(int l)
 {
-    static const uint16_t at[WT_LEVELS] = { 0, 2050, 4100, 5126, 6152, 6666, 7180, 7438, 7696, 7954 };
-    return at[l];
+    int at = 0;
+    for (int i = 0; i < l; i++) at += (1 << wt_level_lg(i)) + 2;
+    return at;
 }
 
 /* ---- the transform ------------------------------------------------------- */

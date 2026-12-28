@@ -18,17 +18,26 @@
 
 #include "wt_expr.h"
 
-#define WT_N 2048            /* points of a frame as it is drawn */
+#ifdef WT_SMALL              /* a machine with no memory outside the chip: a quarter of everything */
+#define WT_LG 9
+#define WT_LEVELS 8          /* 128 >> level harmonics */
+#define WT_FRAMES 8
+#define WT_TMP 512
+#else
 #define WT_LG 11
 #define WT_LEVELS 10         /* 512 >> level harmonics */
 #define WT_FRAMES 64
+#define WT_TMP 2048
+#endif
+#define WT_N (1 << WT_LG)    /* points of a frame as it is drawn */
 #define WT_ONE 26000.0f      /* what 1.0 is stored as: cutting harmonics off makes peaks higher */
 
-/* lengths: 2048 2048 1024 1024 512 512 256 256 256 256, one more point at the end of each */
-static inline int wt_level_lg(int l) { return l < 2 ? 11 : l < 4 ? 10 : l < 6 ? 9 : 8; }
-static inline int wt_level_harm(int l) { return 512 >> l; }
+/* lengths: 2048 2048 1024 1024 512 512 256 256 256 256, or 512 512 256 256 128
+ * 128 64 64; one more point at the end of each */
+static inline int wt_level_lg(int l) { return l < 2 ? WT_LG : l < 4 ? WT_LG - 1 : l < 6 ? WT_LG - 2 : WT_LG - 3; }
+static inline int wt_level_harm(int l) { return WT_N / 4 >> l; }
 int  wt_level_at(int l);     /* where the level begins in a frame */
-#define WT_FRAME_PTS (2 * 2048 + 2 * 1024 + 2 * 512 + 4 * 256 + 20) /* 20: the points at the ends, made even */
+#define WT_FRAME_PTS (2 * WT_N + 2 * (WT_N / 2) + 2 * (WT_N / 4) + (WT_LEVELS - 6) * (WT_N / 8) + 2 * WT_LEVELS) /* the last: the points at the ends, made even */
 
 typedef struct {
     int16_t *d;              /* frames * WT_FRAME_PTS */
@@ -40,8 +49,8 @@ static inline uint32_t wt_table_bytes(int frames) { return (uint32_t)frames * WT
 static inline int16_t *wt_frame(const wt_table *t, int f, int l) { return t->d + (uint32_t)f * WT_FRAME_PTS + wt_level_at(l); }
 
 /* What the making of a table needs beside the table: 2 * 2048 numbers to work
- * in twice over, and the sines.  53 KB; it may be slow memory. */
-typedef struct { float re[WT_N], im[WT_N], cr[WT_N / 2 + 1], ci[WT_N / 2 + 1], sn[WT_N + WT_N / 4], x[WT_N + 8]; uint8_t tmp[2048]; } wt_work;
+ * in twice over, and the sines.  45 KB (11 in the small build); it may be slow memory. */
+typedef struct { float re[WT_N], im[WT_N], cr[WT_N / 2 + 1], ci[WT_N / 2 + 1], sn[WT_N + WT_N / 4], x[WT_N + 8]; uint8_t tmp[WT_TMP]; } wt_work;
 void wt_work_init(wt_work *w);
 
 /* Two frames at a time go through one transform, as its two halves: the first

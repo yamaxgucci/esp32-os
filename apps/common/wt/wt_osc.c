@@ -102,7 +102,7 @@ static void ladder(float *x, float *s, const float *c, const float *d)
     }
     s[0] = a; s[1] = b; s[2] = e; s[3] = f;
 }
-#define LINE 1024
+#define LINE WT_LINE
 /* c: delay in points, feedback, gain */
 static void comb(float *x, float *line, int at, float *s, const float *c, const float *d)
 {

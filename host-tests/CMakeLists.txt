@@ -562,6 +562,18 @@ endif()
 target_compile_definitions(rdpaint_tests PRIVATE ARGON_NO_WTRACE)
 add_test(NAME rdpaint_tests COMMAND rdpaint_tests)
 
+# The wavetable synthesizer in the sizes of a chip without external memory: the
+# same files with another #define, so they cannot share a program with test_wt.
+file(GLOB ARGON_WT "${ARGON_ROOT}/apps/common/wt/*.c")
+add_executable(wt_small_tests test_wt_small.c ${ARGON_WT})
+target_compile_definitions(wt_small_tests PRIVATE WT_SMALL)
+target_include_directories(wt_small_tests PRIVATE "${ARGON_ROOT}/apps/common/wt")
+target_compile_options(wt_small_tests PRIVATE ${ARGON_WARNINGS})
+if(NOT MSVC)
+    target_link_libraries(wt_small_tests PRIVATE m)
+endif()
+add_test(NAME wt_small_tests COMMAND wt_small_tests)
+
 # A USB MIDI keyboard's life in the port, on a scripted host library
 # (usb_stub/): the file that ships, #included.
 add_executable(usbmidi_tests

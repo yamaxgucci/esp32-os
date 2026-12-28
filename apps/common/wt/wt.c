@@ -70,8 +70,12 @@ float wt_shape_at(const wt_shape *s, float x)
 
 /* ---- starting ------------------------------------------------------------ */
 
-#define LINES ((uint32_t)(WT_POLY + 4) * 4 * 1024 * 4)
+#ifdef WT_SMALL
+uint32_t wt_slow_size(void) { return WT_COMBS * WT_LINE * 4 + wt_fx_size(0); }
+#else
+#define LINES ((uint32_t)(WT_VOICES) * 4 * WT_LINE * 4)
 uint32_t wt_slow_size(void) { return wt_table_bytes(4) + LINES + wt_fx_size(48000); }
+#endif
 
 static float unit(const wt_param *q, int v) { return q->kind == WK_PCT || q->kind == WK_BI || q->kind == WK_TIME || q->kind == WK_FREQ || q->kind == WK_RATE ? (float)v * 0.001f : (float)v; }
 
@@ -86,8 +90,12 @@ void wt_init(wt *s, void *slow, uint32_t rate)
     s->lim = (rate >= 40000 ? 0.6f : 0.5f);
     s->rng = 0x2545F491; s->limit = WT_POLY; s->lanes = 1; s->lgain = 1;
     wt_patch_init(&s->p);
+#ifdef WT_SMALL
+    for (int i = 0; i < WT_VOICES; i++) s->v[i].f[0].type = s->v[i].f[1].type = -1;
+    for (int i = 0; i < WT_COMBS; i++) { s->combs[i] = (float *)(void *)m; m += WT_LINE * 4; }
+#else
     s->basic.d = (int16_t *)(void *)m; s->basic.frames = 4; m += wt_table_bytes(4);
-    for (int i = 0; i < WT_POLY + 4; i++) for (int f = 0; f < 2; f++) { for (int h = 0; h < 2; h++) { s->v[i].f[f].line[h] = (float *)(void *)m; m += 4096; } s->v[i].f[f].type = -1; }
+    for (int i = 0; i < WT_VOICES; i++) for (int f = 0; f < 2; f++) { for (int h = 0; h < 2; h++) { s->v[i].f[f].line[h] = (float *)(void *)m; m += WT_LINE * 4; } s->v[i].f[f].type = -1; }
     /* the sub's four waves, straight from their series: the effects' memory is
      * free until they are set up, and the work wants 53 KB */
     {
@@ -96,6 +104,7 @@ void wt_init(wt *s, void *slow, uint32_t rate)
         wt_work_init(w);
         if (wt_expr_parse(&e, "w<.2 ? n==1 : w<.5 ? (n%2)*(1-(n%4)+1)/n^2 : w<.8 ? 1/n : (n%2)/n")) (void)wt_table_expr(&s->basic, &e, 1, w, 0, 0);
     }
+#endif
     wt_fx_init(s, m);
     for (int i = 0; i < WT_NP; i++) s->base[i] = unit(&wt_params[i], s->p.v[i]);
 }
@@ -346,6 +355,48 @@ static void osc_run(const wt *s, wt_lane *ln, wt_voice *v, int which, float freq
     else for (int i = 0; i < WT_B; i++) { l[i] = mid[i] + left[i] * near_ + right[i] * far_; r[i] = mid[i] + right[i] * near_ + left[i] * far_; }
     o->pos = pos; o->lv = (int8_t)lv; o->amt = amt; o->fresh = 0;
 }
+#ifdef WT_SMALL
+/* worked out as it goes, the jumps rounded off over two points: four tables are 16 KB */
+static inline float corner(float x, float f, float per) /* x since the jump */
+{
+    if (x < f) { x = x * per - 1; return -x * x; }
+    if (x > 1 - f) { x = (x - 1) * per + 1; return x * x; }
+    return 0;
+}
+static void sub_run(const wt *s, wt_voice *v, float freq, float *o)
+{
+    const int   shape = ENUM(WP_SUB_SHAPE);
+    const float f = wt_min(freq * s->per, 0.49f), per = wt_rcp(f);
+    if (v->fresh) v->subl = (float)shape;
+    const int      was = (int)v->subl;
+    const uint32_t inc = (uint32_t)(int32_t)(f * 2147483648.0f) << 1;
+    for (int i = 0; i < WT_B; i++) o[i] = 0;
+    for (int k = was == shape; k < 2; k++) {
+        const int   w = k ? shape : was;
+        float       g = 0.85f * (float)(was == shape ? 1 : !k), x;
+        const float dg = was == shape ? 0 : (k ? 0.85f : -0.85f) * STEPS;
+        uint32_t    ph = v->subp;
+        for (int i = 0; i < WT_B; i++, ph += inc, g += dg) {
+            x = (float)ph * P32;
+            if (w == 0) x = wt_sin1(x) * 1.17f;
+            else if (w == 1) x = (x < 0.25f ? 4 * x : x < 0.75f ? 2 - 4 * x : 4 * x - 4) * 1.17f;
+            else if (w == 2) x = 1 - 2 * x + corner(x, f, per);
+            else x = (x < 0.5f ? 1 : -1) + corner(x, f, per) - corner(x < 0.5f ? x + 0.5f : x - 0.5f, f, per);
+            o[i] += x * g;
+        }
+    }
+    v->subp += inc * WT_B; v->subl = (float)shape;
+}
+/* a line nobody that sounds has; there may be none */
+static void comb_line(wt *s, wt_filter *f)
+{
+    for (int i = 0; i < WT_COMBS; i++) {
+        int taken = 0;
+        for (int k = 0; k < WT_VOICES; k++) for (int h = 0; h < 2; h++) if (&s->v[k].f[h] != f && s->v[k].st && s->v[k].f[h].line[0] == s->combs[i]) taken = 1;
+        if (!taken) { f->line[0] = s->combs[i]; return; }
+    }
+}
+#else
 static void sub_run(const wt *s, wt_voice *v, float freq, float *o)
 {
     const int   shape = ENUM(WP_SUB_SHAPE);
@@ -359,6 +410,7 @@ static void sub_run(const wt *s, wt_voice *v, float freq, float *o)
     for (int k = 0; k < n; k++) add(o, &p[k], v->subp, inc, NULL, 1);
     v->subp += inc * WT_B; v->subl = (float)shape; v->sublv = (int8_t)lv;
 }
+#endif
 static void noise_run(const wt *s, wt_voice *v, float *o)
 {
     const float pitch = V(WP_NOI_PITCH) + (s->p.v[WP_NOI_KEY] ? v->note - (float)s->p.v[WP_NOI_ROOT] : 0);
@@ -451,7 +503,7 @@ static void voice_run(wt *s, wt_lane *ln, wt_voice *v)
     if (s->p.v[WP_PAN] || v->m[WP_PAN] != 0) v->stereo = 1;
     for (int o = 0; o < 2; o++) if (on[o]) { const int at = o * WT_OSCP; if (s->p.v[WP_A_PAN + at] || v->m[WP_A_PAN + at] != 0 || (s->p.v[WP_A_UNI + at] > 1 && (s->p.v[WP_A_WIDTH + at] > 0 || v->m[WP_A_WIDTH + at] > 0))) v->stereo = 1; }
     if (s->p.v[WP_NOI_ON] && (s->p.v[WP_NOI_PAN] || v->m[WP_NOI_PAN] != 0)) v->stereo = 1;
-    const int two = v->stereo;
+    const int two = WT_SIDES > 1 && v->stereo;
     uint8_t   full[3] = { 0, 0, 0 };
     for (int b = 0; b < 6; b++) for (int i = 0; i < WT_B; i++) in[b][i] = 0;
 
@@ -495,7 +547,11 @@ static void voice_run(wt *s, wt_lane *ln, wt_voice *v)
         if (!full[k]) { v->f[k].type = -1; continue; }
         if (s->p.v[WP_F1_ON + at]) {
             const float cut = PC(WP_F1_CUT + at), hz = 20 * wt_exp2(10 * V(WP_F1_CUT + at) + PC(WP_F1_KEY + at) * (key - 60) * WT_LG2);
-            wt_filter_run(&v->f[k], l, r, ENUM(WP_F1_TYPE + at), wt_clamp(hz, 20, 20000), cut, PC(WP_F1_RES + at), PC(WP_F1_DRIVE + at), PC(WP_F1_MIX + at), s->rate);
+            int       type = ENUM(WP_F1_TYPE + at);
+#ifdef WT_SMALL
+            if (type == WF_COMBP || type == WF_COMBM) { if (!v->f[k].line[0]) comb_line(s, &v->f[k]); if (!v->f[k].line[0]) type = WF_LP24; }
+#endif
+            wt_filter_run(&v->f[k], l, r, type, wt_clamp(hz, 20, 20000), cut, PC(WP_F1_RES + at), PC(WP_F1_DRIVE + at), PC(WP_F1_MIX + at), s->rate);
             if (v == &s->v[s->last]) s->cut_now[k] = cut;
         } else v->f[k].type = -1;
         full[serial ? 1 : 2] = 1;
@@ -510,7 +566,8 @@ static void voice_run(wt *s, wt_lane *ln, wt_voice *v)
     const float da = (g[0] - a) * STEPS, db = (g[1] - b) * STEPS;
     const float *l = in[4], *r = two ? in[5] : in[4];
     float *dl = ln->dry[0], *dr = ln->dry[1];
-    for (int i = 0; i < WT_B; i++) { dl[i] += l[i] * a; dr[i] += r[i] * b; a += da; b += db; }
+    if (WT_SIDES == 1) wt_mix(dl, l, a, da);
+    else for (int i = 0; i < WT_B; i++) { dl[i] += l[i] * a; dr[i] += r[i] * b; a += da; b += db; }
     v->gl = g[0]; v->gr = g[1];
     v->fresh = 0;
     if ((v->st == 3 && v->fade == 0) || (v->env[0].st == 4 && v->env[0].v < 2e-4f)) v->st = 0;
@@ -542,7 +599,12 @@ static void start(wt *s, wt_voice *v, int key, int vel, float from)
         }
     }
     v->subp = 0;
-    for (int f = 0; f < 2; f++) v->f[f].type = -1;
+    for (int f = 0; f < 2; f++) {
+        v->f[f].type = -1;
+#ifdef WT_SMALL
+        v->f[f].line[0] = NULL;
+#endif
+    }
     v->st = 1;
     s->last = (int)(v - s->v);
 }
@@ -550,7 +612,7 @@ static wt_voice *room(wt *s, int most) /* a silent voice; one is taken from thos
 {
     int       n = 0;
     wt_voice *old = NULL, *gone = NULL, *best = NULL;
-    for (int i = 0; i < WT_POLY + 4; i++) {
+    for (int i = 0; i < WT_VOICES; i++) {
         wt_voice *v = &s->v[i];
         if (v->st == 0) { if (!best) best = v; continue; }
         if (v->st == 3) { if (!gone || v->fade < gone->fade) gone = v; continue; }
@@ -581,17 +643,17 @@ void wt_note_on(wt *s, int key, int vel)
             return;
         }
         const float from = v->st ? v->note : -1;
-        for (int i = 0; i < WT_POLY + 4; i++) if (s->v[i].st) s->v[i].st = 3;
-        start(s, room(s, WT_POLY + 4), key, vel, from);
+        for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st) s->v[i].st = 3;
+        start(s, room(s, WT_VOICES), key, vel, from);
         return;
     }
     const float from = s->seq ? s->v[s->last].note : -1;
-    for (int i = 0; i < WT_POLY + 4; i++) if (s->v[i].st == 1 && s->v[i].key == key) s->v[i].st = 2;
+    for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st == 1 && s->v[i].key == key) s->v[i].st = 2;
     start(s, room(s, poly(s)), key, vel, from);
 }
 static void let_go(wt *s, int key)
 {
-    for (int i = 0; i < WT_POLY + 4; i++) if (s->v[i].st == 1 && s->v[i].key == key) s->v[i].st = 2;
+    for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st == 1 && s->v[i].key == key) s->v[i].st = 2;
 }
 void wt_note_off(wt *s, int key)
 {
@@ -621,7 +683,7 @@ void wt_quiet(wt *s, int now)
 {
     s->nheld = 0; s->pedal = 0;
     for (int i = 0; i < 16; i++) s->kept[i] = 0;
-    for (int i = 0; i < WT_POLY + 4; i++) if (s->v[i].st) { if (now) s->v[i].st = 3; else if (s->v[i].st == 1) s->v[i].st = 2; }
+    for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st) { if (now) s->v[i].st = 3; else if (s->v[i].st == 1) s->v[i].st = 2; }
 }
 int wt_tables_seen(const wt *s) { return s->seen[0] == s->table[0] && s->seen[1] == s->table[1]; }
 
@@ -632,7 +694,7 @@ static void lane_run(wt *s, int k)
     wt_lane *ln = &s->lane[k];
     ln->cache.tick++;
     for (int i = 0; i < WT_B; i++) ln->dry[0][i] = ln->dry[1][i] = 0;
-    for (int i = 0; i < WT_POLY + 4; i++) if (s->v[i].st && s->v[i].lane == k) voice_run(s, ln, &s->v[i]);
+    for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st && s->v[i].lane == k) voice_run(s, ln, &s->v[i]);
 }
 void wt_pair(wt *s, void (*call)(void *), void *arg) { s->call = call; s->callarg = arg; s->lanes = call ? 2 : 1; }
 void wt_help(wt *s)
@@ -668,7 +730,7 @@ static void block(wt *s)
     const uint32_t d = dsts(s);
     if (d != s->dsts) {
         s->dsts = d;
-        for (int i = 0; i < WT_NP; i++) { s->gm[i] = 0; for (int k = 0; k < WT_POLY + 4; k++) s->v[k].m[i] = 0; }
+        for (int i = 0; i < WT_NP; i++) { s->gm[i] = 0; for (int k = 0; k < WT_VOICES; k++) s->v[k].m[i] = 0; }
     }
     const float dt = WT_B * s->per;
     for (int i = 0; i < 4; i++) {
@@ -680,7 +742,7 @@ static void block(wt *s)
     for (;;) {
         wt_voice *old = 0;
         int       on = 0;
-        for (int i = 0; i < WT_POLY + 4; i++) {
+        for (int i = 0; i < WT_VOICES; i++) {
             wt_voice *v = &s->v[i];
             if (v->st != 1 && v->st != 2) continue;
             on++;
@@ -691,7 +753,7 @@ static void block(wt *s)
     }
     /* who plays where: each to the core that has less to do */
     int n = 0, load[2] = { 0, 0 };
-    for (int i = 0; i < WT_POLY + 4; i++) if (s->v[i].st) { n += s->v[i].st != 3; const int k = s->lanes > 1 && load[1] < load[0]; s->v[i].lane = (uint8_t)k; load[k]++; }
+    for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st) { n += s->v[i].st != 3; const int k = s->lanes > 1 && load[1] < load[0]; s->v[i].lane = (uint8_t)k; load[k]++; }
     s->sounding = n;
     const int both = load[1] > 0;
     if (both) { __sync_synchronize(); s->job++; s->call(s->callarg); }
@@ -715,6 +777,7 @@ static void block(wt *s)
     for (int i = 0; i < WT_B; i++) { l[i] = s->lane[0].dry[0][i]; r[i] = s->lane[0].dry[1][i]; }
     if (both) for (int i = 0; i < WT_B; i++) { l[i] += s->lane[1].dry[0][i]; r[i] += s->lane[1].dry[1][i]; }
     wt_fx_run(s, l, r);
+    if (WT_SIDES == 1) for (int i = 0; i < WT_B; i++) r[i] = l[i];
     s->blocks++;
 }
 /* the end of it: volume, and a gain that sees a peak one block before it comes */

@@ -22,6 +22,9 @@
  *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
  */
+#ifdef WT_SMALL /* letting the card go is as old as this */
+#define AG_APP_ABI_MINOR 77u
+#endif
 #include <argon/argon.h>
 #include <argon/keys.h>
 #include <argon/libc.h>
@@ -31,13 +34,30 @@
 #include "morph_ui.h"
 #include "wt_math.h"
 
+#ifdef WT_SMALL /* a chip with no memory outside: everything comes from the inner kind, and the card gives back its 44 KB while the program runs */
+AG_APP_SIZED("MORPH", "1.0", "argon", 0, 8 * 1024, 4 * 1024);
+#define BAND 8
+#define AHEAD_MS 35
+#define RATE 22050
+#define TEXT_MAX 3072
+#define get(n) ag_malloc_caps(n, AG_MEM_FAST)
+#define SAMPLE_MOST 6000u
+#define MATE_STACK 3072
+#define SOUND_STACK 4096
+#else
 AG_APP_SIZED("MORPH", "1.0", "argon", 0, 16 * 1024, 3 * 1024 * 1024);
-
-#define CHUNK 256 /* frames a turn: 5.8 ms */
 #define BAND 16
 #define AHEAD_MS 23
-#define C_LEAVE 8192 /* free on C: after a file of ours, or other programs cannot keep their settings */
+#define RATE 44100
 #define TEXT_MAX 8192
+#define get(n) ag_malloc(n)
+#define SAMPLE_MOST (512u * 1024)
+#define MATE_STACK 4096
+#define SOUND_STACK 6144
+#endif
+
+#define CHUNK 256 /* frames a turn: 5.8 ms */
+#define C_LEAVE 8192 /* free on C: after a file of ours, or other programs cannot keep their settings */
 
 static wt          *s_s;
 static mui         *s_ui;
@@ -49,9 +69,9 @@ static ag_pcm_t     s_out;
 static int16_t      s_pcm[CHUNK * 2];
 static uint16_t     s_band[MUI_W * BAND];
 static char         s_sink[AG_PATH_MAX], s_path[AG_PATH_MAX], s_text[TEXT_MAX];
-static uint32_t     s_rate = 44100, s_turn;
+static uint32_t     s_rate = RATE, s_turn;
 static volatile int s_run, s_mate, s_live; /* the sound thread, its helper; s_live: somebody renders */
-static int          s_ahead, s_screen, s_quit;
+static int          s_ahead, s_screen, s_quit, s_ejected;
 static volatile int s_need; /* need: tables to be made, a bit each */
 static ag_gfxinfo_t s_info;
 static ag_sem_t     s_go;
@@ -323,7 +343,13 @@ static int room(wt_table *t, int frames) /* as many frames as there is memory fo
 {
     ag_free(t->d);
     t->d = NULL;
-    for (; frames >= 1; frames = frames > 8 ? frames * 3 / 4 : frames - 1) if ((t->d = ag_malloc(wt_table_bytes(frames))) != NULL) break;
+#ifdef WT_SMALL
+    ag_meminfo_t m; /* the screen, the keyboards and the card on its way back want some too */
+    ag_meminfo(&m);
+    const int32_t most = ((int32_t)m.fast_free - 12 * 1024) / (int32_t)wt_table_bytes(1);
+    if (frames > most) frames = most;
+#endif
+    for (; frames >= 1; frames = frames > 8 ? frames * 3 / 4 : frames - 1) if ((t->d = get(wt_table_bytes(frames))) != NULL) break;
     t->frames = t->d ? frames : 0;
     return t->frames;
 }
@@ -338,6 +364,17 @@ static void make_table(int o)
     wt_table        *t = s_tab;
     int              ok = 0;
     while (t == s_s->table[0] || t == s_s->table[1]) t++;
+#ifdef WT_SMALL
+    /* No memory for the old and the new at once: the oscillator is silent for a
+     * moment.  And two share what there is. */
+    const int most = s_s->p.v[WP_A_ON] && s_s->p.v[WP_B_ON] ? WT_FRAMES / 2 : WT_FRAMES;
+    wt_table *old = (wt_table *)s_s->table[o];
+    if (old) { made(o, NULL); ag_free(old->d); old->d = NULL; }
+    if ((s_work = get(sizeof *s_work)) == NULL) { s_need &= ~(1 << o); say("не хватает памяти", "out of memory"); return; }
+    wt_work_init(s_work);
+#else
+    const int most = WT_FRAMES;
+#endif
     if (s_src.kind == WTS_WAV) {
         ag_handle_t h = ag_open(s_src.text, AG_O_RDONLY);
         wt_wav      f = { .read = wav_read, .arg = &h };
@@ -345,7 +382,7 @@ static void make_table(int o)
         if (h < 0) say("нет файла WAV", "the WAV is not there");
         else if (!wt_wav_open(&f)) say("такой WAV не читается", "cannot read this WAV");
         else {
-            wt_wav_cut(&f, s_src.size, WT_FRAMES, s_work, &c);
+            wt_wav_cut(&f, s_src.size, most, s_work, &c);
             const int n = room(t, c.frames);
             if (n && n < c.frames) { c.step = c.step * (float)(c.frames - 1) * wt_rcp((float)(n > 1 ? n - 1 : 1)); c.frames = n; }
             if (n) ok = wt_table_wav(t, &f, &c, s_work, step, t) ? 1 : -1;
@@ -355,9 +392,13 @@ static void make_table(int o)
     if (!ok) { /* a formula, or in place of a file that is not to be had */
         const int known = wt_expr_parse(&s_expr, s_src.kind == WTS_WAV ? "sin(t)" : s_src.text);
         if (!known) { (void)wt_expr_parse(&s_expr, "sin(t)"); say("формула с ошибкой", "the formula is wrong"); }
-        if (room(t, wt_expr_frames(&s_expr, WT_FRAMES))) ok = wt_table_expr(t, &s_expr, known && s_src.kind == WTS_PARTIALS, s_work, step, t) ? 1 : -1;
+        if (room(t, wt_expr_frames(&s_expr, most))) ok = wt_table_expr(t, &s_expr, known && s_src.kind == WTS_PARTIALS, s_work, step, t) ? 1 : -1;
         else say("не хватает памяти", "out of memory");
     }
+#ifdef WT_SMALL
+    ag_free(s_work);
+    s_work = NULL;
+#endif
     if (ok >= 0) s_need &= ~(1 << o);
     if (ok > 0) made(o, t);
     s_ui->busy = 0;
@@ -378,8 +419,8 @@ static void sample_load(void)
     wt_wav      f = { .read = wav_read, .arg = &h };
     if (h < 0 || !wt_wav_open(&f)) mui_say(s_ui, "такой WAV не читается", "cannot read this WAV");
     else {
-        uint32_t n = f.frames < 512u * 1024 ? f.frames : 512u * 1024;
-        while (n > 1000 && (s_wave = ag_malloc(n * 2)) == NULL) n = n / 4 * 3;
+        uint32_t n = f.frames < SAMPLE_MOST ? f.frames : SAMPLE_MOST;
+        while (n > 1000 && (s_wave = get(n * 2)) == NULL) n = n / 4 * 3;
         if (s_wave) {
             for (uint32_t i = 0; i < n; i += 256) {
                 const int k = n - i < 256 ? (int)(n - i) : 256;
@@ -567,8 +608,9 @@ static void line(const char *name)
 {
     const int mode = s_s->p.v[WP_MODE], poly = s_s->p.v[WP_POLY];
     s_s->p.v[WP_MODE] = 0; s_s->p.v[WP_POLY] = WT_POLY;
-    const uint32_t none = cost(0, 100), one = cost(1, 100), eight = cost(8, 100), each = eight > none ? (eight - none) / 8 : 1;
-    ag_printf("%-24s none %3u.%u%%  one %3u.%u%%  eight %3u.%u%%  a voice %2u.%u%%  fit %u\n", name, (unsigned)(none / 10), (unsigned)(none % 10), (unsigned)(one / 10), (unsigned)(one % 10), (unsigned)(eight / 10), (unsigned)(eight % 10),
+    enum { MANY = WT_POLY < 8 ? WT_POLY : 8 };
+    const uint32_t none = cost(0, 100), one = cost(1, 100), many = cost(MANY, 100), each = many > none ? (many - none) / MANY : 1;
+    ag_printf("%-24s none %3u.%u%%  one %3u.%u%%  %d %3u.%u%%  a voice %2u.%u%%  fit %u\n", name, (unsigned)(none / 10), (unsigned)(none % 10), (unsigned)(one / 10), (unsigned)(one % 10), MANY, (unsigned)(many / 10), (unsigned)(many % 10),
               (unsigned)(each / 10), (unsigned)(each % 10), (unsigned)(none < 850 && each ? (850 - none) / each : 0));
     s_s->p.v[WP_MODE] = (int16_t)mode; s_s->p.v[WP_POLY] = (int16_t)poly;
 }
@@ -636,9 +678,9 @@ static int sound_open(int chosen)
     return 1;
 }
 
-int ag_main(int argc, char **argv)
+static int program(int argc, char **argv)
 {
-    int         sec = 8, quit = 0, log = 0, ahead = AHEAD_MS, rate = 44100, preset = 0, lang = -1, chosen = 0, wav = 0, measure = 0, demo = 0;
+    int         sec = 8, quit = 0, log = 0, ahead = AHEAD_MS, rate = RATE, preset = 0, lang = -1, chosen = 0, wav = 0, measure = 0, demo = 0;
     const char *open_ = NULL;
     (void)ag_power_declare(AG_POWER_FIT_FULL_ONLY, "plays music");
     for (int i = 1; i < argc; i++) {
@@ -656,6 +698,11 @@ int ag_main(int argc, char **argv)
         ag_strlcpy(s_sink, a, sizeof s_sink);
         chosen = 1;
     }
+#ifdef WT_SMALL
+    const int had_open = open_ && sound_read(open_); /* before the card goes */
+    if (!wav && AG_HAS(ag_api()->fs, media) && ag_media(0) == AG_OK) s_ejected = 1;
+    if (rate > 24000) rate = RATE; /* its lines are short */
+#endif
     s_rate = (uint32_t)(rate < 22050 ? 22050 : rate > 48000 ? 48000 : rate);
     /* the output first: a USB sound card wants its buffers from the same fast memory as the rest */
     if (!measure && !(wav ? ag_pcm_open(&s_out, s_sink, s_rate, 2) == 0 : sound_open(chosen))) { ag_printf("morph: cannot open the sound output\n"); return 1; }
@@ -666,6 +713,22 @@ int ag_main(int argc, char **argv)
 
     /* The engine and the frames that sound want fast memory.  All of it is not
      * taken: the radio, the card and the keyboards live there as well. */
+#ifdef WT_SMALL
+    void *cache[2] = { NULL, NULL }, *slow = get(wt_slow_size()); /* the largest first */
+    s_s = get(sizeof *s_s);
+    s_ui = get(sizeof *s_ui);
+    const int fast = s_s != NULL;
+    if (!slow || !s_s || !s_ui) {
+        ag_meminfo_t m;
+        ag_meminfo(&m);
+        ag_printf("morph: needs %u KB of memory at once and %u KB more, the largest piece left is %u KB\n", (unsigned)(wt_slow_size() / 1024), (unsigned)((sizeof *s_s + sizeof *s_ui) / 1024 + 30), (unsigned)(m.arena_largest / 1024));
+        if (!measure) ag_pcm_close(&s_out);
+        return 1;
+    }
+    wt_init(s_s, slow, s_rate);
+    const uint32_t kept[2] = { 0, 0 };
+    if (!had_open)
+#else
     void *cache[2] = { NULL, NULL }, *slow = ag_malloc(wt_slow_size());
     s_s = ag_malloc_caps(sizeof *s_s, AG_MEM_FAST);
     const int fast = s_s != NULL;
@@ -683,6 +746,7 @@ int ag_main(int argc, char **argv)
         if (m.fast_free < n * 1024u + 40u * 1024) continue;
         if ((cache[i] = ag_malloc_caps(n * 1024u, AG_MEM_FAST)) != NULL) { kept[i] = n; wt_cache_give(s_s, i, cache[i], n * 1024u); }
     }
+#endif
     wt_preset_init(&s_t);
     s_s->p = s_t.p;
     s_s->limit = WT_POLY;
@@ -696,7 +760,12 @@ int ag_main(int argc, char **argv)
     int code = 0;
     if (measure) { bench(); goto free_all; }
 
-    if (open_ && !sound_read(open_)) { ag_printf("morph: cannot read %s\n", open_); open_ = NULL; code = wav; }
+#ifdef WT_SMALL
+    if (open_ && !had_open) {
+#else
+    if (open_ && !sound_read(open_)) {
+#endif
+        ag_printf("morph: cannot read %s\n", open_); open_ = NULL; code = wav; }
     if (preset >= 1 && preset <= wt_nfpresets) (void)wt_fpreset_get(preset - 1, s_ui->en, &s_t);
     else if (!open_ && !wav && (!state_path() || !sound_read(s_path))) (void)wt_fpreset_get(0, s_ui->en, &s_t);
     else if (!open_ && wav) (void)wt_fpreset_get(0, s_ui->en, &s_t);
@@ -722,15 +791,17 @@ int ag_main(int argc, char **argv)
     ag_thread_t th = 0, mate = 0, wire = 0, maker = 0;
     s_run = s_mate = 1;
     s_go = ag_sem_create(0, 1);
-    if (s_go) mate = ag_thread_create(mate_thread, NULL, "mormate", 4 * 1024, 5, AG_THREAD_APP_CORE);
+    if (s_go) mate = ag_thread_create(mate_thread, NULL, "mormate", MATE_STACK, 5, AG_THREAD_APP_CORE);
+#ifndef WT_SMALL /* there the tables are short, and made between two looks at the fingers */
     s_want = ag_sem_create(0, 1);
+#endif
     s_maker = 1;
     if (s_want) maker = ag_thread_create(maker_thread, NULL, "mormake", 6 * 1024, 3, AG_THREAD_APP_CORE);
     s_maker = maker != 0;
     s_s->rest = rest;
     if (mate) wt_pair(s_s, wake, NULL);
     s_live = 1;
-    th = ag_thread_create(sound_thread, NULL, "morsound", 6 * 1024, 5, AG_THREAD_SYS_CORE);
+    th = ag_thread_create(sound_thread, NULL, "morsound", SOUND_STACK, 5, AG_THREAD_SYS_CORE);
     if (!th) { s_live = 0; ag_printf("morph: no memory for the sound thread\n"); code = 1; goto stop; }
     if (s_midi >= 0) wire = ag_thread_create(midi_thread, NULL, "mormidi", 3 * 1024, 5, AG_THREAD_APP_CORE);
     ag_printf("morph: sound to %s, %u ms ahead, %s\n", s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), mate ? "two cores" : "one core");
@@ -782,5 +853,11 @@ stop:
 free_all:
     for (int i = 0; i < 2; i++) if (cache[i]) ag_free(cache[i]);
     if (fast) ag_free(s_s);
+    return code;
+}
+int ag_main(int argc, char **argv)
+{
+    const int code = program(argc, argv);
+    if (s_ejected) (void)ag_media(1);
     return code;
 }

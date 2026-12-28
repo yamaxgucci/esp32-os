@@ -72,8 +72,17 @@ static const mg_glyph *glyph(const mg_font *f, const char **s)
     else if (cp >= 0xC0 && *p) cp = (cp & 31) << 6 | (*p++ & 63);
     *s = (const char *)p;
     int lo = 0, hi = f->n - 1;
+#ifdef MG_SMALL /* the font lies in flash among the code: see mg_far */
+#define CP(i) (mg_far((const uint8_t *)&f->tab[i]) | mg_far((const uint8_t *)&f->tab[i] + 1) << 8)
+    while (lo < hi) { const int m = (lo + hi) / 2; if (CP(m) < cp) lo = m + 1; else hi = m; }
+    static mg_glyph out; /* one is looked at at a time */
+    const uint8_t  *from = (const uint8_t *)&f->tab[CP(lo) == cp ? lo : 0];
+    for (unsigned i = 0; i < sizeof out; i++) ((uint8_t *)&out)[i] = (uint8_t)mg_far(from + i);
+    return &out;
+#else
     while (lo < hi) { const int m = (lo + hi) / 2; if (f->tab[m].cp < cp) lo = m + 1; else hi = m; }
     return &f->tab[f->tab[lo].cp == cp ? lo : 0];
+#endif
 }
 static int width(const mg_font *f, const char *s) { int w = 0; while (*s) w += glyph(f, &s)->adv; return w; }
 static int text_to(const band *b, const mg_font *f, int x, int y, int x1, const char *s, uint16_t c)
@@ -88,7 +97,7 @@ static int text_to(const band *b, const mg_font *f, int x, int y, int x1, const 
             const int yy = y + g->y + j - b->r.y;
             if (yy < 0 || yy >= b->r.h) continue;
             for (int i = 0; i < g->w; i++) {
-                const int xx = x + g->x + i - b->r.x, t = q[i >> 1] >> (i & 1 ? 4 : 0) & 15;
+                const int xx = x + g->x + i - b->r.x, t = mg_far(q + (i >> 1)) >> (i & 1 ? 4 : 0) & 15;
                 if (t && xx >= 0 && xx < x1 - b->r.x) { uint16_t *o = &b->px[yy * b->r.w + xx]; *o = blend(*o, c, t); }
             }
         }
@@ -404,7 +413,7 @@ static void ghosts(mui *u, int o)
     if (!t) return;
     for (int g = 0; g < 7; g++) {
         const int16_t *d = wt_frame(t, t->frames > 1 ? g * (t->frames - 1) / 6 : 0, 3);
-        for (int i = 0; i < 80; i++) u->ghost[g][i] = (int8_t)(d[i * 1024 / 80] / 1100);
+        for (int i = 0; i < 80; i++) u->ghost[g][i] = (int8_t)(d[(i << wt_level_lg(3)) / 80] / 1100);
     }
 }
 static void wave(mui *u, int o)
@@ -414,7 +423,7 @@ static void wave(mui *u, int o)
     const float    p = wt_clamp(u->s->pos_now[o], 0, 1) * (float)(t->frames - 1);
     const int      k = lim((int)p, 0, t->frames - 1), k1 = k + 1 < t->frames ? k + 1 : k, f = (int)((p - (float)k) * 256);
     const int16_t *a = wt_frame(t, k, 3), *b = wt_frame(t, k1, 3);
-    for (int i = 0; i < 80; i++) { const int q = i * 1024 / 80; u->line[i] = (int8_t)((a[q] * (256 - f) + b[q] * f) / 256 / 1100); }
+    for (int i = 0; i < 80; i++) { const int q = (i << wt_level_lg(3)) / 80; u->line[i] = (int8_t)((a[q] * (256 - f) + b[q] * f) / 256 / 1100); }
 }
 static void curves(mui *u)
 {
