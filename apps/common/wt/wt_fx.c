@@ -261,12 +261,23 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
  * stands still rings at the same tones for as long as it is heard, and that
  * is the metal of a cheap reverb. */
 
-static void smear(float *q, float *line, uint32_t at, uint32_t d, float g) /* d >= WT_B */
+/* A block of a line that goes round.  Blocks are written where no line ends,
+ * and read from anywhere: `to` is only for the one that lies across the end. */
+static const float *piece(const float *line, uint32_t from, uint32_t size, float *to)
 {
-    for (uint32_t i = 0; i < WT_B; i++) {
-        const float z = line[(at + i - d) & (AP - 1)], u = q[i] + g * z;
-        line[(at + i) & (AP - 1)] = u;
-        q[i] = z - g * u;
+    const uint32_t a = from & (size - 1);
+    if (a + WT_B <= size) return line + a;
+    for (uint32_t i = 0; i < WT_B; i++) to[i] = line[(a + i) & (size - 1)];
+    return to;
+}
+static void smear(float *restrict q, float *restrict line, uint32_t at, uint32_t d, float g) /* d >= WT_B */
+{
+    float        over[WT_B], *restrict o = line + (at & (AP - 1));
+    const float *z = piece(line, at - d, AP, over);
+    for (int i = 0; i < WT_B; i++) {
+        const float y = z[i], u = q[i] + g * y;
+        o[i] = u;
+        q[i] = y - g * u;
     }
 }
 static void room(wt *s, wt_fx *x, float *l, float *r)
@@ -312,8 +323,9 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
         for (int i = 0; i < WT_B; i++) e[h][i] = 0;
         for (int k = 0; k < WALLS; k++) { /* out of the lines themselves: what goes in there is smeared already */
             const uint32_t from = at - (uint32_t)wt_max((float)wall[h][k] * scale, WT_B);
-            const float   *line = x->room[(2 * k + h) & (FDN - 1)];
-            for (int i = 0; i < WT_B; i++) e[h][i] += line[(from + (uint32_t)i) & (ROOM - 1)] * wallg[k];
+            float          over[WT_B];
+            const float   *z = piece(x->room[(2 * k + h) & (FDN - 1)], from, ROOM, over), g = wallg[k];
+            for (int i = 0; i < WT_B; i++) e[h][i] += z[i] * g;
         }
         for (int k = 0; k < 4; k++) smear(q[h], x->ap[h * 4 + k], at, (uint32_t)((float)dif[h * 4 + k] * khz), 0.7f);
     }
@@ -352,11 +364,11 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
     }
     for (int k = 0; k < FDN; k++) {
         smear(v[k], x->in[k], at, (uint32_t)wt_max((float)in[k] * scale, WT_B), 0.6f);
-        float *line = x->room[k];
+        float *line = x->room[k] + (at & (ROOM - 1));
         /* while one size gives way to another the lines go down to nothing with it: a step that got into them would come back */
         float       o = wet0;
         const float od = (x->rwet - wet0) * STEPS;
-        for (int i = 0; i < WT_B; i++) { line[(at + (uint32_t)i) & (ROOM - 1)] = v[k][i] * o; o += od; }
+        for (int i = 0; i < WT_B; i++) { line[i] = v[k][i] * o; o += od; }
     }
 }
 
