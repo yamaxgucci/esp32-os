@@ -236,7 +236,11 @@ typedef struct {
 
 typedef struct wt_fx wt_fx;
 /* What one core needs to render voices: see wt_help */
-typedef struct { wt_cache cache; float dry[2][WT_B]; } wt_lane;
+typedef struct {
+    wt_cache cache;
+    float    dry[2][WT_B];
+    float    w[17][WT_B]; uint32_t q[WT_B];     /* what a voice, then an effect, works in: 5 KB are not asked of a stack */
+} wt_lane;
 
 typedef struct wt {
     /* the caller's to set */

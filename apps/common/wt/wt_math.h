@@ -26,7 +26,7 @@ static inline int   wt_clampi(int x, int a, int b) { return x < a ? a : x > b ? 
 static inline float wt_rcp(float x)
 {
     wt_bits b = { x };
-    b.i = 0x7EF311C7 - b.i;
+    b.i = (int32_t)(0x7EF311C7u - (uint32_t)b.i);
     b.f *= 2.0f - x * b.f;
     b.f *= 2.0f - x * b.f;
     b.f *= 2.0f - x * b.f;

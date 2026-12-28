@@ -31,5 +31,7 @@ one height on a low key: -24 dB.
   not know the instructions the compiler makes of them.
 * Whatever moves is worked out once in 64 frames and led there in a line.  The
   tests look for steps when a key goes down or up and when any knob is turned.
+* No arrays on the stack in what a sound thread calls: `wt_lane.w` is for them.
+  4 KB of them there overran a 6 KB stack, and only when a key was down.
 * Nothing may be read past a line of the matrix or of a file: both come from
   outside.

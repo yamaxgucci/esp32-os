@@ -221,7 +221,7 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
     const int   n = x->echon, want = wt_clampi((int)(sec * s->rate), WT_B, n - WT_B);
     if (!x->ed) { x->ed = want; x->elow[0] = x->elow[1] = 0; x->eage = 0; }
     if (!x->efade && want != x->ed) { x->ed1 = want; x->efade = 16; } /* the old time goes out as the new one comes in */
-    float a[2][WT_B], b[WT_B];
+    float (*const a)[WT_B] = s->lane[0].w, *const b = s->lane[0].w[2]; /* the voices are done with it */
     for (int h = 0; h < 2; h++) {
         take(x->echo[h], n, x->ew, x->ed, x->eage, a[h]);
         if (x->efade) {
@@ -252,7 +252,7 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
 static void room(wt *s, wt_fx *x, float *l, float *r)
 {
     static const int16_t len[FDN] = { 3989, 3643, 3203, 2857, 2473, 2111, 1709, 1381 }, dif[4] = { 142, 379, 107, 277 };
-    float          w, dw, v[FDN][WT_B], in[2][WT_B];
+    float          w, dw, (*const v)[WT_B] = s->lane[0].w, (*const in)[WT_B] = s->lane[0].w + FDN;
     const uint32_t at = x->at;
     if (x->rclean) { /* a quarter of a line at a time: 45 ms, and no block waits for it */
         float *q = x->room[(x->rclean - 1) >> 2] + ((x->rclean - 1) & 3) * (ROOM / 4);

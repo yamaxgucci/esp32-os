@@ -279,14 +279,14 @@ static void osc_run(const wt *s, wt_lane *ln, wt_voice *v, int which, float freq
     if (fresh || o->lv < 0) o->lv = (int8_t)lv;
     if (o->pos > (float)(t->frames - 1)) o->pos = pos; /* another table */
     part            p[4];
-    uint32_t        q[WT_B];
+    uint32_t *const q = ln->q;
     const int       n = parts(ln, t, which, o->pos, o->lv, pos, lv, p);
     const float     gc = wt_min(1, 2 - 2 * bl), gs = wt_min(1, 2 * bl);
     float           power = 0;
     for (int u = 0; u < uni; u++) { const int c = 2 * u == uni - 1 || (uni % 2 == 0 && (2 * u == uni || 2 * u == uni - 2)); const float g = uni == 1 || c ? gc : gs; power += uni == 1 ? 1 : g * g; }
     const float     norm = wt_rcp(wt_max(wt_sqrt(power), 0.05f)), dp = uni > 1 ? 2 * wt_rcp((float)(uni - 1)) : 0;
     const float     near_ = r ? wt_sqrt(1 + wide) : 1, far_ = r ? wt_sqrt(1 - wide) : 0;
-    float           left[WT_B], right[WT_B], mid[WT_B];
+    float    *const left = ln->w[13], *const right = ln->w[14], *const mid = ln->w[15];
     for (int i = 0; i < WT_B; i++) left[i] = right[i] = mid[i] = 0;
     int used = 0;
     for (int u = 0; u < uni; u++) {
@@ -301,7 +301,7 @@ static void osc_run(const wt *s, wt_lane *ln, wt_voice *v, int which, float freq
         if (g > 0.001f) {
             if (!bent) for (int k = 0; k < n; k++) add(to, &p[k], ph, inc, NULL, g);
             else {
-                float one[WT_B], *put = mode == WW_SOFT ? one : to;
+                float *const one = ln->w[16], *put = mode == WW_SOFT ? one : to;
                 bend(q, mode, ph, inc, w0, (w1 - w0) * STEPS, mod);
                 if (put == one) for (int i = 0; i < WT_B; i++) one[i] = 0;
                 for (int k = 0; k < n; k++) add(put, &p[k], 0, 0, q, g);
@@ -425,7 +425,7 @@ static void voice_run(wt *s, wt_lane *ln, wt_voice *v)
         if ((v->slide > 0) == (v->note >= v->aim)) v->note = v->aim;
     }
     const float key = v->note + s->bend * (float)s->p.v[WP_BEND] + V(WP_PITCH);
-    float f[2], in[6][WT_B], x[2][WT_B], y[2][WT_B], sub[WT_B], mono[2][WT_B];
+    float f[2], (*const in)[WT_B] = ln->w, (*const x)[WT_B] = ln->w + 6, (*const y)[WT_B] = ln->w + 8, *const sub = ln->w[10], (*const mono)[WT_B] = ln->w + 11;
     int   on[2], want[2], order[2] = { 0, 1 };
     for (int o = 0; o < 2; o++) {
         const int at = o * WT_OSCP;

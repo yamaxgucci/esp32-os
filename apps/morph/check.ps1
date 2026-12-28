@@ -48,8 +48,14 @@ try {
     $a += 'dir a:'
     $b = @('~run a:\morph.axe pcmnull en rate=22050 log=5\x0d', '=two cores', "!& '$py' apps\morph\check.py shots $Qmp",
            '=slept well')       # the line the script has typed into the shell after the program was left
-    if ($Look) { $b = $b[0], $b[1], "!& '$py' apps\morph\check.py shots $Qmp stop", '~\x1c', '!Start-Sleep 5', 'ps' }
-    $env:ARGON_QEMU_EXTRA = "-qmp tcp:127.0.0.1:$Qmp,server=on,wait=off"
+    if ($Look) { # a debugger that waits for the system to fall, and says where
+        $gdb = (Get-ChildItem (Join-Path $env:IDF_TOOLS_PATH 'tools') -Recurse -Filter 'xtensa-esp32s3-elf-gdb.exe' | Select-Object -First 1).FullName
+        @('set pagination off', 'set confirm off', 'set remotetimeout 20', 'target remote 127.0.0.1:45571', 'hbreak panic_abort', 'hbreak ag_proc_check_guards if s_procs[0].app.guard != 0',
+          'continue', 'p s_procs[0].app', 'set $g = (unsigned *)s_procs[0].app.guard', 'delete 2', 'watch *(unsigned *)$g', 'continue', 'x/8xw $g', 'info registers pc a0 a1',
+          'bt 12', 'continue', 'x/8xw $g', 'info registers pc a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11', 'bt 12', 'x/24xw $a1', 'info threads', 'continue', 'thread apply all bt 24') | Set-Content -Encoding ascii "$work\look.gdb"
+        $b = @("!Start-Process '$gdb' -ArgumentList '-batch','-x','$work\look.gdb','build\argonos.elf' -RedirectStandardOutput build\morph-gdb.log -RedirectStandardError build\morph-gdb.err -WindowStyle Hidden; Start-Sleep 4") + $b
+    }
+    $env:ARGON_QEMU_EXTRA = "-qmp tcp:127.0.0.1:$Qmp,server=on,wait=off" + $(if ($Look) { ' -gdb tcp:127.0.0.1:45571' })
     $boot = 0
     foreach ($run in $(if ($Only -eq 'sound') { 'sound' } elseif ($Only -eq 'shots') { 'shots' } else { 'sound', 'shots' })) {
         & .\tools\qemu-boot.ps1 -Gfx:($run -eq 'shots') -SysFs "$work\sysfs.bin" -Sd -SdImage $card -TimeoutSec 120 -BudgetSec 600 -LogPath "build\morph-$run.log" -Send $(if ($run -eq 'sound') { $a } else { $b }) | Out-Host
