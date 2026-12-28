@@ -71,6 +71,24 @@ The effects are most of "nothing sounds".
 clock.  What a USB card really got is in the command `usb`: *ran dry* must not
 grow while MORPH plays.
 
+### How it compares
+
+Measured on a computer, not on a board (28 December 2026).
+
+*Super saw.* Seven saws, one note, 13 s, detune 40 %. How much the loudness of
+a band repeats itself later (1 is an exact repeat) at 0.2-0.9, 1-3.5, 4-12 kHz:
+
+| | low | middle | high |
+|---|---|---|---|
+| voices an even step apart (as it was) | 0.99 | 0.83 | 0.30 |
+| the steps of the JP-8000 (as it is) | 0.69 | 0.35 | 0.24 |
+| a model of the JP-8000 (Szabo, 2010) | 0.68 | 0.35 | 0.23 |
+
+*Bass.* Four notes of Moog basses (free samples of MusicRadar, not kept here)
+were given to a search that turned MORPH's knobs. The spectrum over time, 25 Hz
+to 12 kHz, came within 2.2-3.5 dB on average. Resonance at full takes 4 dB from
+the lows of the ladder filter, and nothing from the 12 and 24 dB ones.
+
 ## Memory
 
 3 MB of external memory: up to three tables of 16.4 KB a frame, a recording of
