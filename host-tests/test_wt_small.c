@@ -19,18 +19,17 @@ static wt       *s;
 static wt_work   work;
 static wt_table  t[2];
 static wt_preset p;
-static uint8_t  *slow;
+static uint8_t  *slow[WT_SLOWS];
 static int16_t   pcm[128];
 static int       wrong, checks;
 #define CHECK(x) do { checks++; if (!(x)) { wrong++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #x); } } while (0)
 
 static void fresh(void)
 {
-    const uint32_t n = wt_slow_size();
-    memset(slow + n, 0xA5, 64);
-    wt_init(s, slow, RATE);
+    for (int k = 0; k < WT_SLOWS; k++) memset(slow[k] + wt_slow_size(k), 0xA5, 64);
+    wt_init(s, (void *const *)slow, RATE);
 }
-static int whole(void) { const uint32_t n = wt_slow_size(); for (int i = 0; i < 64; i++) if (slow[n + (uint32_t)i] != 0xA5) return 0; return 1; }
+static int whole(void) { for (int k = 0; k < WT_SLOWS; k++) for (int i = 0; i < 64; i++) if (slow[k][wt_slow_size(k) + (uint32_t)i] != 0xA5) return 0; return 1; }
 static void tables(int most)
 {
     for (int o = 0; o < 2; o++) {
@@ -91,6 +90,49 @@ static void shaken(void)
         CHECK(whole());
     }
 }
+/* An oscillator bent by the sub is switched off: its last block wants the sub
+ * as well, and not what lay in that place. */
+static void sub_goes(void)
+{
+    static int16_t was[128];
+    for (int bad = 0; bad < 2; bad++) {
+        fresh();
+        wt_preset_init(&p);
+        s->p = p.p;
+        tables(1);
+        s->p.v[WP_A_WARP] = WW_FMSUB; s->p.v[WP_A_AMT] = 600; s->p.v[WP_SUB_ON] = 0;
+        wt_note_on(s, 48, 100);
+        for (int b = 0; b < 100; b++) wt_render(s, pcm, WT_B);
+        s->p.v[WP_A_ON] = 0;
+        for (int k = 0; k < 17; k++) for (int i = 0; i < WT_B; i++) s->lane[0].w[k][i] = bad ? 0.3f * (float)(i % 7) : 0;
+        for (int k = 0; k < 2; k++) wt_render(s, pcm, WT_B); /* what is given out is a block late */
+        if (!bad) memcpy(was, pcm, sizeof was);
+    }
+    CHECK(!memcmp(was, pcm, sizeof was));
+}
+/* The line of the echo is lent and comes back: no step in what is heard, and
+ * nothing of what was worked out there in the echo. */
+static void lent(void)
+{
+    int most = 0, last = 0, got = 0;
+    for (int go = 0; go < 2; go++) {
+        fresh();
+        wt_preset_init(&p);
+        s->p = p.p;
+        tables(1);
+        s->p.v[WP_Y_ON] = 1; s->p.v[WP_Y_MIX] = 800; s->p.v[WP_Y_FB] = 700; s->p.v[WP_R_ON] = s->p.v[WP_K_ON] = 0;
+        wt_note_on(s, 48, 100);
+        int step = 0;
+        for (int b = 0; b < 900; b++) {
+            if (b == 300 && go) wt_borrow(s, 1);
+            if (go && wt_borrowed(s) && b == 320) { got = 1; memset(wt_borrowed(s), 0x7B, wt_slow_size(2)); }
+            if (b == 400 && go) { CHECK(got); wt_borrow(s, 0); CHECK(!wt_borrowed(s)); }
+            wt_render(s, pcm, WT_B);
+            for (int k = 0; k < WT_B; k++) { const int d = abs(pcm[2 * k] - last); last = pcm[2 * k]; if (b > 100 && d > step) step = d; }
+        }
+        if (!go) most = step; else { if (step > most * 5 / 4) printf("lent: a step of %d, without %d\n", step, most); CHECK(step <= most * 5 / 4); }
+    }
+}
 static void room(void)
 {
     enum { N = RATE * 2 / WT_B };
@@ -121,11 +163,11 @@ static void room(void)
 int main(void)
 {
     /* what a CYD has for it, see apps/morph/README.md */
-    printf("  wt small: engine %u, lines %u, a frame %u, work %u bytes\n", (unsigned)sizeof *s, (unsigned)wt_slow_size(), (unsigned)wt_table_bytes(1), (unsigned)sizeof(wt_work));
-    CHECK(sizeof *s < 27 * 1024); CHECK(wt_slow_size() < 53 * 1024); CHECK(wt_table_bytes(1) < 4096); CHECK(sizeof(wt_work) < 12 * 1024);
-    s = malloc(sizeof *s); slow = malloc(wt_slow_size() + 64);
+    printf("  wt small: engine %u, lines %u + %u + %u + %u, a frame %u, work %u bytes\n", (unsigned)sizeof *s, (unsigned)wt_slow_size(0), (unsigned)wt_slow_size(1), (unsigned)wt_slow_size(2), (unsigned)wt_slow_size(3), (unsigned)wt_table_bytes(1), (unsigned)sizeof(wt_work));
+    CHECK(sizeof *s < 27 * 1024); CHECK(wt_slow_size(0) <= 20 * 1024); CHECK(wt_slow_size(1) <= 4 * 1024); CHECK(wt_slow_size(2) <= 16 * 1024); CHECK(wt_slow_size(3) < 3 * 1024); CHECK(wt_table_bytes(1) < 4096); CHECK(sizeof(wt_work) < 12 * 1024);
+    s = malloc(sizeof *s); for (int k = 0; k < WT_SLOWS; k++) slow[k] = malloc(wt_slow_size(k) + 64);
     wt_work_init(&work);
-    factory(); shaken(); room();
+    factory(); shaken(); sub_goes(); lent(); room();
     printf("%d checks, %d failed\n", checks, wrong);
     return wrong != 0;
 }

@@ -118,32 +118,44 @@ the lows of the ladder filter, and nothing from the 12 and 24 dB ones.
 ## A plain ESP32 without external memory
 
 `MORPH32.AXE` is the same program built with `WT_SMALL` for the CYD: put it on
-the card as `MORPH.AXE`.  **It has run in the emulator only, not on a board**
-(28 December 2026): how much of the processor it takes and how it sounds there
-are not known yet.
+the card as `A:\APPS\MORPH.AXE`.
 
 | | MORPH | MORPH32 |
 |---|---|---|
 | rate, sides | 44.1 kHz, two | 22 kHz, one (it has one speaker) |
 | voices | 16 | 6 |
 | a frame of a table | 2048 points, 512 harmonics | 512 points, 128 harmonics |
-| frames | up to 64 | up to 8, 4 when both oscillators sound |
+| frames | up to 64 | up to 8 as memory allows: on the CYD 3-5 for one oscillator, 2-3 each for two |
 | echo | 2 s | .37 s; a longer one is halved until it fits, so it stays in time |
-| room | 330 KB | 22 KB, rings a little: repeats .33 against .11 |
-| a recording as noise | 512K samples | 6000 samples |
+| room | 330 KB | 20 KB, rings a little: repeats .33 against .11 |
+| a recording as noise | 512K samples | 6000 samples at most |
 | filters of the comb kind | every voice | four at once, the rest are low-pass |
 
 The numbers of a sound are the same, so files go from one to the other.  The 33
 factory sounds have the same spectrum within a few dB, some are 2-5 dB louder.
 
-It takes 112 KB of the 205 KB an ESP32 has free with nothing else running, and
-the tables 4-31 KB more; 63-93 KB are left while it plays. With less than 190 KB
-free at the start it lets the card go (44 KB) and mounts it again at the end: until
-then sounds and WAVs come from C: only.  Fonts and the texts of the sounds are
-read out of flash.
+Measured on the CYD, 28 December 2026: all 33 sounds play into the speaker with
+no turn late, 10-49 % of the time of a core, four or five notes at once; turning
+the pages meanwhile adds some 10 %.  Not measured: the touch.
 
-`argon morphcyd` starts it on an emulated ESP32, `host-tests/test_wt_small.c`
-holds the engine to its size.
+It does not fit by much.  The CYD has 143 KB free for bytes, in pieces, and 154
+with the card let go; 27 KB more can only be reached in whole words and are for
+code (`mem` counts them as internal, `ag_meminfo` as fast).  So:
+
+- the room lies in the memory of code (`WT_WORDS` in `wt.h`), and its lines are
+  read and written by the word.  It wants 20 KB there beside the 7 KB of
+  `wt_osc.c`: 300 bytes more of hot code and it does not fit;
+- a table is worked out in the line of the echo (`wt_borrow`), which is silent
+  for that long, as the oscillator is;
+- the sound goes to `pcm0` past the mixer, that wants 12 KB;
+- the card is let go while it runs, and mounted after all is given back: until
+  then sounds and WAVs come from C: only;
+- the file manager must not stay under it.  `C:\FM.AXE` of November leaves by
+  itself; an older one stays, and then MORPH says that there is not enough memory.
+
+`argon morphcyd` starts it on an emulated ESP32: that has 60 KB more, so it does
+not show whether it fits a board.  `host-tests/test_wt_small.c` holds the engine
+to its size.
 
 ## Memory
 

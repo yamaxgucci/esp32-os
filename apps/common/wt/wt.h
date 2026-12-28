@@ -228,7 +228,12 @@ typedef struct {
 } wt_cache;
 
 typedef struct { float v; uint8_t st; float t; } wt_env;
-typedef struct { float s[2][8], c[12], drv, mix; int8_t type; uint8_t used; uint16_t at; float *line[2]; } wt_filter; /* type -1: begin anew */
+#ifdef WT_SMALL
+typedef volatile uint32_t wt_line; /* two points in each, 1.0 is 2048; touched as a whole only, see wt_slow_size() */
+#else
+typedef float wt_line;
+#endif
+typedef struct { float s[2][8], c[12], drv, mix; int8_t type; uint8_t used; uint16_t at; wt_line *line[2]; } wt_filter; /* type -1: begin anew */
 typedef struct {
     uint32_t ph[WT_UNI];
     float    pos, amt, g[6];                    /* as they were at the end of the last block */
@@ -272,7 +277,7 @@ typedef struct wt {
     float           rate, per, lim;
     float           base[WT_NP];
 #ifdef WT_SMALL
-    float          *combs[WT_COMBS];
+    wt_line        *combs[WT_COMBS];
 #else
     wt_table        basic;              /* sine, triangle, saw, square */
 #endif
@@ -294,8 +299,22 @@ typedef struct wt {
 } wt;
 
 /* `s` wants fast memory, `slow` may be the external kind; either is zeroed here */
+#ifdef WT_SMALL
+/* In pieces, for there the memory is in pieces: 0, the room,
+ * and 1, the combs, are touched in whole words only and may be of the kind that
+ * is for code; 2 is the echo; 3 the rest. */
+#define WT_SLOWS 4
+#define WT_WORDS 2
+uint32_t wt_slow_size(int piece);
+void wt_init(wt *s, void *const slow[WT_SLOWS], uint32_t rate);
+/* The line of the echo, 16 KB, as a place to work in: the echo dies away in
+ * 20 ms, then it is lent.  Give it back with 0. */
+void  wt_borrow(wt *s, int on);
+void *wt_borrowed(const wt *s); /* 0: not yet */
+#else
 uint32_t wt_slow_size(void);
 void wt_init(wt *s, void *slow, uint32_t rate);
+#endif
 void wt_cache_give(wt *s, int lane, void *mem, uint32_t bytes); /* 8 KB .. 96 KB of fast memory; none is allowed */
 
 /* A second core: `call` is to wake a thread there that then calls wt_help once.

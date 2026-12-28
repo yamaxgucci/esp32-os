@@ -14,7 +14,7 @@
 #define GC(id) wt_clamp(G(id), 0, 1)
 
 #define FDN 8
-#ifdef WT_SMALL       /* 43 KB in all, for 22 kHz; the long lines in 16 bits */
+#ifdef WT_SMALL       /* 40 KB in all, for 22 kHz; the lines in 16 bits */
 #define CHO 1024
 #define ROOM 1024
 #define PRE 1024
@@ -22,7 +22,9 @@
 #define APS 4
 #define AP 256
 #define SWAY 14
-typedef int16_t line_t;
+typedef volatile uint32_t line_t; /* two points in each, and never touched but as a whole: see get() */
+typedef int16_t cho_t;
+#define CHO_ONE 8192
 #else
 #define CHO 2048
 #define ROOM 8192
@@ -31,13 +33,15 @@ typedef int16_t line_t;
 #define AP 1024
 #define WALLS 6
 #define SWAY 22       /* points; at the quickest that is 5 cents */
-typedef float line_t;
+typedef float line_t, cho_t;
+#define CHO_ONE 1
 #endif
 
 struct wt_fx {
     /* lines: in slow memory behind this */
-    float   *cho[2], *ap[APS], *in[FDN];
-    line_t  *room[FDN], *pre;
+    cho_t   *cho[2];
+    float   *in[FDN];
+    line_t  *room[FDN], *pre, *ap[APS];
     int16_t *echo[2];
     int      echon;
     /* where they are */
@@ -49,6 +53,7 @@ struct wt_fx {
     float    cphase, cfb[2], cd[2];
     float    ph[2][8], pc[2], pphase, pfb;
     float    q[2][2][2], qc[2][6];
+    volatile int lent, asked;                     /* of the echo's line, see wt_borrow() */
     int      ed, ed1, efade, eage;               /* eage: how much of the line has been written since it was switched on */
     float    elow[2], efb;
     int      rsize, rclean;                       /* rclean: lines still to be emptied after it was switched off */
@@ -58,12 +63,27 @@ struct wt_fx {
 enum { X_D, X_C, X_H, X_Q, X_Y, X_R, X_K };
 
 #ifdef WT_SMALL
-static int echo_len(uint32_t rate) { (void)rate; return ECHO; }
-uint32_t wt_fx_size(uint32_t rate)
+uint32_t wt_fx_size(uint32_t piece)
 {
-    (void)rate;
-    return (uint32_t)(sizeof(struct wt_fx) + CHO * 4 + APS * AP * 4 + (FDN * ROOM + PRE + ECHO) * sizeof(line_t) + 64);
+    return piece == 0 ? (FDN * ROOM + PRE + APS * AP) * 2 : piece == 2 ? ECHO * 2 : (uint32_t)(sizeof(struct wt_fx) + CHO * sizeof(cho_t) + 16);
 }
+/* The memory of code can be read and written, but only four bytes at once.
+ * Blocks are written where a word begins, and read from anywhere. */
+static void get(const line_t *line, uint32_t size, uint32_t from, int n, int16_t *to)
+{
+    uint32_t at = from & (size - 1), v = line[at >> 1];
+    for (int i = 0; i < n; i++) {
+        if (at & 1) { to[i] = (int16_t)(v >> 16); at = (at + 1) & (size - 1); v = line[at >> 1]; }
+        else { to[i] = (int16_t)v; at++; }
+    }
+}
+static void put(line_t *line, uint32_t at, const int16_t *x)
+{
+    line += at >> 1;
+    for (int i = 0; i < WT_B; i += 2) *line++ = (uint16_t)x[i] | (uint32_t)(uint16_t)x[i + 1] << 16;
+}
+typedef int16_t __attribute__((may_alias)) half_t;
+static inline int16_t whole(float x) { return (int16_t)(int32_t)wt_clamp(x, -32767, 32767); }
 #else
 static int echo_len(uint32_t rate) { return (int)(rate * 2) & ~(WT_B - 1); }
 uint32_t wt_fx_size(uint32_t rate)
@@ -72,6 +92,24 @@ uint32_t wt_fx_size(uint32_t rate)
     return n > sizeof(wt_work) ? n : (uint32_t)sizeof(wt_work);
 }
 #endif
+#ifdef WT_SMALL
+void wt_fx_init(wt *s, void *words, void *echo, void *mem)
+{
+    uint8_t *m = mem;
+    line_t  *q = words;
+    wt_fx   *x = mem;
+    for (uint32_t i = 0; i < wt_fx_size(0) / 4; i++) q[i] = 0;
+    for (uint32_t i = 0; i < ECHO; i++) ((int16_t *)echo)[i] = 0;
+    for (uint32_t i = 0; i < wt_fx_size(3); i++) m[i] = 0;
+    for (int i = 0; i < FDN; i++, q += ROOM / 2) x->room[i] = q;
+    x->pre = q; q += PRE / 2;
+    for (int i = 0; i < APS; i++, q += AP / 2) x->ap[i] = q;
+    x->echo[0] = echo; x->echon = ECHO;
+    x->cho[0] = (cho_t *)(void *)(m + sizeof *x);
+    x->cgain = 1; x->rsize = -1;
+    s->fx = x;
+}
+#else
 void wt_fx_init(wt *s, void *mem)
 {
     uint8_t *m = mem;
@@ -91,6 +129,7 @@ void wt_fx_init(wt *s, void *mem)
     x->cgain = 1; x->rsize = -1;
     s->fx = x;
 }
+#endif
 /* the amount of an effect moves over a hundredth of a second when it is switched */
 static int amount(wt_fx *x, int k, float to, float *from, float *step)
 {
@@ -100,6 +139,44 @@ static int amount(wt_fx *x, int k, float to, float *from, float *step)
     x->on[k] = b;
     return 1;
 }
+
+/* ---- the comb filter ----------------------------------------------------- */
+
+#define LINE WT_LINE
+#ifdef WT_SMALL
+static inline float line_at(const wt_line *line, int i) { i &= LINE - 1; const uint32_t w = line[i >> 1]; return (float)(int16_t)(i & 1 ? w >> 16 : w) * (1.0f / 2048); }
+static inline void  line_to(wt_line *line, int i, float x)
+{
+    i &= LINE - 1;
+    const uint32_t v = (uint16_t)(int16_t)(int32_t)(wt_clamp(x, -15.99f, 15.99f) * 2048), w = line[i >> 1];
+    line[i >> 1] = i & 1 ? (w & 0xFFFF) | v << 16 : (w & 0xFFFF0000u) | v;
+}
+#define LINE_WORDS (LINE / 2)
+#else
+static inline float line_at(const wt_line *line, int i) { return line[i & (LINE - 1)]; }
+static inline void  line_to(wt_line *line, int i, float x) { line[i & (LINE - 1)] = x; }
+#define LINE_WORDS LINE
+#endif
+void wt_comb_clean(wt_line *line) { for (int i = 0; i < LINE_WORDS; i++) line[i] = 0; }
+/* Here and not among the filters: that file lies in the memory of code, and on
+ * the CYD the room wants that.  c: delay in points, feedback, gain */
+void wt_comb(float *x, wt_line *line, int at, float *s, const float *c, const float *d)
+{
+    float len = c[0], fb = c[1], g = c[2], z = s[0];
+    for (int i = 0; i < WT_B; i++) {
+        const int   k = (int)len;
+        const float f = len - (float)k, a = line_at(line, at - k), b = line_at(line, at - k - 1);
+        const float y = a + (b - a) * f;
+        z += (y - z) * 0.7f; /* every time round a little darker, as a string */
+        const float v = x[i] + z * fb;
+        line_to(line, at, v);
+        at++;
+        x[i] = v * g;
+        len += d[0]; fb += d[1]; g += d[2];
+    }
+    s[0] = z;
+}
+#undef LINE
 
 /* ---- drive, at twice the rate -------------------------------------------- */
 
@@ -160,13 +237,21 @@ static void drive(wt *s, wt_fx *x, float *l, float *r)
 
 /* ---- chorus and phaser --------------------------------------------------- */
 
+static inline cho_t cho(float x)
+{
+#ifdef WT_SMALL
+    return whole(x * CHO_ONE);
+#else
+    return x;
+#endif
+}
 static void chorus(wt *s, wt_fx *x, float *l, float *r)
 {
     float w, dw;
     const int go = amount(x, X_C, s->p.v[WP_C_ON] ? GC(WP_C_MIX) : 0, &w, &dw);
     const uint32_t at = x->at;
     if (!go) { /* the lines go on being filled, or what was in them long ago is heard first */
-        for (int i = 0; i < WT_B; i++) { const uint32_t k = (at + (uint32_t)i) & (CHO - 1); x->cho[0][k] = l[i]; if (WT_SIDES > 1) x->cho[1][k] = r[i]; }
+        for (int i = 0; i < WT_B; i++) { const uint32_t k = (at + (uint32_t)i) & (CHO - 1); x->cho[0][k] = cho(l[i]); if (WT_SIDES > 1) x->cho[1][k] = cho(r[i]); }
         x->cd[0] = x->cfb[0] = x->cfb[1] = 0;
         return;
     }
@@ -174,7 +259,8 @@ static void chorus(wt *s, wt_fx *x, float *l, float *r)
     x->cphase += WT_B * s->per * 0.02f * wt_exp2(GC(WP_C_RATE) * 11);
     x->cphase -= wt_floor(x->cphase);
     for (int h = 0; h < WT_SIDES; h++) {
-        float      *q = h ? r : l, *line = x->cho[h], m = w, z = x->cfb[h];
+        float      *q = h ? r : l, m = w, z = x->cfb[h];
+        cho_t      *line = x->cho[h];
         const float to = wt_clamp(mid + sway * wt_sin1(x->cphase + (h ? 0.25f : 0)), 1, CHO - WT_B - 4);
         if (x->cd[0] == 0 && !h) x->cd[1] = 0;
         float       d = x->cd[h] > 0 ? x->cd[h] : to;
@@ -182,9 +268,9 @@ static void chorus(wt *s, wt_fx *x, float *l, float *r)
         for (int i = 0; i < WT_B; i++) {
             const int   k = (int)d;
             const float f = d - (float)k;
-            line[(at + (uint32_t)i) & (CHO - 1)] = q[i] + z * fb;
+            line[(at + (uint32_t)i) & (CHO - 1)] = cho(q[i] + z * fb);
             const float a = line[(at + (uint32_t)(i - k)) & (CHO - 1)], b = line[(at + (uint32_t)(i - k - 1)) & (CHO - 1)];
-            z = a + (b - a) * f;
+            z = (a + (b - a) * f) * (1.0f / CHO_ONE);
             q[i] = q[i] * (1 - 0.5f * m) + z * m * 0.85f;
             d += dd; m += dw;
         }
@@ -239,11 +325,15 @@ static void take(const int16_t *line, int n, int now, int d, int age, float *to)
     for (; i < WT_B && i < d - age; i++) { to[i] = 0; if (++at == n) at = 0; } /* what is older than the echo is not of it */
     for (; i < WT_B; i++) { to[i] = (float)line[at] * (1.0f / 16384); if (++at == n) at = 0; }
 }
+#ifdef WT_SMALL
+void  wt_borrow(wt *s, int on) { if (!on) s->fx->lent = 0; __sync_synchronize(); s->fx->asked = on; }
+void *wt_borrowed(const wt *s) { return s->fx->lent ? s->fx->echo[0] : 0; }
+#endif
 static void echo(wt *s, wt_fx *x, float *l, float *r)
 {
     float w, dw;
     const float mix = GC(WP_Y_MIX);
-    if (!amount(x, X_Y, s->p.v[WP_Y_ON] ? mix : 0, &w, &dw)) { x->ed = 0; x->efade = 0; return; }
+    if (!amount(x, X_Y, s->p.v[WP_Y_ON] && !x->asked ? mix : 0, &w, &dw)) { x->ed = 0; x->efade = 0; __sync_synchronize(); x->lent = x->asked; return; }
     float       sec = s->p.v[WP_Y_SYNC] ? wt_div_beats[wt_clampi(s->p.v[WP_Y_DIV], 0, WT_NDIV - 1)] * 60 * wt_rcp(wt_max(s->base[WP_TEMPO], 1)) : wt_time_s(wt_clampi(s->p.v[WP_Y_TIME], 0, 500));
 #ifdef WT_SMALL
     while (sec * s->rate > ECHO - WT_B) sec *= 0.5f; /* longer than there is: half of it is in time as well */
@@ -264,14 +354,17 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
     const float hz = 300 * wt_exp2(GC(WP_Y_TONE) * 6), lp = wt_min(1, 1 - wt_exp2(-9.0647f * hz * s->per)), fb = GC(WP_Y_FB) * 0.98f, wide = GC(WP_Y_WIDE);
     float       z0 = x->elow[0], z1 = x->elow[1];
     int         at = x->ew;
+    /* it begins to hear in the middle of a note: gently, or it would say that click over and over */
+    float       ear = wt_min((float)x->eage, 128) * (1.0f / 128);
+    const float dear = x->eage < 128 ? 1.0f / 128 : 0;
 #ifdef WT_SMALL
     (void)r; (void)wide; (void)z1;
     for (int i = 0; i < WT_B; i++) {
         z0 += (a[0][i] - z0) * lp;
-        x->echo[0][at] = (int16_t)(int32_t)wt_clamp((l[i] + fb * z0) * 16384, -32767, 32767);
+        x->echo[0][at] = (int16_t)(int32_t)wt_clamp((l[i] + fb * z0) * ear * 16384, -32767, 32767);
         if (++at == n) at = 0;
         l[i] += z0 * w;
-        w += dw;
+        w += dw; ear += dear;
     }
     x->elow[0] = z0; x->ew = at;
 #else
@@ -279,10 +372,10 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
         z0 += (a[0][i] - z0) * lp; z1 += (a[1][i] - z1) * lp;
         const float mid = 0.5f * (l[i] + r[i]) * wide;
         const float p = l[i] * (1 - wide) + mid * 1.4f + fb * (z0 + (z1 - z0) * wide), q = r[i] * (1 - wide) + fb * (z1 + (z0 - z1) * wide);
-        x->echo[0][at] = (int16_t)(int32_t)wt_clamp(p * 16384, -32767, 32767); x->echo[1][at] = (int16_t)(int32_t)wt_clamp(q * 16384, -32767, 32767);
+        x->echo[0][at] = (int16_t)(int32_t)wt_clamp(p * ear * 16384, -32767, 32767); x->echo[1][at] = (int16_t)(int32_t)wt_clamp(q * ear * 16384, -32767, 32767);
         if (++at == n) at = 0;
         l[i] += z0 * w; r[i] += z1 * w;
-        w += dw;
+        w += dw; ear += dear;
     }
     x->elow[0] = z0; x->elow[1] = z1; x->ew = at;
 #endif
@@ -412,18 +505,20 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
 }
 #else
 /* The same with short lines, one side, and no all-passes among them: a small
- * room in 22 KB instead of 330.  Lines are in 16 bits, 1.0 is 8192. */
+ * room in 21 KB instead of 330.  Lines are in 16 bits, 1.0 is 8192. */
 static void room(wt *s, wt_fx *x, float *l, float *r)
 {
     static const int16_t len[FDN] = { 1007, 907, 811, 719, 641, 557, 467, 401 }, dif[APS] = { 79, 113, 167, 229 }, wall[4] = { 97, 241, 389, 587 };
     static const float   wallg[4] = { 0.7f, -0.55f, 0.5f, 0.4f };
     float          w, dw, (*const v)[WT_B] = s->lane[0].w, *const q = s->lane[0].w[FDN], *const e = s->lane[0].w[FDN + 1];
     const uint32_t at = x->at, here = at & (ROOM - 1);
+    int16_t        some[WT_B + 2 * SWAY + 4];
+    half_t        *const out = (half_t *)(void *)s->lane[0].w[FDN + 2]; /* four blocks of numbers hold eight of these */
     (void)r;
     if (x->rclean) {
         line_t *z = --x->rclean < FDN ? x->room[x->rclean] : x->pre;
-        for (int i = 0; i < ROOM; i++) z[i] = 0;
-        if (x->rclean < APS) for (int i = 0; i < AP; i++) x->ap[x->rclean][i] = 0;
+        for (int i = 0; i < ROOM / 2; i++) z[i] = 0;
+        if (x->rclean < APS) for (int i = 0; i < AP / 2; i++) x->ap[x->rclean][i] = 0;
         return;
     }
     if (!amount(x, X_R, s->p.v[WP_R_ON] ? GC(WP_R_MIX) : 0, &w, &dw)) {
@@ -442,36 +537,43 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
     float c0 = x->rcut[0];
     for (int i = 0; i < WT_B; i++) {
         c0 += (l[i] - c0) * hp;
-        x->pre[here + (uint32_t)i] = (int16_t)(int32_t)wt_clamp((l[i] - c0) * 8192, -32767, 32767);
-        q[i] = (float)x->pre[(at + (uint32_t)i - pre) & (PRE - 1)] * (1.0f / 8192);
+        some[i] = whole((l[i] - c0) * 8192);
         e[i] = 0;
     }
+    put(x->pre, here, some);
+    get(x->pre, PRE, at - pre, WT_B, some);
+    for (int i = 0; i < WT_B; i++) q[i] = (float)some[i];
     x->rcut[0] = c0;
-    for (int k = 0; k < APS; k++) for (int i = 0; i < WT_B; i++) {
-        float *const o = &x->ap[k][(at + (uint32_t)i) & (AP - 1)];
-        const float  z = x->ap[k][(at + (uint32_t)(i - dif[k])) & (AP - 1)], u = q[i] + 0.65f * z;
-        *o = u;
-        q[i] = z - 0.65f * u;
+    for (int k = 0; k < APS; k++) { /* every one is longer than a block */
+        get(x->ap[k], AP, at - (uint32_t)dif[k], WT_B, some);
+        for (int i = 0; i < WT_B; i++) {
+            const float z = (float)some[i], u = q[i] + 0.65f * z;
+            some[i] = whole(u);
+            q[i] = z - 0.65f * u;
+        }
+        put(x->ap[k], at & (AP - 1), some);
     }
+    for (int i = 0; i < WT_B; i++) q[i] *= 1.0f / 8192;
     for (int k = 0; k < 4; k++) {
         const uint32_t from = at - (uint32_t)wt_max((float)wall[k] * scale, WT_B);
-        const line_t  *line = x->room[2 * k];
-        for (int i = 0; i < WT_B; i++) e[i] += (float)line[(from + (uint32_t)i) & (ROOM - 1)] * (wallg[k] * (1.0f / 8192));
+        get(x->room[2 * k], ROOM, from, WT_B, some);
+        for (int i = 0; i < WT_B; i++) e[i] += (float)some[i] * (wallg[k] * (1.0f / 8192));
     }
     x->rphase += WT_B * s->per * 0.13f;
     x->rphase -= wt_floor(x->rphase);
     for (int k = 0; k < FDN; k++) {
         const float   n = wt_min((float)len[k] * scale, ROOM - SWAY - 2), g = wt_exp2(per * n) * (1.0f / 8192);
-        const line_t *line = x->room[k];
         const float   to = SWAY * wt_sin1(x->rphase * (float)(3 + (k * 3 & 7) % 5) + (float)k * 0.137f), d0 = x->rmod[k], dd = (to - d0) * STEPS;
         float         z = x->rlow[k], d = n + d0, h = x->rgain[k] > 0 ? x->rgain[k] : g;
         const float   dh = (g - h) * STEPS;
+        const int     far = (int)wt_max(d, n + to) + 1, near = (int)wt_min(d, n + to); /* what the block reads lies between */
+        get(x->room[k], ROOM, at - (uint32_t)far, WT_B + far - near, some);
         for (int i = 0; i < WT_B; i++) {
             const int      j = (int)d;
             const float    f = d - (float)j;
-            const uint32_t p = at + (uint32_t)i - (uint32_t)j;
-            const float    y = (float)line[p & (ROOM - 1)];
-            z += (y + ((float)line[(p - 1) & (ROOM - 1)] - y) * f - z) * lp;
+            const int16_t *p = some + i + far - j;
+            const float    y = (float)p[0];
+            z += (y + ((float)p[-1] - y) * f - z) * lp;
             v[k][i] = z * h;
             d += dd; h += dh;
         }
@@ -486,9 +588,10 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
         const float a2 = a1 + c1, c2 = a1 - c1, b2 = b1 + d1, d2 = b1 - d1, e2 = e1 + g1, g2 = e1 - g1, f2 = f1 + h1, h2 = f1 - h1;
         const float k = 0.35355339f, p = q[i];
         const float t[FDN] = { (a2 + e2) * k + p, (b2 + f2) * k - p, (c2 + g2) * k + p, (d2 + h2) * k + p, (a2 - e2) * k - p, (b2 - f2) * k - p, (c2 - g2) * k + p, (d2 - h2) * k - p }; /* signs found by trying: others ring more */
-        for (int n = 0; n < FDN; n++) x->room[n][here + (uint32_t)i] = (int16_t)(int32_t)wt_clamp(t[n] * o, -32767, 32767);
+        for (int n = 0; n < FDN; n++) out[n * WT_B + i] = whole(t[n] * o);
         m += dm; o += od;
     }
+    for (int n = 0; n < FDN; n++) put(x->room[n], here, out + n * WT_B);
 }
 #endif
 

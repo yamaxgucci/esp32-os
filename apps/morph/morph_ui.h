@@ -55,7 +55,7 @@ typedef struct mui {
     const int16_t *pcm;                 /* the last block, for the scope */
     mui_item   it[90]; uint32_t was[90]; int n, waslen;
     mui_rect   dirty[24]; int nd;
-    uint8_t    ka[32][32], kc[32][32], kd[32][32]; /* a knob: the angle, how much of the ring, of the outer ring */
+    uint8_t    ka[32][32], kc[32][32]; /* a knob: the angle; how much of the ring, and in the upper half of the outer ring */
 } mui;
 
 void mui_init(mui *u, wt *s, wt_preset *t);

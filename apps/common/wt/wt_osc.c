@@ -102,24 +102,6 @@ static void ladder(float *x, float *s, const float *c, const float *d)
     }
     s[0] = a; s[1] = b; s[2] = e; s[3] = f;
 }
-#define LINE WT_LINE
-/* c: delay in points, feedback, gain */
-static void comb(float *x, float *line, int at, float *s, const float *c, const float *d)
-{
-    float len = c[0], fb = c[1], g = c[2], z = s[0];
-    for (int i = 0; i < WT_B; i++) {
-        const int   k = (int)len;
-        const float f = len - (float)k, a = line[(at - k) & (LINE - 1)], b = line[(at - k - 1) & (LINE - 1)];
-        const float y = a + (b - a) * f;
-        z += (y - z) * 0.7f; /* every time round a little darker, as a string */
-        const float v = x[i] + z * fb;
-        line[at & (LINE - 1)] = v;
-        at++;
-        x[i] = v * g;
-        len += d[0]; fb += d[1]; g += d[2];
-    }
-    s[0] = z;
-}
 /* six all-passes: c: a, feedback */
 void wt_phaser(float *x, float *s, const float *c, const float *d)
 {
@@ -158,7 +140,7 @@ static void aims(int type, float *c, float *c2, float hz, float cut01, float res
     case WF_BP24: k = 2 - 1.8f * res; wt_poles(c, g, k); c[3] = 0; c[4] = k; c[5] = 0; for (int i = 0; i < 6; i++) c2[i] = c[i]; break;
     case WF_HP24: wt_poles(c, g, 1.848f); c[3] = 1; c[4] = -1.848f; c[5] = -1; k = 1.848f - 1.80f * res; wt_poles(c2, g, k); c2[3] = 1; c2[4] = -k; c2[5] = -1; break;
     case WF_LADDER: { const float q = wt_rcp(1 + g), G = g * q, kk = res * 4.1f; c[0] = G; c[1] = kk; c[2] = wt_rcp(1 + kk * G * G * G * G); c[3] = q; break; }
-    case WF_COMBP: case WF_COMBM: c[0] = wt_clamp(rate * wt_rcp(hz) - 0.43f, 1.0f, LINE - 3); c[1] = (type == WF_COMBP ? 0.99f : -0.99f) * res; c[2] = 1 - 0.75f * res * res; break;
+    case WF_COMBP: case WF_COMBM: c[0] = wt_clamp(rate * wt_rcp(hz) - 0.43f, 1.0f, WT_LINE - 3); c[1] = (type == WF_COMBP ? 0.99f : -0.99f) * res; c[2] = 1 - 0.75f * res * res; break;
     case WF_PHASER: c[0] = (g - 1) * wt_rcp(g + 1); c[1] = res * 0.93f; break;
     case WF_VOWEL: {
         const float p = cut01 * 3.999f, u = p - (float)(int)p;
@@ -185,7 +167,7 @@ void wt_filter_run(wt_filter *f, float *l, float *r, int type, float cut, float 
         for (int h = 0; h < 2; h++) for (int i = 0; i < 8; i++) f->s[h][i] = 0;
         if (first) { f->drv = drive; f->mix = mix; }
         f->type = (int8_t)type; f->used = 0;
-        if (type == WF_COMBP || type == WF_COMBM) for (int h = 0; h < 2; h++) if (f->line[h]) for (int i = 0; i < LINE; i++) f->line[h][i] = 0;
+        if (type == WF_COMBP || type == WF_COMBM) for (int h = 0; h < 2; h++) if (f->line[h]) wt_comb_clean(f->line[h]);
     }
     for (int i = 0; i < 12; i++) d[i] = (c[i] - f->c[i]) * STEPS;
     if (r && f->used == 1) for (int i = 0; i < 8; i++) f->s[1][i] = f->s[0][i]; /* it was one side until now */
@@ -202,7 +184,7 @@ void wt_filter_run(wt_filter *f, float *l, float *r, int type, float cut, float 
         }
         switch (type) {
         case WF_LADDER: ladder(x, s, f->c, d); break;
-        case WF_COMBP: case WF_COMBM: if (f->line[h]) comb(x, f->line[h], f->at, s, f->c, d); break;
+        case WF_COMBP: case WF_COMBM: if (f->line[h]) wt_comb(x, f->line[h], f->at, s, f->c, d); break;
         case WF_PHASER: wt_phaser(x, s, f->c, d); break;
         case WF_VOWEL: {
             float o[WT_B];

@@ -71,7 +71,7 @@ float wt_shape_at(const wt_shape *s, float x)
 /* ---- starting ------------------------------------------------------------ */
 
 #ifdef WT_SMALL
-uint32_t wt_slow_size(void) { return WT_COMBS * WT_LINE * 4 + wt_fx_size(0); }
+uint32_t wt_slow_size(int piece) { return piece == 1 ? WT_COMBS * WT_LINE * 2 : wt_fx_size(piece); }
 #else
 #define LINES ((uint32_t)(WT_VOICES) * 4 * WT_LINE * 4)
 uint32_t wt_slow_size(void) { return wt_table_bytes(4) + LINES + wt_fx_size(48000); }
@@ -79,9 +79,15 @@ uint32_t wt_slow_size(void) { return wt_table_bytes(4) + LINES + wt_fx_size(4800
 
 static float unit(const wt_param *q, int v) { return q->kind == WK_PCT || q->kind == WK_BI || q->kind == WK_TIME || q->kind == WK_FREQ || q->kind == WK_RATE ? (float)v * 0.001f : (float)v; }
 
+#ifdef WT_SMALL
+void wt_init(wt *s, void *const slow[WT_SLOWS], uint32_t rate)
+{
+    uint8_t *b = (uint8_t *)s, *m = slow[1];
+#else
 void wt_init(wt *s, void *slow, uint32_t rate)
 {
     uint8_t *b = (uint8_t *)s, *m = slow;
+#endif
     for (uint32_t i = 0; i < sizeof *s; i++) b[i] = 0;
     s->rate = (float)rate; s->per = wt_rcp(s->rate);
     /* At 44.1 kHz what turns back above 17.6 kHz is let turn back: nobody hears
@@ -92,7 +98,7 @@ void wt_init(wt *s, void *slow, uint32_t rate)
     wt_patch_init(&s->p);
 #ifdef WT_SMALL
     for (int i = 0; i < WT_VOICES; i++) s->v[i].f[0].type = s->v[i].f[1].type = -1;
-    for (int i = 0; i < WT_COMBS; i++) { s->combs[i] = (float *)(void *)m; m += WT_LINE * 4; }
+    for (int i = 0; i < WT_COMBS; i++) { s->combs[i] = (wt_line *)(void *)m; m += WT_LINE * 2; }
 #else
     s->basic.d = (int16_t *)(void *)m; s->basic.frames = 4; m += wt_table_bytes(4);
     for (int i = 0; i < WT_VOICES; i++) for (int f = 0; f < 2; f++) { for (int h = 0; h < 2; h++) { s->v[i].f[f].line[h] = (float *)(void *)m; m += WT_LINE * 4; } s->v[i].f[f].type = -1; }
@@ -105,7 +111,11 @@ void wt_init(wt *s, void *slow, uint32_t rate)
         if (wt_expr_parse(&e, "w<.2 ? n==1 : w<.5 ? (n%2)*(1-(n%4)+1)/n^2 : w<.8 ? 1/n : (n%2)/n")) (void)wt_table_expr(&s->basic, &e, 1, w, 0, 0);
     }
 #endif
+#ifdef WT_SMALL
+    wt_fx_init(s, slow[0], slow[2], slow[3]);
+#else
     wt_fx_init(s, m);
+#endif
     for (int i = 0; i < WT_NP; i++) s->base[i] = unit(&wt_params[i], s->p.v[i]);
 }
 void wt_cache_give(wt *s, int lane, void *mem, uint32_t bytes)
@@ -507,7 +517,7 @@ static void voice_run(wt *s, wt_lane *ln, wt_voice *v)
     uint8_t   full[3] = { 0, 0, 0 };
     for (int b = 0; b < 6; b++) for (int i = 0; i < WT_B; i++) in[b][i] = 0;
 
-    const int subm = (on[0] && wa == WW_FMSUB) || (on[1] && wb == WW_FMSUB);
+    const int subm = ((on[0] || v->o[0].g[0] > 0) && wa == WW_FMSUB) || ((on[1] || v->o[1].g[0] > 0) && wb == WW_FMSUB); /* one switched off sounds for a block more */
     const float fsub = 440 * wt_exp2((key - 69 + 12.0f * (float)s->p.v[WP_SUB_OCT]) * WT_LG2);
     float g[2];
     if (s->p.v[WP_SUB_ON] || subm || v->nl > 0) {

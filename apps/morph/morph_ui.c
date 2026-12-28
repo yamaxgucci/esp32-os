@@ -496,8 +496,9 @@ static void knob(const mui *u, const band *b, const mui_item *q)
             const int xx = x + i - b->r.x, an = u->ka[j][i];
             if (xx < 0 || xx >= b->r.w) continue;
             uint16_t *o = &b->px[yy * b->r.w + xx];
-            if (u->kc[j][i] && an != 255) *o = blend(*o, an >= lo && an <= hi + 3 ? c : EDGE, u->kc[j][i]);
-            if (m && u->kd[j][i] && an != 255 && an >= mlo && an <= mhi + 3) *o = blend(*o, BLUE, u->kd[j][i]);
+            const int in = u->kc[j][i] & 15, out = u->kc[j][i] >> 4;
+            if (in && an != 255) *o = blend(*o, an >= lo && an <= hi + 3 ? c : EDGE, in);
+            if (m && out && an != 255 && an >= mlo && an <= mhi + 3) *o = blend(*o, BLUE, out);
         }
     }
     char s[24];
@@ -1228,8 +1229,7 @@ void mui_init(mui *u, wt *s, wt_preset *t)
         for (int k = 0; k < 14; k++) { const float m = 0.5f * (lo + hi); if (wt_sin1(m + 0.25f) > c) lo = m; else hi = m; }
         const float turn = (x < 0 ? -lo : lo) + 0.375f; /* .75 of a turn is the whole way */
         u->ka[j][i] = turn < 0 || turn > 0.75f ? 255 : (uint8_t)(turn * (250 / 0.75f));
-        u->kc[j][i] = (uint8_t)(15 * wt_clamp(2.0f - wt_abs(r - 12.2f), 0, 1));
-        u->kd[j][i] = (uint8_t)(15 * wt_clamp(1.3f - wt_abs(r - 14.9f), 0, 1));
+        u->kc[j][i] = (uint8_t)((int)(15 * wt_clamp(2.0f - wt_abs(r - 12.2f), 0, 1)) | (int)(15 * wt_clamp(1.3f - wt_abs(r - 14.9f), 0, 1)) << 4);
     }
     mui_all(u);
 }

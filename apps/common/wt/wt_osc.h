@@ -30,8 +30,15 @@ float wt_tan1(float x); /* tan(pi x), x to .45 */
 /* finds the frame a voice reads: in fast memory if it can be had */
 const int16_t *wt_cache_get(wt_lane *ln, const wt_table *t, int which, int frame, int lv);
 
+void     wt_comb(float *x, wt_line *line, int at, float *s, const float *c, const float *d);
+void     wt_comb_clean(wt_line *line);
+#ifdef WT_SMALL
+uint32_t wt_fx_size(uint32_t piece); /* the pieces of wt_slow_size() */
+void     wt_fx_init(wt *s, void *words, void *echo, void *mem);
+#else
 uint32_t wt_fx_size(uint32_t rate);
 void     wt_fx_init(wt *s, void *mem);
+#endif
 void     wt_fx_run(wt *s, float *l, float *r); /* s->base and s->gm say how */
 
 #endif
