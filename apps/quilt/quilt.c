@@ -667,7 +667,24 @@ static void taken(void) /* the song is another one: the engine is held */
     s_d->click = 0;
     s_filesgen++;
 }
-static void put_song(const dw_song *from) { hold(1); lock(NULL, 1); memcpy(s_s, from, sizeof *s_s); taken(); lock(NULL, 0); hold(0); }
+static uint32_t sum_of(const char *path) /* FNV of a whole file; 0 no such */
+{
+    static uint8_t b[1024];
+    uint32_t       x = 2166136261u;
+    int32_t        n;
+    const ag_handle_t h = ag_open(path, AG_O_RDONLY);
+    if (h < 0) return 0;
+    while ((n = ag_read(h, b, sizeof b)) > 0) for (int32_t i = 0; i < n; i++) x = (x ^ b[i]) * 16777619u;
+    (void)ag_close(h);
+    return x ? x : 1;
+}
+/* The file this song was read from or written to, and what was in it then: that
+ * one may be written over, another never - a new song is called NEW like the
+ * one before it, and there may be another card in the slot by now. */
+typedef struct { char path[AG_PATH_MAX], name[sizeof ((dw_song *)0)->name]; uint32_t sum; } own_file;
+static own_file s_home;
+static void own(const char *path) { ag_strlcpy(s_home.path, path, sizeof s_home.path); memcpy(s_home.name, s_s->name, sizeof s_home.name); s_home.sum = sum_of(path); }
+static void put_song(const dw_song *from) { s_home.path[0] = 0; hold(1); lock(NULL, 1); memcpy(s_s, from, sizeof *s_s); taken(); lock(NULL, 0); hold(0); }
 static int song_read(const char *path) /* 1 read, 0 no such or not ours, -1 spoiled */
 {
     dw_song    *n = ag_malloc(sizeof *n);
@@ -714,29 +731,80 @@ static void demo(int i)
 static void plain_name(char *to) /* the song's name as a file may be called: eight letters */
 {
     size_t n = 0;
-    for (const char *p = s_s->name; *p && n < 8; p++) if ((*p >= '0' && *p <= '9') || (low(*p) >= 'a' && low(*p) <= 'z') || *p == '-' || *p == '_') to[n++] = (char)(low(*p) == *p && *p >= 'a' ? *p - 32 : *p); else if (*p == ' ' && n) to[n++] = '_';
+    for (const char *p = s_s->name; *p && n < 8; p++) if (!n && *p == '_') continue; /* those are the program's own */ else if ((*p >= '0' && *p <= '9') || (low(*p) >= 'a' && low(*p) <= 'z') || *p == '-' || *p == '_') to[n++] = (char)(low(*p) == *p && *p >= 'a' ? *p - 32 : *p); else if (*p == ' ' && n) to[n++] = '_';
     if (!n) to[n++] = 'S';
     to[n] = 0;
 }
 static int quiet_now(void) { return !s_d->playing && !s_d->sounding; }
+/* A name that no file has: NEW, NEW2, NEW3.  0 when there is none. */
+static int free_name(char *to, const char *dir, const char *ext)
+{
+    char n[12], x[20];
+    plain_name(n);
+    for (int i = 1; i < 1000; i++) {
+        ag_stat_t st;
+        const int room = i < 2 ? 8 : i < 10 ? 7 : i < 100 ? 6 : 5;
+        if (i < 2) snprintf(x, sizeof x, "%s%s", n, ext); else snprintf(x, sizeof x, "%.*s%d%s", room, n, i, ext);
+        join(to, dir, x, "");
+        const ag_err_t e = ag_stat(to, &st);
+        if (e == -AG_ENOENT) return 1;
+        if (e != AG_OK) return 0; /* not known, so not free */
+    }
+    return 0;
+}
+static void show_path(const char *ru, const char *en, const char *path)
+{
+    char a[64], b[64];
+    snprintf(a, sizeof a, "%s %s", ru, path); snprintf(b, sizeof b, "%s %s", en, path);
+    qui_say(s_ui, a, b);
+}
+/* The song as it was left, and beside it whose it is: the second is believed
+ * only when it was written about this very first. */
+static const char *s_last = "A:\\QUILT\\_LAST.QLT", *s_lastown = "A:\\QUILT\\_LAST.OWN";
+static struct { uint32_t magic, last; own_file own; } s_note;
+static void last_write(void)
+{
+    (void)ag_mkdir("A:\\QUILT");
+    if (song_write(s_last) <= 0) return;
+    memset(&s_note, 0, sizeof s_note);
+    s_note.magic = 0x314e574f; s_note.last = sum_of(s_last); s_note.own = s_home;
+    const ag_handle_t h = ag_open(s_lastown, AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
+    if (h < 0) return;
+    (void)ag_write(h, &s_note, sizeof s_note);
+    (void)ag_close(h);
+}
 static int save(void)
 {
-    char n[12];
-    int  r = 0;
-    plain_name(n);
+    int r = 0;
+    /* over its own file while the song keeps its name; a new name is a new file */
+    if (s_home.path[0] && !strcmp(s_home.name, s_s->name) && sum_of(s_home.path) == s_home.sum && (low(s_home.path[0]) != 'c' || quiet_now())) {
+        ag_strlcpy(s_path, s_home.path, sizeof s_path);
+        r = song_write(s_path);
+    }
     for (int i = 0; i < 2 && r <= 0; i++) {
         /* flash cannot be written without holding both cores up */
         if (i && !quiet_now()) { qui_say(s_ui, "карты нет; на C: - когда тихо", "no card; to C: only in silence"); return 0; }
         ag_strlcpy(s_path, k_dir[i], sizeof s_path);
         s_path[strlen(s_path) - 1] = 0;
         (void)ag_mkdir(s_path);
-        join(s_path, k_dir[i], n, ".QLT");
-        r = song_write(s_path);
+        r = free_name(s_path, k_dir[i], ".QLT") ? song_write(s_path) : 0;
     }
-    if (r > 0) { s_ui->kept = s_ui->rev; qui_say(s_ui, "сохранено", "saved"); }
+    if (r > 0) { s_ui->kept = s_ui->rev; own(s_path); show_path("сохранено:", "saved:", s_path); last_write(); /* whose it is has changed */ }
     else if (r < 0) qui_say(s_ui, "нет места", "no room");
     else qui_say(s_ui, "не удалось сохранить", "could not save");
     return r > 0;
+}
+static int last_read(int *unsaved)
+{
+    if (song_read(s_last) <= 0) return 0;
+    const uint32_t    sum = sum_of(s_last);
+    const ag_handle_t h = ag_open(s_lastown, AG_O_RDONLY);
+    if (h >= 0) {
+        if (ag_read(h, &s_note, sizeof s_note) == (int32_t)sizeof s_note && s_note.magic == 0x314e574f && s_note.last == sum) { s_home = s_note.own; s_home.path[sizeof s_home.path - 1] = 0; s_home.name[sizeof s_home.name - 1] = 0; }
+        (void)ag_close(h);
+    }
+    *unsaved = !s_home.path[0] || s_home.sum != sum;
+    return 1;
 }
 
 /* names with one of those endings, whole paths, in order */
@@ -786,8 +854,11 @@ static int mixdown(const char *path) /* 1 done, 0 not, -1 stopped by the person 
     uint32_t    bars = 0, frames = 0, tail = 0;
     uint64_t    busy = 0;
     const int   loop = s_s->loop;
+    static char half[AG_PATH_MAX]; /* until it is whole: what was there stays when this is stopped */
+    ag_strlcpy(half, path, sizeof half);
+    half[strlen(half) - 1] = '~';
     memset(&k, 0, sizeof k);
-    k.h = ag_open(path, AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
+    k.h = ag_open(half, AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
     if (k.h < 0) return 0;
     for (int i = 0; i < s_s->nsc; i++) if (!dw_scene_empty(s_s, i)) bars += (uint32_t)(dw_scene_len(s_s, i) * s_s->sc[i].rep);
     const uint32_t all = (uint32_t)((uint64_t)bars * 600 * s_rate / (DW_PPQ * (uint32_t)s_s->tempo)) + s_rate * 3;
@@ -813,7 +884,8 @@ static int mixdown(const char *path) /* 1 done, 0 not, -1 stopped by the person 
             ag_heartbeat();
             s_ui->busy = 1 + (int)((uint64_t)frames * 98 / (all ? all : 1));
             if (s_ui->busy > 99) s_ui->busy = 99;
-            if (s_screen) { turn(0); if (s_ui->wish || s_quit || s_ui->f[0].on) { s_ui->wish = QW_NONE; r = -1; break; } }
+            if (s_screen) turn(0);
+            if (s_ui->wish || s_quit || s_ui->f[0].on) { s_ui->wish = QW_NONE; r = -1; break; }
         }
     }
     flush(&k);
@@ -821,7 +893,8 @@ static int mixdown(const char *path) /* 1 done, 0 not, -1 stopped by the person 
     dw_wav_head(w, frames, s_rate, 2);
     if (ag_seek(k.h, 0, AG_SEEK_SET) < 0 || ag_write(k.h, w, 44) != 44) r = 0;
     if (ag_close(k.h) != AG_OK) r = 0;
-    if (r <= 0) (void)ag_unlink(path);
+    if (r > 0) { (void)ag_unlink(path); if (ag_rename(half, path) != AG_OK) r = 0; }
+    if (r <= 0) (void)ag_unlink(half);
     s_s->loop = (uint8_t)loop;
     s_ui->busy = 0;
     const uint32_t starved = s_d->starved;
@@ -904,12 +977,6 @@ static void add_wav(const char *path)
     lock(NULL, 0);
     s_ui->rev++;
 }
-static void show_path(const char *ru, const char *en, const char *path)
-{
-    char a[64], b[64];
-    snprintf(a, sizeof a, "%s %s", ru, path); snprintf(b, sizeof b, "%s %s", en, path);
-    qui_say(s_ui, a, b);
-}
 static int mid_read(const char *path)
 {
     dw_song     *q = ag_malloc(sizeof *q);
@@ -934,7 +1001,6 @@ static void wishes(void)
         *const wavs[] = { "A:\\QUILT\\", "A:\\WAV\\", "A:\\WAVE\\", "A:\\SAMPLES\\", "A:\\" }, *const insts[] = { "A:\\QUILT\\", "A:\\SFZ\\", "A:\\WAV\\", "A:\\WAVE\\", "A:\\SAMPLES\\", "A:\\" };
     qui      *u = s_ui;
     const int w = u->wish, a = u->arg;
-    char      n[12];
     u->wish = QW_NONE;
     switch (w) {
     case QW_LIST:
@@ -947,7 +1013,7 @@ static void wishes(void)
     case QW_OPEN: {
         ag_strlcpy(s_path, u->file[a], sizeof s_path);
         const int r = song_read(s_path);
-        if (r > 0) { qui_opened(u); } else if (r < 0) qui_say(u, "файл испорчен", "the file is spoiled"); else qui_say(u, "не удалось открыть", "could not open");
+        if (r > 0) { own(s_path); qui_opened(u); } else if (r < 0) qui_say(u, "файл испорчен", "the file is spoiled"); else qui_say(u, "не удалось открыть", "could not open");
         break;
     }
     case QW_SAVE: u->arg = 0; if (save()) { if (a == QW_QUIT) s_quit = 1; else if (a == QW_NEW) new_song(); } break;
@@ -955,8 +1021,8 @@ static void wishes(void)
     case QW_DEMO: demo(a); qui_opened(u); break;
     case QW_MIDOUT: {
         static sink k;
-        plain_name(n); join(s_path, k_dir[0], n, ".MID");
         (void)ag_mkdir("A:\\QUILT");
+        if (!free_name(s_path, k_dir[0], ".MID")) { qui_say(u, "нужна карта", "a card is needed"); break; }
         memset(&k, 0, sizeof k);
         k.h = ag_open(s_path, AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
         if (k.h < 0) { qui_say(u, "нужна карта", "a card is needed"); break; }
@@ -964,15 +1030,15 @@ static void wishes(void)
         int           ok = dw_smf_write(s_s, &to);
         flush(&k);
         if (ag_close(k.h) != AG_OK || k.bad) ok = 0;
-        if (ok) show_path("записан", "written:", s_path); else qui_say(u, "не удалось записать", "could not write");
+        if (ok) show_path("записан", "written:", s_path); else { (void)ag_unlink(s_path); qui_say(u, "не удалось записать", "could not write"); }
         break;
     }
     case QW_MIDIN:
         if (!mid_read(u->file[a])) qui_say(u, "такой .MID не читается", "cannot read this .MID");
         break;
     case QW_WAVOUT: {
-        plain_name(n); join(s_path, k_dir[0], n, ".WAV");
         (void)ag_mkdir("A:\\QUILT");
+        if (!free_name(s_path, k_dir[0], ".WAV")) { qui_say(u, "нужна карта", "a card is needed"); break; }
         const int r = mixdown(s_path);
         if (r > 0) show_path("записан", "written:", s_path); else if (r < 0) qui_say(u, "остановлено", "stopped"); else qui_say(u, "карта полна или её нет", "the card is full or not there");
         break;
@@ -1047,17 +1113,6 @@ static void turn(uint32_t wait)
 
 /* ---- every example written and read back ------------------------------------------------- */
 
-static uint32_t sum_of(const char *path) /* FNV of a whole file; 0 no such */
-{
-    static uint8_t b[1024];
-    uint32_t       x = 2166136261u;
-    int32_t        n;
-    const ag_handle_t h = ag_open(path, AG_O_RDONLY);
-    if (h < 0) return 0;
-    while ((n = ag_read(h, b, sizeof b)) > 0) for (int32_t i = 0; i < n; i++) x = (x ^ b[i]) * 16777619u;
-    (void)ag_close(h);
-    return x;
-}
 static int check_one(const char *path) /* a song of the card: read, written, the same bytes */
 {
     const int      r = song_read(path), w = r > 0 ? song_write("A:\\QUILT\\_CHECK.QLT") : 0;
@@ -1068,6 +1123,52 @@ static int check_one(const char *path) /* a song of the card: read, written, the
     ag_printf("quilt: %s: %s, %d scenes, %d tracks, %d notes, %u bytes, read %d, %s\n", path, s_s->name, s_s->nsc, s_s->ntr, notes, (unsigned)size_of(path), r, ok ? "the same bytes when written again" : "DIFFERENT");
     (void)ag_unlink("A:\\QUILT\\_CHECK.QLT");
     return !ok;
+}
+/* Two songs of one name are two files; a song goes over its own and over no other. */
+static int check_names(void)
+{
+    static char p[6][AG_PATH_MAX];
+    int         bad = 0, n = 0;
+    s_last = "A:\\QUILT\\_CHECK.QLT"; s_lastown = "A:\\QUILT\\_CHECK.OWN"; /* not what the person left */
+    #define SAVED(i) (save() ? (ag_strlcpy(p[i], s_home.path, sizeof p[i]), n = (i) + 1) : (bad |= 1))
+    #define CALLED(x) ag_strlcpy(s_s->name, x, sizeof s_s->name)
+    #define SURE(x) do { if (!(x)) { bad |= 2; ag_printf("quilt: names: not so: %s\n", #x); } } while (0)
+    new_song(); CALLED("QTSTNAMES"); s_s->tempo = 1000; SAVED(0);
+    const uint32_t first = sum_of(p[0]);
+    new_song(); CALLED("QTSTNAMES"); s_s->tempo = 1100; SAVED(1);
+    SURE(!same(p[0], p[1]) && sum_of(p[0]) == first);              /* the same name */
+    const uint32_t second = sum_of(p[1]);
+    s_s->tempo = 1110; SAVED(2);
+    SURE(same(p[1], p[2]) && sum_of(p[1]) != second);              /* again: over itself */
+    const uint32_t third = sum_of(p[1]);
+    CALLED("QTSTNAMED"); SAVED(2);
+    SURE(!same(p[2], p[1]) && !same(p[2], p[0]) && sum_of(p[1]) == third && sum_of(p[0]) == first); /* eight letters alike, and renamed */
+    SURE(song_read(p[0]) > 0); own(p[0]);
+    s_s->tempo = 1200; SAVED(3);
+    SURE(same(p[3], p[0]) && sum_of(p[0]) != first);               /* opened: goes back to where it is from */
+    int unsaved = 9;
+    new_song();
+    SURE(last_read(&unsaved) && same(s_home.path, p[0]) && !unsaved); /* and after the board was switched off */
+    s_s->tempo = 1210; (void)song_write(s_last);
+    SURE(last_read(&unsaved) && !s_home.path[0] && unsaved);        /* a note about another song is not believed */
+    SURE(song_read(p[0]) > 0); own(p[0]);
+    s_s->tempo = 1300; (void)song_write(p[0]);                     /* somebody else's hand, or another card */
+    const uint32_t other = sum_of(p[0]);
+    s_s->tempo = 1400; SAVED(3);
+    SURE(!same(p[3], p[0]) && sum_of(p[0]) == other);
+    CALLED("ПЕСНЯ"); SURE(free_name(p[4], k_dir[0], ".QLT")); CALLED("_LAST"); SURE(free_name(p[5], k_dir[0], ".QLT") && !same(p[5], s_last));
+    CALLED("QTSTNAMES");                                           /* a sound of the song, stopped half way or not, leaves the one before */
+    SURE(free_name(p[4], k_dir[0], ".WAV"));
+    const ag_handle_t h = ag_open(p[4], AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
+    if (h >= 0) { (void)ag_write(h, "RIFF", 4); (void)ag_close(h); }
+    const uint32_t mix = sum_of(p[4]);
+    SURE(free_name(p[5], k_dir[0], ".WAV") && !same(p[5], p[4]));
+    s_quit = 1; const int stopped = mixdown(p[4]); s_quit = 0;
+    SURE(stopped == -1 && sum_of(p[4]) == mix);
+    (void)ag_unlink(p[4]); (void)ag_unlink(s_last); (void)ag_unlink(s_lastown);
+    for (int i = 0; i < 4 && i < n; i++) (void)ag_unlink(p[i]);
+    ag_printf("quilt: names %s\n", bad ? "FAILED" : "ok");
+    return bad;
 }
 static int check(void)
 {
@@ -1097,6 +1198,7 @@ static int check(void)
     }
     (void)ag_unlink("A:\\QUILT\\_CHECK.QLT");
     ag_free(n);
+    bad |= check_names();
     ag_printf("quilt: check %s\n", bad ? "FAILED" : "ok");
     return bad;
 }
@@ -1131,7 +1233,6 @@ static int sound_open(int chosen)
     ag_pcm_set_chunk(&s_out, DW_CHUNK);
     return 1;
 }
-#define LAST "A:\\QUILT\\_LAST.QLT"
 int ag_main(int argc, char **argv)
 {
     int         quit = 0, log = 0, ahead = 23, rate = DW_RATE, example = 0, lang = -1, chosen = 0, wav = 0, checks = 0, begin = 0, from = 1, code = 0;
@@ -1200,11 +1301,12 @@ int ag_main(int argc, char **argv)
     const int en = s_ui->en;
     if (checks) return open_ ? check_one(open_) : check();
 
-    int had = 0;
-    if (open_) { had = ends(open_, ".mid") ? mid_read(open_) : song_read(open_) > 0; if (!had) { ag_printf("quilt: cannot read %s\n", open_); code = wav; } }
-    else if (!example && !wav) had = song_read(LAST) > 0;
+    int had = 0, unsaved = 0;
+    if (open_) { had = ends(open_, ".mid") ? mid_read(open_) : song_read(open_) > 0; if (had && !ends(open_, ".mid")) own(open_); if (!had) { ag_printf("quilt: cannot read %s\n", open_); code = wav; } }
+    else if (!example && !wav) had = last_read(&unsaved);
     if (!had) demo(example >= 1 && example <= DW_DEMOS ? example - 1 : 0);
     qui_opened(s_ui);
+    if (unsaved) s_ui->kept = s_ui->rev - 1; /* it says so, and is asked about */
     if (wav) {
         streams(); while (instruments()) ag_heartbeat();
         return code || mixdown(s_sink) != 1;
@@ -1245,7 +1347,7 @@ int ag_main(int argc, char **argv)
             sound_place(now);
             cords();
             /* As it was left, for a board is switched off, not closed: on the card, when it has been let be for a while. */
-            if (rev != last && now - changed > 4000 && !s_d->playing) { last = rev; (void)ag_mkdir("A:\\QUILT"); (void)song_write(LAST); }
+            if (rev != last && now - changed > 4000 && !s_d->playing) { last = rev; last_write(); }
         }
         if (log && now - told > (uint32_t)log * 1000u) {
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - turns) * DW_CHUNK * 100000u / s_rate / (now - told));
@@ -1263,7 +1365,7 @@ int ag_main(int argc, char **argv)
     (void)dw_send(s_d, 0, DC_STOP, 0, 0, 0);
     (void)dw_send(s_d, 0, DC_CUT, 0, 0, 0);
     ag_delay(80);
-    if (rev != last || s_ui->rev != rev) { (void)ag_mkdir("A:\\QUILT"); (void)song_write(LAST); }
+    if (rev != last || s_ui->rev != rev) { last_write(); }
 stop:
     s_run = 0;
     sound_end();

@@ -183,6 +183,7 @@ def fell(t):
 def files(t, where, other):
     fell(t)
     note(t.count(",thesame") >= 3 and "checkok" in t, "every example is written and read back the same")
+    note("quilt:namesok" in t, "a song goes over its own file and over no other")
     m = seek(r"mix\.wav, (\d+) s, (\d+)% of real time on one core, (\d+) frames missing", t)
     note(bool(m) and int(m[3]) == 0, "the mix: " + (m[0] if m else "none"))
     with wave.open(os.path.join(where, "mix.wav")) as f:
