@@ -164,19 +164,10 @@ def main():
             if con.wait("autoload on boot", 25 if con.wait("sys/drv", 5) else 1):
                 break
         seen(con, "autoload on boot", drv.upper() + ".SYS installs", 1)
-    # Fetched now: H: is a serial port, and a guest busy with sound loses it.
-    for app in ("dx7", "synth", "grain"):
-        for _ in range(3):
-            con.buf = b""
-            con.send(r"copy h:\%s.axe t:\%s.axe" % (app, app))
-            if con.wait("copied", 20):
-                break
-        con.wait("~never~", 0.5)
-
     listen(con, args.host, args.midi)
-    program(con, args.host, args.midi, r"run t:\dx7.axe pcmnull", "DX7", True)
-    program(con, args.host, args.midi, r"run t:\synth.axe", "SYNTH", False)
-    program(con, args.host, args.midi, r"run t:\grain.axe pcmnull", "GRAIN", False)
+    program(con, args.host, args.midi, r"run a:\dx7.axe pcmnull", "DX7", True)
+    program(con, args.host, args.midi, r"run a:\synth.axe", "SYNTH", False)
+    program(con, args.host, args.midi, r"run a:\grain.axe pcmnull", "GRAIN", False)
     program(con, args.host, args.midi, r"run a:\morph.axe pcmnull", "MORPH", False)
 
     bad = [r for r in RESULTS if not r[0]]

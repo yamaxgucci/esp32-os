@@ -30,10 +30,10 @@ foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH
         Write-Error "build\sd_card\$img is missing - run: argon apps"
     }
 }
-# MORPH.AXE comes on a card: HostFS is a serial port and loses a file of its size
+# The programs come on a card: HostFS is a serial port, slow, and loses a file of MORPH's size
 $card = 'build\miditest'
 New-Item -ItemType Directory -Force "$card\h" | Out-Null
-Copy-Item 'build\sd_card\MORPH.AXE' "$card\h\"
+foreach ($app in 'DX7', 'GRAIN', 'SYNTH', 'MORPH') { Copy-Item "build\sd_card\$app.AXE" "$card\h\" }
 $python = if ($env:ARGON_PYTHON) { $env:ARGON_PYTHON } else {
     (Get-Command python -ErrorAction Stop).Source
 }
