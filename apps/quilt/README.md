@@ -12,11 +12,12 @@ so: `docs/plans/daw.md`; the engine: `apps/common/daw/README.md`.
 | `host/render.c`, `host/look.py` | an example into a WAV on a PC, and what is in it |
 | `check.ps1`, `check.py` | `argon quilttest`: the program in QEMU |
 
-Threads: `qltsound` (system core, 5) owns the engine; `qltmate` (application
-core, 5) takes tracks off it; `qltmidi` (5) reads `/dev/midi` and sends each event
+Threads: `qltsound` (system core, 5) owns the engine, `qltmate` (application
+core, 5) takes tracks off it; when sound is lost they change places; `qltmidi` (5) reads `/dev/midi` and sends each event
 of a MIDI track at its time; `qltdisk` (4) reads the card ahead.  The main one
 paints and edits the song under a mutex that the engine takes only while it reads
 notes for one chunk.
 
 `log=5` prints every five seconds: sound given, gaps, times the card was late,
-load, the longest turn and the longest reading of the card.
+load, the longest turn and the longest reading of the card; then where a turn
+goes, in thousandths.

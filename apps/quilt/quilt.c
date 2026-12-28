@@ -55,7 +55,7 @@ static int16_t      s_pcm[DW_CHUNK * 2];
 static uint16_t    *s_band;
 static char         s_sink[AG_PATH_MAX], s_path[AG_PATH_MAX], s_new[AG_PATH_MAX];
 static uint32_t     s_rate = DW_RATE, s_turn;
-static volatile int s_run, s_mate, s_live, s_hold, s_held, s_diskheld = 1;
+static volatile int s_run, s_sing, s_live, s_hold, s_held, s_diskheld = 1;
 static int          s_ahead, s_screen, s_quit, s_blind, s_nocord, s_all;
 static ag_gfxinfo_t s_info;
 static ag_sem_t     s_go;
@@ -69,7 +69,7 @@ static volatile uint32_t s_worst, s_deepest, s_heard, s_turns, s_sends, s_gaps;
 static void lock(void *arg, int on) { (void)arg; if (on) (void)ag_mutex_lock(s_lock, 1000); else ag_mutex_unlock(s_lock); }
 static void wake(void *arg) { (void)arg; ag_sem_give(s_go); }
 static void rest(void) { ag_delay(1); }
-static void mate_thread(void *arg) { (void)arg; while (s_mate) if (ag_sem_take(s_go, 100)) dw_help(s_d); }
+static uint32_t cycles(void) { return (uint32_t)ag_cycles(); }
 
 /* When a frame of the song is made, in microseconds: what the MIDI goes by.
  * The turns come unevenly, so each moves the clock by a part of its error. */
@@ -108,7 +108,7 @@ static void input_turn(void)
  * that is being spent and it is still getting later, and come back by one. */
 static void sound_turn(void)
 {
-    static int      calm, mean, turns;
+    static int      calm, mean, turns, roof = 88, sure; /* how full a turn may be, in percent: less after every gap, for another program comes in blows */
     static uint32_t give = ~0u; /* what handing a turn over costs when nothing is waited for */
     const ag_time_t t = ag_micros();
     if (s_hold) { s_held = 1; memset(s_pcm, 0, sizeof s_pcm); } /* the song is being changed for another */
@@ -123,11 +123,12 @@ static void sound_turn(void)
     const int32_t late = (int32_t)(ag_micros() - s_out.next_due), behind = late > 0 ? late : 0;
     if ((uint32_t)behind > s_deepest) s_deepest = (uint32_t)behind;
     calm++;
-    if (behind > (int32_t)s_turn * 2 / 3 && mean > 88 * 16 && calm > 5) {
-        const int on = s_d->sounding, fit = on * 80 * 16 / mean;
+    if (++sure > 4000 && roof < 88) { roof += 4; sure = 0; } /* some twenty seconds without one */
+    if ((behind > (int32_t)s_turn * 2 / 3 || roof < 88) && mean > roof * 16 && calm > 5) {
+        const int on = s_d->sounding, fit = on * (roof - 8) * 16 / mean;
         s_d->limit = fit < 2 ? 2 : fit < on ? fit : on > 2 ? on - 1 : 2;
         calm = 0;
-    } else if (behind < (int32_t)s_turn && mean < 80 * 16 && s_d->limit < DW_VOICES - DW_SPARE && calm > 80) { s_d->limit++; calm = 0; }
+    } else if (behind < (int32_t)s_turn && mean < (roof - 8) * 16 && s_d->limit < DW_VOICES - DW_SPARE && calm > 80) { s_d->limit++; calm = 0; }
     const ag_time_t w = ag_micros();
     if (s_in.on) input_turn();
     (void)ag_pcm_write(&s_out, s_pcm, DW_CHUNK);
@@ -139,18 +140,59 @@ static void sound_turn(void)
     if (sent > give + s_turn / 2 && ag_micros() > s_out.next_due) s_out.next_due = ag_micros(); /* it had to wait: the output is full */
     /* All that was kept ready is spent: this sound is broken already.  The core
      * is let go of for a moment, and what is lost is not run after. */
-    if (behind > (int32_t)((uint32_t)s_ahead * s_turn)) { s_gaps++; ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; }
+    if (behind > (int32_t)((uint32_t)s_ahead * s_turn)) { s_gaps++; sure = 0; if (roof > 60) roof -= 7; ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; }
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
     if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
 }
+/* Two threads, one a core: one makes the sound, the other helps it, and they
+ * can change places between two turns.  The sound begins on the system's core,
+ * where the screen is not painted.  But another program that plays has its
+ * thread there too, and with two of them it is full while the other core rests:
+ * whoever finds gaps moves across. */
+static struct { ag_thread_t th[2]; volatile int at, want; } s_play; /* 0 the system's core, 1 the applications' */
 static void sound_thread(void *arg)
 {
     static const int16_t none[DW_CHUNK * 2];
-    (void)arg;
-    for (int i = 0; i < s_ahead; i++) (void)ag_pcm_write(&s_out, none, DW_CHUNK); /* so much to be late in */
-    ag_pcm_pace_start(&s_out);
-    while (s_run) sound_turn();
+    const int            me = (int)(intptr_t)arg;
+    if (!me) {
+        for (int i = 0; i < s_ahead; i++) (void)ag_pcm_write(&s_out, none, DW_CHUNK); /* so much to be late in */
+        ag_pcm_pace_start(&s_out);
+    }
+    while (s_sing) {
+        if (s_play.at != me) { if (ag_sem_take(s_go, 100) && s_play.at != me) dw_help(s_d); }
+        else if (s_play.want != me && s_play.th[!me]) { s_play.at = s_play.want; FENCE(); ag_sem_give(s_go); }
+        else sound_turn();
+    }
+}
+static int sound_begin(uint32_t *two)
+{
+    s_sing = 1; s_live = 1;
+    if (s_go) s_play.th[1] = ag_thread_create(sound_thread, (void *)1, "qltmate", 6144, 5, AG_THREAD_APP_CORE);
+    if (s_play.th[1] && two) dw_pair(s_d, wake, NULL, rest, two);
+    s_play.th[0] = ag_thread_create(sound_thread, (void *)0, "qltsound", 6144, 5, AG_THREAD_SYS_CORE);
+    if (!s_play.th[0]) s_live = 0;
+    return s_play.th[0] != 0;
+}
+static void sound_end(void)
+{
+    s_sing = 0;
+    for (int i = 0; i < 2; i++) if (s_play.th[i]) (void)ag_thread_join(s_play.th[i], 2000);
+    s_live = 0;
+}
+static void sound_place(uint32_t now) /* from time to time */
+{
+    static uint32_t from, had, moved;
+    static int      few;
+    if (now - from < 500) return;
+    from = now;
+    const uint32_t n = s_gaps - had;
+    had = s_gaps;
+    few = n > 2 ? 2 : n ? few + 1 : 0;
+    if (few < 2 || !s_play.th[1] || (moved && now - moved < 20000)) return; /* not a chance blow */
+    moved = now; few = 0;
+    s_play.want = !s_play.want;
+    ag_printf("quilt: %u gaps in half a second, the sound goes to core %d\n", (unsigned)n, s_play.want);
 }
 /* the engine and the card's files to this thread alone, and back */
 static void hold(int on)
@@ -1141,6 +1183,7 @@ int ag_main(int argc, char **argv)
     dw_song_new(s_s);
     dw_init(s_d, s_s, s_rate, slow, room);
     s_d->lock = lock;
+    s_d->now = cycles;
     s_d->head = s_head; s_d->nhead = HEADS;
     s_d->late = (s_ahead + 1) * DW_CHUNK;
     ag_printf("quilt: engine %u B in %s memory, room %u in %s, song %u, echo and effects %u, %u Hz\n", (unsigned)sizeof *s_d, fast ? "fast" : "ordinary", (unsigned)dw_room_size(), near ? "fast" : "ordinary", (unsigned)sizeof *s_s, (unsigned)dw_slow_size(s_rate), (unsigned)s_rate);
@@ -1168,22 +1211,18 @@ int ag_main(int argc, char **argv)
     }
 
     s_midi = ag_dev_open("/dev/midi");
-    ag_thread_t th = 0, mate = 0, wire = 0, disk = 0;
-    s_run = s_mate = 1;
+    ag_thread_t wire = 0, disk = 0;
+    s_run = 1;
     s_go = ag_sem_create(0, 1);
-    if (s_go) mate = ag_thread_create(mate_thread, NULL, "qltmate", 4096, 5, AG_THREAD_APP_CORE);
-    if (mate && two) dw_pair(s_d, wake, NULL, rest, two);
     streams(); while (instruments()) ag_heartbeat();
     clock_turn(0, ag_micros());
-    s_live = 1;
-    th = ag_thread_create(sound_thread, NULL, "qltsound", 6144, 5, AG_THREAD_SYS_CORE);
-    if (!th) { s_live = 0; ag_printf("quilt: no memory for the sound thread\n"); code = 1; goto stop; }
+    if (!sound_begin(two)) { ag_printf("quilt: no memory for the sound thread\n"); code = 1; goto stop; }
     wire = ag_thread_create(midi_thread, NULL, "qltmidi", 4096, 5, AG_THREAD_APP_CORE);
     disk = ag_thread_create(disk_thread, NULL, "qltdisk", 6144, 4, AG_THREAD_APP_CORE);
     if (!disk) ag_printf("quilt: no memory for the card's thread: no audio tracks\n");
     cords();
     keyboards(1);
-    ag_printf("quilt: %s, sound to %s, %u ms ahead, %s; MIDI in %s, out %s\n", s_s->name, s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), mate && two ? "two cores" : "one core", s_midi >= 0 ? "yes" : "no", s_nocord ? "no" : "yes");
+    ag_printf("quilt: %s, sound to %s, %u ms ahead, %s; MIDI in %s, out %s\n", s_s->name, s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), s_play.th[1] && two ? "two cores" : "one core", s_midi >= 0 ? "yes" : "no", s_nocord ? "no" : "yes");
 
     const uint32_t t0 = ag_millis();
     uint32_t       turns = 0, told = t0, looked = t0, changed = t0, rev = s_ui->rev, last = rev;
@@ -1203,6 +1242,7 @@ int ag_main(int argc, char **argv)
         if (wait && now - t0 > 700) { wait = 0; (void)dw_send(s_d, 0, DC_PLAY, from > 0 && from <= s_s->nsc ? from - 1 : 0, 1, 0); } /* the card has had a moment */
         if (now - looked > 500) {
             looked = now;
+            sound_place(now);
             cords();
             /* As it was left, for a board is switched off, not closed: on the card, when it has been let be for a while. */
             if (rev != last && now - changed > 4000 && !s_d->playing) { last = rev; (void)ag_mkdir("A:\\QUILT"); (void)song_write(LAST); }
@@ -1211,6 +1251,9 @@ int ag_main(int argc, char **argv)
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - turns) * DW_CHUNK * 100000u / s_rate / (now - told));
             turns = n; told = now;
             ag_printf("quilt: gave %u%% of the time in sound, gaps %u, card late %u; load %d%%, worst turn %u%%, %u ms late, longest write %u us, card read %u us, voices %d of %d, not had %u, loudest %u%%, scene %d, midi %u, late %u us\n", (unsigned)gave, (unsigned)s_gaps, (unsigned)s_d->starved, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), (unsigned)s_sends, (unsigned)s_slowest, s_d->sounding, s_d->limit, (unsigned)s_d->dropped, (unsigned)s_heard, s_d->scene + 1, (unsigned)s_wired, (unsigned)s_wirelate);
+            const uint32_t *w = s_d->spent, *c = s_d->cost;
+            #define PM(x) ((unsigned)((x) / (s_turn * 240 / 1000))) /* thousandths of a turn, at 240 MHz */
+            ag_printf("quilt: of a turn, 1/1000: notes %u, tracks %u, waiting %u, after %u; each track %u %u %u %u %u %u %u %u\n", PM(w[0]), PM(w[1]), PM(w[2]), PM(w[3]), PM(c[0]), PM(c[1]), PM(c[2]), PM(c[3]), PM(c[4]), PM(c[5]), PM(c[6]), PM(c[7]));
             s_worst = s_deepest = s_heard = s_sends = s_slowest = s_wirelate = 0;
         }
         if (s_blind) { const int p = (int)((now - t0) / 1500 % QP_N); if (p != s_ui->page) s_ui->page = p; }
@@ -1223,9 +1266,7 @@ int ag_main(int argc, char **argv)
     if (rev != last || s_ui->rev != rev) { (void)ag_mkdir("A:\\QUILT"); (void)song_write(LAST); }
 stop:
     s_run = 0;
-    if (th) (void)ag_thread_join(th, 2000);
-    s_mate = 0; /* only now: the sound waits for what its helper has begun */
-    if (mate) (void)ag_thread_join(mate, 1000);
+    sound_end();
     if (wire) (void)ag_thread_join(wire, 1000);
     if (disk) (void)ag_thread_join(disk, 3000);
     keyboards(0);

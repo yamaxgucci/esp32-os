@@ -328,6 +328,10 @@ typedef struct dw {
     dw_lane  lane[2];
     volatile uint32_t *two; /* [0] which track is next, [1] is the helper wanted (1), at work (2) */
     uint32_t two_own[2]; int pair;
+    uint32_t (*now)(void);           /* a clock that counts cycles, or NULL; then: */
+    uint32_t cost[DW_TRACKS];        /* of each track, smoothed: the dearest are begun first, so that two cores end together */
+    uint32_t spent[4];               /* the notes, the tracks, waiting for the helper, what comes after; smoothed */
+    uint8_t  order[DW_TRACKS];
     void   (*wake)(void *), (*rest)(void); void *wake_arg;
 
     /* after the tracks */

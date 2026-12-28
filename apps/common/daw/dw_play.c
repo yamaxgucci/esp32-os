@@ -348,12 +348,33 @@ const float dwi_inv[DW_B + 1] = { 0, 1, 1/2.f, 1/3.f, 1/4.f, 1/5.f, 1/6.f, 1/7.f
     1/45.f, 1/46.f, 1/47.f, 1/48.f, 1/49.f, 1/50.f, 1/51.f, 1/52.f, 1/53.f, 1/54.f, 1/55.f, 1/56.f, 1/57.f, 1/58.f, 1/59.f, 1/60.f, 1/61.f, 1/62.f, 1/63.f, 1/64.f };
 
 static void lane_clear(dw_lane *y) { memset(y->l, 0, sizeof y->l); memset(y->r, 0, sizeof y->r); memset(y->d, 0, sizeof y->d); memset(y->s, 0, sizeof y->s); }
+static void in_order(dw *d)
+{
+    const int n = d->s->ntr;
+    for (int i = 0; i < n; i++) d->order[i] = (uint8_t)i;
+    if (d->pair && d->now) for (int i = 1; i < n; i++) {
+        const uint8_t q = d->order[i];
+        int           k = i;
+        while (k > 0 && d->cost[d->order[k - 1]] < d->cost[q]) { d->order[k] = d->order[k - 1]; k--; }
+        d->order[k] = q;
+    }
+}
+static uint32_t took(dw *d, int what, uint32_t from)
+{
+    if (!d->now) return 0;
+    const uint32_t t = d->now();
+    d->spent[what] += (uint32_t)((int32_t)(t - from - d->spent[what]) / 32);
+    return t;
+}
 static void work(dw *d, dw_lane *y)
 {
     for (;;) {
         const uint32_t k = d->pair ? __sync_fetch_and_add(&d->two[0], 1) : d->two[0]++;
         if ((k & 255) >= d->s->ntr) return;
-        dwi_track(d, (int)(k & 255), y);
+        const int i = d->order[k & 255];
+        const uint32_t t = d->now ? d->now() : 0;
+        dwi_track(d, i, y);
+        if (d->now) d->cost[i] += (uint32_t)((int32_t)(d->now() - t - d->cost[i]) / 4);
     }
 }
 void dw_help(dw *d)
@@ -368,21 +389,27 @@ void dw_pair(dw *d, void (*wake)(void *), void *arg, void (*rest)(void), uint32_
 
 void dw_render(dw *d, int16_t *out)
 {
+    uint32_t t = d->now ? d->now() : 0;
     if (d->lock) d->lock(d->lock_arg, 1);
     d->tick0 = (uint32_t)(d->pos >> 32);
     dwi_seq(d);
     if (d->lock) d->lock(d->lock_arg, 0);
+    t = took(d, 0, t);
     lane_clear(&d->lane[0]);
+    in_order(d);
     d->two[0] = 0;
     if (d->pair) { d->two[1] = 1; FENCE(); d->wake(d->wake_arg); }
     work(d, &d->lane[0]);
+    t = took(d, 1, t);
     if (d->pair && !__sync_bool_compare_and_swap(&d->two[1], 1, 0)) { /* it did come */
         for (int i = 0; d->two[1] != 3; i++) if (i > 2000 && d->rest) { d->rest(); i = 0; }
         FENCE();
         for (int i = 0; i < DW_CHUNK; i++) { d->lane[0].l[i] += d->lane[1].l[i]; d->lane[0].r[i] += d->lane[1].r[i]; d->lane[0].d[i] += d->lane[1].d[i]; d->lane[0].s[i] += d->lane[1].s[i]; }
         d->two[1] = 0;
     }
+    t = took(d, 2, t);
     dwi_after(d, out);
+    (void)took(d, 3, t);
     int n = 0;
     for (int i = 0; i < DW_VOICES; i++) n += d->v[i].on != 0;
     d->sounding = n;
