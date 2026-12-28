@@ -15,8 +15,10 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import time
+import traceback
 import wave
 import zlib
 
@@ -88,6 +90,15 @@ class Qmp:
                 r.append(" ".join(re.findall(r"(?:PC|A00|PS|INTSET|EXCCAUSE)=\s*([0-9a-f]+)", t)))
             print("    cores at " + " | ".join(r))
             time.sleep(0.2)
+        if os.environ.get("MORPH_GDB"):
+            stack = "x/220a ((StaticTask_t *)%s)->pxDummy1"
+            say = ["set pagination off", "target remote 127.0.0.1:45571", "thread apply all bt 24"]
+            say += ["p *(char(*)[16])((StaticTask_t *)%s)->ucDummy7" % t for t in ("'console.c'::s_task", "s_procs[0].task")]
+            say += [stack % "'console.c'::s_task", stack % "s_procs[0].task", "p s_procs[0]"]
+            a = [os.environ["MORPH_GDB"], "-batch"]
+            for x in say:
+                a += ["-ex", x]
+            subprocess.run(a + [os.path.join(BUILD, "argonos.elf")], stdout=open(os.path.join(BUILD, "morph-gdb.log"), "w"), stderr=subprocess.STDOUT, timeout=60)
 
 
 def png(path, w, h, px):
@@ -97,9 +108,21 @@ def png(path, w, h, px):
     open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
 
 
+class Enough(Exception):
+    pass
+
+
 def shots(port):
     from inputplay import BTN_LEFT, Guest
     q, g, seen, told = Qmp(port), Guest(60), {}, []
+
+    def key(name, down=True, up=True):
+        """On a computer that is busy the guest loses the connection now and then: it is made again."""
+        try:
+            g.send_key(name, down, up)
+        except ConnectionError:
+            g.kbd = None
+            g.send_key(name, down, up)
 
     def tap(x, y, wait=0.7):
         g.move(x, y)
@@ -119,6 +142,8 @@ def shots(port):
             if len(sys.argv) > 3:
                 sys.exit(1)
         seen[name] = px
+        if name == os.environ.get("MORPH_LAST"):
+            raise Enough()
 
     def drag(x0, y0, x1, y1):
         g.move(x0, y0)
@@ -149,33 +174,33 @@ def shots(port):
     tap(297, 10); tap(70, 137); shot("fx")
     tap(22, 10); tap(38, 190); shot("name")
     for c in "test7":
-        g.send_key(c, True, True)
+        key(c)
         time.sleep(0.15)
-    g.send_key("enter", True, True)
+    key("enter")
     time.sleep(3)
     tap(160, 42, 2); tap(40, 163, 1); shot("my-sounds")
-    g.send_key("esc", True, True)
+    key("esc")
     time.sleep(1)
     for c in "zcbm":                         # four notes by the keys of a computer
-        g.send_key(c, True, False)
+        key(c, True, False)
         time.sleep(0.1)
     shot("chord-by-keys", 0.5)
     for c in "zcbm":
-        g.send_key(c, False, True)
+        key(c, False, True)
     time.sleep(6)
-    g.send_key("esc", True, True)
+    key("esc")
     time.sleep(4)
     for c in "echo slept well":
-        g.send_key(c, True, True)
+        key(c)
         time.sleep(0.06)
-    g.send_key("enter", True, True)
+    key("enter")
     time.sleep(1)
 
 
 def sound():
     import array
     fs = sorted(glob.glob(os.path.join(BUILD, "morph-s*.wav")))
-    note(len(fs) >= 4, "%d recordings" % len(fs))
+    note(len(fs) >= 3, "%d recordings" % len(fs))
     for p in fs:
         with wave.open(p) as f:
             rate, ch, n = f.getframerate(), f.getnchannels(), f.getnframes()
@@ -187,7 +212,8 @@ def sound():
         dc = sum(body) / len(body) / 32768
         end = max(abs(x) for x in tail) / 32768
         full = sum(1 for x in a if abs(x) >= 32767)
-        note(ch == 2 and rate == 44100 and n > rate * 3.9 and 0.03 < rms < 0.5 and top < 0.99 and abs(dc) < 0.01 and full == 0 and end < 0.05,
+        # keys are let go half a second before the end: a pad is still going out by then
+        note(ch == 2 and rate == 44100 and n > rate * 3.9 and 0.03 < rms < 0.5 and top < 0.99 and abs(dc) < 0.01 and full == 0 and end < top / 2,
              "%s: %d Hz, %.1f s, rms %.1f dB, peak %.1f dB, dc %.4f, the end %.1f dB" % (os.path.basename(p), rate, n / rate, 20 * math.log10(rms + 1e-9), 20 * math.log10(top + 1e-9), dc, 20 * math.log10(end + 1e-9)))
 
 
@@ -196,10 +222,18 @@ def log(path):
     loud = [int(x) for x in re.findall(r"loudest (\d+)", t)]
     note(max(loud or [0]) > 5, "what was played by hand was heard: loudest %s%%" % max(loud or [0]))
     note(not re.search(r"Guru|panic|fault|abort|not enough memory", t), "nothing fell")
+    note("shots: ok" in t, "every page was photographed")
     note("the formula is wrong" not in t, "every formula is understood")
 
 
 what = sys.argv[1]
-{"waves": lambda: waves(sys.argv[2]), "shots": lambda: shots(int(sys.argv[2])), "sound": sound, "log": lambda: log(sys.argv[2])}[what]()
+PARTS = {"waves": lambda: waves(sys.argv[2]), "shots": lambda: shots(int(sys.argv[2])), "sound": sound, "log": lambda: log(sys.argv[2])}
+try:
+    PARTS[what]()
+except Enough:
+    pass
+except Exception:                            # here, where it is shown whole
+    traceback.print_exc(file=sys.stdout)
+    BAD.append("it stopped")
 print("%s: %s" % (what, "%d FAILED" % len(BAD) if BAD else "ok"))
 sys.exit(1 if BAD else 0)

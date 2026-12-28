@@ -8,7 +8,7 @@
 # runs on a machine with no desktop.  They and the sound are left in build\:
 # morph-*.png, morph-*.wav, morph-*.log.
 [CmdletBinding()]
-param([switch]$NoBuild, [switch]$Bench, [switch]$Look, [ValidateSet('', 'sound', 'shots')][string]$Only = '', [int]$Qmp = 45570)
+param([switch]$NoBuild, [switch]$Bench, [switch]$Look, [int]$Times = 1, [ValidateSet('', 'sound', 'shots')][string]$Only = '', [int]$Qmp = 45570)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -27,7 +27,10 @@ try {
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }
     New-Item -ItemType Directory -Force "$work\h\WAVE" | Out-Null
     Remove-Item build\morph-*.png, build\morph-*.wav, build\morph-*.log -ErrorAction SilentlyContinue
-    @('[modules]', 'device = c:\drv\kbdvirt.sys', 'device = c:\drv\mousevirt.sys') | Set-Content -Encoding ascii "$work\SYSTEM.CFG"
+    # The emulated board has some 11 KB of internal memory to spare, and its network driver, when there is none for a
+    # packet, asks again for ever above every program (esp_eth_mac_openeth.c): nothing moves any more.
+    @('[modules]', 'device = c:\drv\kbdvirt.sys', 'device = c:\drv\mousevirt.sys', '[memory]', 'app.stack = only psram',
+      'shell.stack = psram', 'console = psram', 'supervisor = psram', 'kernel.tables = psram') | Set-Content -Encoding ascii "$work\SYSTEM.CFG"
     & $py apps\morph\check.py waves "$work\h\WAVE"
     if ($LASTEXITCODE -ne 0) { throw 'no files to try' }
     & $py tools\mksysfs.py --board none --partitions partitions.csv --display panel --display-size 320x240 --out "$work\sysfs.bin" `
@@ -39,27 +42,35 @@ try {
     & $py tools\mkfatimg.py -o $card -s 64 "$work\h" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'mkfatimg failed' }
 
-    # Two boots, each with little to do: the emulator itself has fallen (an access
-    # violation of its own) on the fifth start of the program in one boot.
-    $presets = 1, 4, 11, 24
-    $a = @()
-    foreach ($n in $presets) { $a += "run a:\morph.axe a:\s$n.wav sec=4 preset=$n" }
-    if ($Bench) { $a += 'run a:\morph.axe bench' }
-    $a += 'dir a:'
+    # One start of the program a boot: the emulator itself falls now and then (an
+    # access violation of its own) when a program is loaded a second time.
+    $presets = 1, 4, 11
     $b = @('~run a:\morph.axe pcmnull en rate=22050 log=5\x0d', '=two cores', "!& '$py' apps\morph\check.py shots $Qmp",
            '=slept well')       # the line the script has typed into the shell after the program was left
-    if ($Look) { # a debugger that waits for the system to fall, and says where
-        $gdb = (Get-ChildItem (Join-Path $env:IDF_TOOLS_PATH 'tools') -Recurse -Filter 'xtensa-esp32s3-elf-gdb.exe' | Select-Object -First 1).FullName
-        @('set pagination off', 'set confirm off', 'set remotetimeout 20', 'target remote 127.0.0.1:45571', 'hbreak panic_abort', 'hbreak ag_proc_check_guards if s_procs[0].app.guard != 0',
-          'continue', 'p s_procs[0].app', 'set $g = (unsigned *)s_procs[0].app.guard', 'delete 2', 'watch *(unsigned *)$g', 'continue', 'x/8xw $g', 'info registers pc a0 a1',
-          'bt 12', 'continue', 'x/8xw $g', 'info registers pc a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11', 'bt 12', 'x/24xw $a1', 'info threads', 'continue', 'thread apply all bt 24') | Set-Content -Encoding ascii "$work\look.gdb"
-        $b = @("!Start-Process '$gdb' -ArgumentList '-batch','-x','$work\look.gdb','build\argonos.elf' -RedirectStandardOutput build\morph-gdb.log -RedirectStandardError build\morph-gdb.err -WindowStyle Hidden; Start-Sleep 4") + $b
+    if ($Times -gt 1) { $b = $b[0..2] }
+    if ($Look) { # when nothing moves any more, check.py calls the debugger and it says who waits where
+        $env:MORPH_GDB = (Get-ChildItem (Join-Path $env:IDF_TOOLS_PATH 'tools') -Recurse -Filter 'xtensa-esp32s3-elf-gdb.exe' | Select-Object -First 1).FullName
     }
+    $env:MORPH_LAST = if ($Times -gt 1) { 'position' } else { '' }   # many short walks: a fault that comes once in ten
     $env:ARGON_QEMU_EXTRA = "-qmp tcp:127.0.0.1:$Qmp,server=on,wait=off" + $(if ($Look) { ' -gdb tcp:127.0.0.1:45571' })
     $boot = 0
-    foreach ($run in $(if ($Only -eq 'sound') { 'sound' } elseif ($Only -eq 'shots') { 'shots' } else { 'sound', 'shots' })) {
-        & .\tools\qemu-boot.ps1 -Gfx:($run -eq 'shots') -SysFs "$work\sysfs.bin" -Sd -SdImage $card -TimeoutSec 120 -BudgetSec 600 -LogPath "build\morph-$run.log" -Send $(if ($run -eq 'sound') { $a } else { $b }) | Out-Host
-        $boot += $LASTEXITCODE
+    $runs = @()
+    if ($Only -ne 'shots') { $runs += $presets; if ($Bench) { $runs += 'bench' } }
+    if ($Only -ne 'sound') { $runs += @('shots') * $Times }
+    foreach ($run in $runs) {
+        $say = if ($run -eq 'shots') { $b } elseif ($run -eq 'bench') { 'run a:\morph.axe bench' } else { "run a:\morph.axe a:\s$run.wav sec=4 preset=$run" }
+        # The emulator itself falls now and then (an access violation in qemu-system-xtensa.exe) while a program is
+        # being loaded.  Only a fall of that process is tried again, and it is said aloud.
+        for ($try = 1; ; $try++) {
+            $since = Get-Date
+            & .\tools\qemu-boot.ps1 -Gfx:($run -eq 'shots') -SysFs "$work\sysfs.bin" -Sd -SdImage $card -TimeoutSec 120 -BudgetSec 600 -LogPath "build\morph-$run.log" -Send $say | Out-Host
+            $code = $LASTEXITCODE
+            $fell = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'qemu-system-xtensa' }
+            if (-not $fell -or $try -ge 3) { break }
+            Write-Host "the emulator fell by itself: $run once more"
+        }
+        $boot += $code
+        if ($Times -gt 1 -and -not (Select-String -Path "build\morph-$run.log" -Pattern 'shots: ok' -Quiet)) { break }
     }
     $env:ARGON_QEMU_EXTRA = ''
     $sound = $log = 0

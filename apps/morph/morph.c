@@ -51,7 +51,8 @@ static uint16_t     s_band[MUI_W * BAND];
 static char         s_sink[AG_PATH_MAX], s_path[AG_PATH_MAX], s_text[TEXT_MAX];
 static uint32_t     s_rate = 44100, s_turn;
 static volatile int s_run, s_mate, s_live; /* the sound thread, its helper; s_live: somebody renders */
-static int          s_ahead, s_screen, s_quit, s_need, s_step; /* need: tables to be made, a bit each */
+static int          s_ahead, s_screen, s_quit;
+static volatile int s_need; /* need: tables to be made, a bit each */
 static ag_gfxinfo_t s_info;
 static ag_sem_t     s_go;
 static ag_handle_t  s_midi = -1;
@@ -288,7 +289,6 @@ static int mine_save(void) /* as sound_write */
 
 /* ---- tables --------------------------------------------------------------- */
 
-static void turn(uint32_t wait);
 static int32_t wav_read(void *arg, uint32_t at, void *to, int32_t n)
 {
     const ag_handle_t h = *(ag_handle_t *)arg;
@@ -296,14 +296,21 @@ static int32_t wav_read(void *arg, uint32_t at, void *to, int32_t n)
     const int32_t k = ag_read(h, to, (size_t)n);
     return k < 0 ? 0 : k;
 }
-/* Between two frames of a table: fingers, picture.  Whatever the person asks
- * for now is more to them than a table that is not finished. */
+/* While it plays, tables are made by a thread below the sound and the screen:
+ * the sound's helper is on this core as well, and when they shared it evenly
+ * a heavy sound broke off for 40 ms.  Whatever the person asks for now is more
+ * to them than a table that is not finished: `s_stop`. */
+static volatile int s_making, s_stop, s_maker;
+static ag_sem_t     s_want;
+static wt_source    s_src;                 /* what is typed may change meanwhile */
+static const char  *volatile s_word[2];    /* what the maker has to say */
+static void say(const char *ru, const char *en) { s_word[1] = en; s_word[0] = ru; }
 static int step(void *arg, int done)
 {
     const wt_table *t = arg;
     s_ui->busy = 1 + done * 98 / (t->frames ? t->frames : 1);
-    if (s_step) turn(0); else ag_heartbeat();
-    return !s_ui->wish && !s_quit;
+    if (!s_making) ag_heartbeat();
+    return !s_stop && !s_quit;
 }
 static int room(wt_table *t, int frames) /* as many frames as there is memory for */
 {
@@ -316,25 +323,22 @@ static int room(wt_table *t, int frames) /* as many frames as there is memory fo
 static void made(int o, wt_table *t)
 {
     s_s->table[o] = t;
-    s_ui->ghostof = NULL;
     if (!s_live) { wt_render(s_s, s_pcm, WT_B); return; }
     for (int i = 0; i < 300 && !wt_tables_seen(s_s); i++) ag_delay(1);
 }
 static void make_table(int o)
 {
-    static wt_source q; /* what is typed may change meanwhile */
     wt_table        *t = s_tab;
     int              ok = 0;
-    q = s_t.osc[o];
     while (t == s_s->table[0] || t == s_s->table[1]) t++;
-    if (q.kind == WTS_WAV) {
-        ag_handle_t h = ag_open(q.text, AG_O_RDONLY);
+    if (s_src.kind == WTS_WAV) {
+        ag_handle_t h = ag_open(s_src.text, AG_O_RDONLY);
         wt_wav      f = { .read = wav_read, .arg = &h };
         wt_cut      c;
-        if (h < 0) mui_say(s_ui, "нет файла WAV", "the WAV is not there");
-        else if (!wt_wav_open(&f)) mui_say(s_ui, "такой WAV не читается", "cannot read this WAV");
+        if (h < 0) say("нет файла WAV", "the WAV is not there");
+        else if (!wt_wav_open(&f)) say("такой WAV не читается", "cannot read this WAV");
         else {
-            wt_wav_cut(&f, q.size, WT_FRAMES, s_work, &c);
+            wt_wav_cut(&f, s_src.size, WT_FRAMES, s_work, &c);
             const int n = room(t, c.frames);
             if (n && n < c.frames) { c.step = c.step * (float)(c.frames - 1) * wt_rcp((float)(n > 1 ? n - 1 : 1)); c.frames = n; }
             if (n) ok = wt_table_wav(t, &f, &c, s_work, step, t) ? 1 : -1;
@@ -342,10 +346,10 @@ static void make_table(int o)
         if (h >= 0) ag_close(h);
     }
     if (!ok) { /* a formula, or in place of a file that is not to be had */
-        const int known = wt_expr_parse(&s_expr, q.kind == WTS_WAV ? "sin(t)" : q.text);
-        if (!known) { (void)wt_expr_parse(&s_expr, "sin(t)"); mui_say(s_ui, "формула с ошибкой", "the formula is wrong"); }
-        if (room(t, wt_expr_frames(&s_expr, WT_FRAMES))) ok = wt_table_expr(t, &s_expr, known && q.kind == WTS_PARTIALS, s_work, step, t) ? 1 : -1;
-        else mui_say(s_ui, "не хватает памяти", "out of memory");
+        const int known = wt_expr_parse(&s_expr, s_src.kind == WTS_WAV ? "sin(t)" : s_src.text);
+        if (!known) { (void)wt_expr_parse(&s_expr, "sin(t)"); say("формула с ошибкой", "the formula is wrong"); }
+        if (room(t, wt_expr_frames(&s_expr, WT_FRAMES))) ok = wt_table_expr(t, &s_expr, known && s_src.kind == WTS_PARTIALS, s_work, step, t) ? 1 : -1;
+        else say("не хватает памяти", "out of memory");
     }
     if (ok >= 0) s_need &= ~(1 << o);
     if (ok > 0) made(o, t);
@@ -384,12 +388,22 @@ static void sample_load(void)
     if (h >= 0) ag_close(h);
     s_ui->busy = 0;
 }
+static void tell(void) { s_ui->ghostof = NULL; if (s_word[0]) mui_say(s_ui, s_word[0], s_word[1]); s_word[0] = NULL; }
+static void maker_thread(void *arg)
+{
+    (void)arg;
+    while (s_maker) if (ag_sem_take(s_want, 100)) { make_table(s_making - 1); __sync_synchronize(); s_making = 0; }
+}
 /* those that are heard come first */
 static void make(void)
 {
-    if (!s_need || s_ui->wish) return;
+    if (!s_need || s_making) return;
     const int first = s_need & 1 && (s_s->p.v[WP_A_ON] || !(s_need & 2) || !s_s->p.v[WP_B_ON]) ? 0 : 1;
+    s_src = s_t.osc[first];
+    s_stop = 0;
+    if (s_maker) { s_making = first + 1; __sync_synchronize(); ag_sem_give(s_want); return; }
     make_table(first);
+    tell();
 }
 
 /* ---- wishes of the screen ------------------------------------------------- */
@@ -694,10 +708,14 @@ int ag_main(int argc, char **argv)
     s_midi = ag_dev_open("/dev/midi");
     if (s_midi < 0) s_midi = ag_dev_open("/dev/midivirt"); /* a system from before /dev/midi */
     s_ui->midi = s_midi >= 0;
-    ag_thread_t th = 0, mate = 0, wire = 0;
+    ag_thread_t th = 0, mate = 0, wire = 0, maker = 0;
     s_run = s_mate = 1;
     s_go = ag_sem_create(0, 1);
     if (s_go) mate = ag_thread_create(mate_thread, NULL, "mormate", 4 * 1024, 5, AG_THREAD_APP_CORE);
+    s_want = ag_sem_create(0, 1);
+    s_maker = 1;
+    if (s_want) maker = ag_thread_create(maker_thread, NULL, "mormake", 6 * 1024, 3, AG_THREAD_APP_CORE);
+    s_maker = maker != 0;
     s_s->rest = rest;
     if (mate) wt_pair(s_s, wake, NULL);
     s_live = 1;
@@ -708,11 +726,14 @@ int ag_main(int argc, char **argv)
 
     const uint32_t t0 = ag_millis();
     uint32_t       told = t0, looked = t0, changed = t0, sum = patch_sum(), kept_sum = sum;
-    s_step = 1;
+    int            making = 0;
     while (!s_quit) {
-        turn(s_ui->nd || s_need ? 0 : 6);
-        if (s_ui->wish || s_prog >= 0) wishes();
-        else if (s_need) { make(); if (!s_need) ag_printf("morph: %s, tables of %d and %d frames\n", s_t.name, s_s->table[0] ? s_s->table[0]->frames : 0, s_s->table[1] ? s_s->table[1]->frames : 0); }
+        turn(s_ui->nd || (s_need && !s_making) ? 0 : 6);
+        const int asked = s_ui->wish || s_prog >= 0;
+        if (s_making) { if (asked) { s_stop = 1; ag_delay(1); } }
+        else if (making) { making = 0; tell(); if (!s_need) ag_printf("morph: %s, tables of %d and %d frames\n", s_t.name, s_s->table[0] ? s_s->table[0]->frames : 0, s_s->table[1] ? s_s->table[1]->frames : 0); }
+        else if (asked) wishes();
+        else if (s_need) { making = 1; make(); }
         const uint32_t now = ag_millis();
         if (demo && !(s_need & 1)) phrase(now - t0);
         /* As it was left, for a board is switched off, not closed.  A write to flash
@@ -735,6 +756,8 @@ int ag_main(int argc, char **argv)
     ag_delay(60);
     if (patch_sum() != kept_sum && state_path() && sound_write(s_path) < 0) ag_printf("morph: C: is full - the sound was not kept\n");
 stop:
+    s_quit = 1; s_maker = 0;
+    if (maker) (void)ag_thread_join(maker, 3000);
     s_run = 0;
     if (th) (void)ag_thread_join(th, 2000);
     s_mate = 0; /* only now: the sound waits for what its helper has begun */

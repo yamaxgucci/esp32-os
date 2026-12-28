@@ -36,20 +36,39 @@ It uses the letters of MUSICGEN (`apps/musicgen/mg_font.c`).
 | sound | system | owns the engine; 256 frames a turn |
 | mate | application | half of the voices of every block |
 | MIDI | application | `/dev/midi`, or `/dev/midivirt` on an older system |
-| the first one | application | screen, fingers, files, tables |
+| maker | application | tables; below all the others, or a heavy sound broke off for 40 ms while one was made |
+| the first one | application | screen, fingers, files |
 
 A key goes to the sound thread through a ring, one for each side that plays, so
 there are no locks and no atomics (on the S3 those do not work in external
 memory).  Numbers of a patch are simply written; the engine reads each once a
-block.  A table is made in a third buffer while the old one still sounds, two
-frames at a time with a look at the fingers in between, and is then exchanged.
+block.  A table is made in a third buffer while the old one still sounds, and is then
+exchanged; whatever the person asks for meanwhile stops the making.
 
 When a turn takes too long the number of voices is brought down until it fits,
 and goes up again by one at a time.
 
+## What it costs
+
+ESP32-S3 at 240 MHz, 44.1 kHz, `morph bench` on the S3-CAM board (28 December
+2026): percent of **one** core.  The program has two, less the screen.
+
+| | nothing sounds | each voice | voices in 85 % of one core |
+|---|---|---|---|
+| a table, no filter | 6.5 | 3.7 | 21 |
+| a table and a filter | 6.4 | 5.5 | 14 |
+| two tables, two filters | 6.4 | 8.8 | 8 |
+| 7 wide, a filter | 6.5 | 10.7 | 7 |
+| two, each 7 wide | 6.5 | 15.5 | 5 |
+| factory sounds | 6.5 - 33 | 3.7 - 21.7 | |
+
+The effects are most of "nothing sounds".
+
 ## Memory
 
 3 MB of external memory: up to three tables of 16.4 KB a frame, a recording of
-up to 512K samples, delays of the effects.  Of internal memory: the engine and
-up to 2 x 48 KB for the frames that sound now, leaving 40 KB to others.  It
+up to 512K samples, delays of the effects.  Of internal memory: the engine (46 KB),
+stacks of the threads (19 KB) and up to 2 x 48 KB for the frames that sound now,
+as long as 40 KB are free before the threads start.  On the S3-CAM without a
+radio 23 KB stay free while it plays.  It
 works with none of it, slower.  A board without external memory cannot run it.
