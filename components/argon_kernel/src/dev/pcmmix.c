@@ -84,6 +84,8 @@ typedef struct {
     uint64_t         bytes_out;
     uint64_t         bytes_drop_nosink;
     uint32_t         underrun_events;
+    int64_t          dry_us;   /* when the sink runs dry, as far as is known here */
+    int64_t          deep_us;  /* how much it takes: known since it first made us wait */
     int              nosink_said; /* so a silence is reported once, not per period */
     int16_t         *mix_scratch; /* PCMMIX_PERIOD * 2, heap */
 } pcmmix_state_t;
@@ -390,6 +392,7 @@ static ag_err_t ensure_sink(pcmmix_state_t *st)
     }
     st->sink = want;
     st->sink_held = 1;
+    st->dry_us = st->deep_us = 0;
     {
         size_t i = 0;
         while (want->name[i] && i + 1u < sizeof(st->sink_name)) {
@@ -515,7 +518,18 @@ static void mix_one_period(pcmmix_state_t *st)
         }
         st->nosink_said = 0;
     }
+    const int64_t period_us = PCMMIX_PERIOD * 1000000ll / (int64_t)st->mix_fmt.rate;
+    const int64_t before = ag_port_us();
     n = ag_dev_write(st->sink, st->mix_scratch, period_bytes, 0);
+    const int64_t after = ag_port_us();
+    st->dry_us = (st->dry_us > before ? st->dry_us : before) + period_us;
+    if (after - before > period_us / 4) {
+        /* It made us wait, so it is full: two clocks that differ are set by that. */
+        if (st->dry_us - after > st->deep_us) {
+            st->deep_us = st->dry_us - after;
+        }
+        st->dry_us = after + st->deep_us;
+    }
     if (n > 0) {
         st->bytes_out += (uint64_t)n;
     } else {
@@ -552,7 +566,7 @@ static void mix_drain(pcmmix_state_t *st)
                 n++;
             }
         }
-        if (ag_mix_gate(have, quiet, n, period_us) != AG_MIX_GO) {
+        if (ag_mix_gate(have, quiet, n, period_us, st->dry_us - ag_port_us()) != AG_MIX_GO) {
             break;
         }
         mix_one_period(st);

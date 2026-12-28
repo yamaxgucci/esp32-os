@@ -93,6 +93,8 @@ static const int k_mark[PROGS] = { 1, 10, 100, 1000 };
 static struct { int cap; int64_t empty; int refuses; long out, dry; long heard[PROGS]; int began; } s_k;
 static ag_device_t s_sink;
 static const uint32_t k_rate = 44100;
+static uint32_t s_sinkrate = 44100; /* its clock is its own, never quite the programs' */
+static long s_alone;                 /* periods with one program in them */
 
 static int32_t sink_write(const int16_t *p, size_t len)
 {
@@ -100,9 +102,10 @@ static int32_t sink_write(const int16_t *p, size_t len)
     if (s_k.refuses) { return -AG_EIO; }
     if (s_k.empty < s_now) { s_k.dry += s_k.began; s_k.empty = s_now; }
     s_k.began = 1;
-    const int64_t over = s_k.empty - s_now + (n - s_k.cap) * 1000000ll / k_rate;
+    const int64_t over = s_k.empty - s_now + (n - s_k.cap) * 1000000ll / s_sinkrate;
     if (over > 0) { sleep_us(over); }
-    s_k.empty += n * 1000000ll / k_rate;
+    s_k.empty += n * 1000000ll / s_sinkrate;
+    s_alone += s_now > 1500000 && n > 0 && (p[0] == 1 || p[0] == 10);
     s_k.out += n;
     for (long i = 0; i < n; i++) { for (int k = 0; k < PROGS; k++) { s_k.heard[k] += p[2 * i] / k_mark[k] % 10 != 0; } }
     return (int32_t)len;
@@ -185,6 +188,7 @@ static void run(const char *name, int n, int sink, int ms)
 {
     memset(&s_k, 0, sizeof s_k);
     s_k.cap = sink;
+    s_alone = 0;
     AG_CHECK_INT(ag_pcmmix_init(), AG_OK);
     s_now = 1000000; s_until = s_now + ms * 1000ll;
     const int64_t t0 = s_now;
@@ -236,6 +240,19 @@ int main(void)
         AG_CHECK(s_p[1].wrote < (long)k_rate * 53 / 10);
         s_p[0] = TONE; s_p[1] = TONE; run("no clock + no clock", 2, c, 5000); whole(0, 4096); whole(1, 4096); AG_CHECK_INT(s_k.dry, 0);
         s_p[0] = QUILT; s_p[1] = PCMPLAY; s_p[2] = TONE; run("all three", 3, c, 5000); whole(0, 1300); whole(1, 4096); whole(2, 4096); AG_CHECK(s_k.dry <= 1);
+
+        /* a converter faster and slower than the programs' clock: together all the same */
+        for (int d = -200; d <= 200; d += 400) {
+            s_sinkrate = (uint32_t)(44100 + d);
+            s_p[0] = QUILT; s_p[1] = MORPH; run(d < 0 ? "music + music, a slow converter" : "music + music, a fast converter", 2, c, 10000); whole(0, 2600); whole(1, 2600);
+            AG_CHECK(s_alone <= 40); /* of 1700 */
+            if (d < 0) { AG_CHECK(s_k.dry <= 1); } /* the fast one asks for more than anybody makes */
+        }
+        s_sinkrate = 44100;
+
+        /* one that cannot keep up (7 ms of work for 5.8 ms of sound) spoils its own sound and nobody else's */
+        s_p[0] = QUILT; s_p[1] = P(.piece = 256, .lead = 23, .work = 7000); run("music + a slow one", 2, c, 5000); whole(0, 1300); AG_CHECK(s_k.dry <= 2); AG_CHECK(s_k.out > (long)k_rate * 49 / 10); AG_CHECK(s_p[0].late < 12000); AG_CHECK(s_k.heard[1] > (long)k_rate * 39 / 10);
+        s_p[0] = PCMPLAY; s_p[1] = P(.piece = 256, .lead = 23, .work = 7000); run("a player + a slow one", 2, c, 5000); whole(0, 4096); AG_CHECK(s_k.dry <= 2); AG_CHECK(s_k.out > (long)k_rate * 49 / 10); AG_CHECK(s_k.heard[1] > (long)k_rate * 39 / 10);
 
         /* short ones beside the music: heard whole though they close at once, and the music does not stumble */
         s_p[0] = QUILT; s_p[1] = P(.piece = 512, .lead = -1, .from = 1003, .pieces = 4); run("music + a beep of 46 ms", 2, c, 3000); whole(0, 1300); whole(1, 0); AG_CHECK_INT(s_k.dry, 0);

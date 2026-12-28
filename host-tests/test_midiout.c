@@ -262,7 +262,7 @@ static void mixer(void)
                 for (;;) {
                     int64_t q[3];
                     for (int j = 0; j < k[c].n; j++) { q[j] = t - wrote[j]; }
-                    if (ag_mix_gate(have, q, (uint32_t)k[c].n, per) != AG_MIX_GO) { break; }
+                    if (ag_mix_gate(have, q, (uint32_t)k[c].n, per, sink - t) != AG_MIX_GO) { break; }
                     int with = 0;
                     for (int j = 0; j < k[c].n; j++) { if (have[j]) { have[j]--; with++; } }
                     out++;
