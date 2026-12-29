@@ -632,7 +632,7 @@ static bool proc_is_loading(ag_pid_t pid)
            st == AG_PS_LOADING;
 }
 
-static ag_err_t focus(int slot)
+ag_err_t ag_session_focus(int slot)
 {
     if (slot != AG_SESSION_SYSTEM && !is_user_slot(slot)) {
         return -AG_EINVAL;
@@ -726,16 +726,6 @@ static ag_err_t focus(int slot)
     ag_log(AG_LOG_INFO, "session", "focus %d -> %d (pid %u)", prev_slot, slot,
            (unsigned)next_pid);
     return AG_OK;
-}
-
-/* A picture given back is copied and sent whole, and it is the console's task,
- * above every program, that a hotkey brings here. */
-ag_err_t ag_session_focus(int slot)
-{
-    ag_console_painting(true);
-    const ag_err_t err = focus(slot);
-    ag_console_painting(false);
-    return err;
 }
 
 bool ag_session_enter_system(void)

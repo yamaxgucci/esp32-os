@@ -22,6 +22,7 @@
 #include <argon/budget.h>
 #include <argon/console.h>
 #include <argon/journal.h>
+#include <argon/kernel.h>
 #include <argon/keys.h>
 #include <argon/log.h>
 #include <argon/port/flash.h>
@@ -372,6 +373,67 @@ void ag_supervisor_poke_isr(void)
     }
 }
 
+/*
+ * A change of slot, asked for by a hotkey.
+ *
+ * On a task of its own (29 Dec 2026).  The pictures of both slots are copied and
+ * the whole panel is sent: 32 ms, and done from here, above everything, it was
+ * 32 ms without sound - every hole Maxim heard on changing slots, found by
+ * noting who had each core every millisecond.  So it is done where the console
+ * paints, and like the console it is put above everybody if it is not let work.
+ * One at a time; what is asked meanwhile is done after.
+ */
+static ag_port_task_t   s_switch;
+static volatile int64_t s_switch_us; /* since when; 0 nobody is at it */
+
+static void switch_now(void)
+{
+    if (s_stop_request) {
+        s_stop_request = false;
+        if (ag_session_enter_system()) {
+            s_stops++;
+        }
+    }
+    if (s_alt_tab_request) {
+        s_alt_tab_request = false;
+        (void)ag_session_alt_tab();
+    }
+    const int slot = s_focus_slot_request;
+    if (slot >= 0) {
+        s_focus_slot_request = -1;
+        (void)ag_session_focus(slot);
+    }
+}
+static void switch_task(void *arg)
+{
+    (void)arg;
+    switch_now();
+    s_switch_us = 0; /* on the supervisor's core and below it: it sees me here or gone */
+    if (s_task != NULL) {
+        ag_port_notify_give(s_task);
+    }
+    ag_port_task_delete(NULL);
+}
+static void switch_service(void)
+{
+    const int64_t since = s_switch_us;
+    if (since != 0) {
+        if (ag_port_us() - since > AG_CON_PAINT_MS * 1000) {
+            ag_port_task_prio_set(s_switch, AG_CON_PRIO);
+        }
+        return;
+    }
+    if (!s_stop_request && !s_alt_tab_request && s_focus_slot_request < 0) {
+        return;
+    }
+    s_switch_us = ag_port_us();
+    if (!ag_port_task_create(switch_task, "ag_switch", AG_SUP_STACK, NULL,
+                             AG_CON_PRIO_PAINT, 0, 0, &s_switch)) {
+        switch_now(); /* no memory for a stack: from here, as it was */
+        s_switch_us = 0;
+    }
+}
+
 static void supervisor_task(void *arg)
 {
     (void)arg;
@@ -416,23 +478,8 @@ static void supervisor_task(void *arg)
             s_explain_stop = false;
             explain_how_to_stop();
         }
-        if (s_stop_request) {
-            s_stop_request = false;
-            if (ag_session_enter_system()) {
-                s_stops++;
-            }
-        }
-        if (s_alt_tab_request) {
-            s_alt_tab_request = false;
-            (void)ag_session_alt_tab();
-        }
-        {
-            const int slot = s_focus_slot_request;
-            if (slot >= 0) {
-                s_focus_slot_request = -1;
-                (void)ag_session_focus(slot);
-            }
-        }
+        ag_console_paint_watch();
+        switch_service();
         /*
          * A process that asked to be ended from inside itself - a thread that
          * faulted, say.  Its crash record is already written; what is left is the

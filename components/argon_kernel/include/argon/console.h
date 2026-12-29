@@ -251,10 +251,20 @@ void ag_console_flush_input(void);
 /*
  * The console's own task reads the keys above every program and must not PAINT
  * there: a whole screen is tens of milliseconds of a core that somebody makes
- * sound on.  `low` around the painting, false after it; for any other task it
- * does nothing.  Not nested.
+ * sound on.  AG_CON_PRIO_PAINT is under them all, where one that makes much
+ * sound is put too (budget.h).
+ *
+ * But a program that never sleeps would then keep the screen still and the keys
+ * unread, the ones that stop it among them.  So whoever paints for longer than
+ * AG_CON_PAINT_MS is put back above everybody: ag_console_paint_watch, from the
+ * supervisor, on the core the console lives on.
  */
-void ag_console_painting(bool low);
+#define AG_CON_PRIO       10u
+/* On a board with one core beside the programs: there it is the only place, and
+ * one that never sleeps is ordinary. */
+#define AG_CON_PRIO_PAINT (ag_sysinfo()->app_core != 0 ? 3u : 5u)
+#define AG_CON_PAINT_MS   250
+void ag_console_paint_watch(void);
 
 /*
  * The modifiers of the last key seen.  A terminal reports them with the key and

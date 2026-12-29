@@ -443,16 +443,22 @@ static void sink_to_transport(void *ctx, const char *data, size_t len)
 }
 
 /* Caller holds the lock. */
-/* Reading above the programs; painting below them, and below AG_BUDGET_FAIR_LOW
- * too, where a program that makes much sound is put.  Beside them where there is
- * one core and a program that never sleeps would keep the screen still. */
-#define AG_CON_PRIO       10u
-#define AG_CON_PRIO_PAINT (ag_sysinfo()->app_core != 0 ? 3u : 5u)
-
-void ag_console_painting(bool low)
+static volatile int64_t s_paint_us; /* since when the console's task is low; 0 it is not */
+static void painting(bool low) /* the console's task alone */
 {
-    if (s_task != NULL && ag_port_task_self() == s_task) {
-        ag_port_task_prio_set(s_task, low ? AG_CON_PRIO_PAINT : AG_CON_PRIO);
+    if (low) {
+        s_paint_us = ag_port_us();
+        ag_port_task_prio_set(NULL, AG_CON_PRIO_PAINT);
+    } else {
+        ag_port_task_prio_set(NULL, AG_CON_PRIO);
+        s_paint_us = 0;
+    }
+}
+void ag_console_paint_watch(void)
+{
+    const int64_t since = s_paint_us;
+    if (s_task != NULL && since != 0 && ag_port_us() - since > AG_CON_PAINT_MS * 1000) {
+        ag_port_task_prio_set(s_task, AG_CON_PRIO);
     }
 }
 
@@ -1101,11 +1107,11 @@ static void console_task(void *arg)
          * Unconditional: a flush with nothing pending emits nothing, and the
          * cursor can move without any cell changing.
          */
-        ag_console_painting(true);
+        painting(true);
         ag_console_lock();
         render_all();
         ag_console_unlock();
-        ag_console_painting(false);
+        painting(false);
 
         ag_port_task_delay(ag_port_ms_to_ticks(AG_CON_TICK_MS));
 
