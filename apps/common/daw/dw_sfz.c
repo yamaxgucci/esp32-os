@@ -3,7 +3,7 @@
  * which keys: <global>, <group> and <region>, default_path, and the words
  * below.  Others are stepped over.  A #include is not followed.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw.h"
 #include <string.h>

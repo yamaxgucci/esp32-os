@@ -6,7 +6,7 @@
  *   render sounds OUT.WAV            a phrase with every factory sound
  *   render demo=0 save=SONG.QLT | save=SONG.MID
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw.h"
 #include <stdio.h>

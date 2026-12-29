@@ -16,7 +16,7 @@
  * and they talk through rings: dw_send (to the sound), dw_midi_get and
  * dw_rec_get (from it).
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef DW_H
 #define DW_H

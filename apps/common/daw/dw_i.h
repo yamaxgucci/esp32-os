@@ -1,5 +1,5 @@
 /* QUILT's engine - what dw_voice.c, in fast memory, does for dw_play.c.
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0 */
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef DW_I_H
 #define DW_I_H
 #include "dw.h"

@@ -2,7 +2,7 @@
  * QUILT's engine - a track's sound: its voices, its audio, its effect.  One
  * thread takes a whole track; nothing of a track is touched by two.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw_i.h"
 #include "dw_math.h"

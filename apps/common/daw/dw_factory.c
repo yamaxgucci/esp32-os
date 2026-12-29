@@ -2,7 +2,7 @@
  * QUILT's engine - the sounds a track may begin with.  Each is what differs
  * from the plain track: pairs of a knob and its place.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw.h"
 #include <string.h>

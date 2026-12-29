@@ -5,7 +5,7 @@
  * one of ten times the size in ordinary memory cost another program on this
  * chip a third of a core.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw_i.h"
 #include "dw_math.h"

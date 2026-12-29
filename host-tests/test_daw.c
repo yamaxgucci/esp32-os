@@ -3,7 +3,7 @@
  * back, whether anything clicks or goes over, and what a slow card does.
  * Built twice, the second time in the sizes of a chip without external memory.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include <math.h>
 #include <stdlib.h>

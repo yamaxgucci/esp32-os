@@ -5,7 +5,7 @@
  * that is the instruction recip0.s, which QEMU does not have.  A quotient is a
  * product with dw_rcp().  host-tests/test_daw.c holds these to their errors.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef DW_MATH_H
 #define DW_MATH_H

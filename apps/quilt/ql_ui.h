@@ -11,7 +11,7 @@
  * It edits the song itself (dw_song.c) between lock and unlock, and tells the
  * sound through the engine's first ring: it lives on the owner's thread.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef QL_UI_H
 #define QL_UI_H

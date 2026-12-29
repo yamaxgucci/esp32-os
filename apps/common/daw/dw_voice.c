@@ -2,7 +2,7 @@
  * QUILT's engine - the inner loops: what runs once a frame of every voice.
  * Apart from the rest because this file goes into fast instruction memory.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw.h"
 #include "dw_math.h"

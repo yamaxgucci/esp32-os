@@ -5,7 +5,7 @@
  * A line is a string, a sixteenth a letter: 0-9 a-z semitones above the root,
  * '-' the note before goes on, '.' nothing.  A drum's: o x X, soft to loud.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw.h"
 #include "dw_math.h"

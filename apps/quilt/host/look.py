@@ -2,7 +2,7 @@
 """Numbers of a WAV that render.c made: loudness, peaks, steps that click, DC.
 
     look.py FILE.WAV [seconds a line]
-Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 import sys
 import wave

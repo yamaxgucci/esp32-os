@@ -1,7 +1,7 @@
 /*
  * QUILT's engine - WAV files, read a piece at a time as 16 bits.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw.h"
 #include <string.h>

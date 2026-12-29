@@ -4,7 +4,7 @@
     check.py shots PORT           walk through the program with the mouse, a picture of every page
     check.py PART LOG DIR OTHER   what the console and the card say of a part that has run
 
-Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 import array
 import json

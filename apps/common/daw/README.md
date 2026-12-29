@@ -15,5 +15,5 @@ and `apps/quilt/host/render.c`.
 | `dw_make.c`, `dw_factory.c`, `dw_demo.c` | recordings calculated in place, sounds, three songs |
 | `dw_wav.c`, `dw_sfz.c`, `dw_smf.c`, `dw_file.c` | WAV, .SFZ, .MID, .QLT |
 
-Written from nothing for ArgonOS, Apache-2.0. Nothing here is taken from
-`apps/common/musicgen`, whose synthesizer has another licence.
+Written from nothing for ArgonOS, PolyForm Noncommercial 1.0.0 (`LICENSE`). Nothing here is taken from
+`apps/common/musicgen`, whose synthesizer is another one.

@@ -7,7 +7,7 @@
  * partial is moved to the nearest frequency that is, and its loudness stands
  * still from where the loop begins.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "dw.h"
 #include "dw_math.h"

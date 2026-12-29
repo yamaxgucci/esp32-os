@@ -7,7 +7,7 @@
  *   shot FOLDER [en] [WxH]     PPM pictures; words that do not fit are named
  *   shot fuzz N [WxH]          N random touches; it must neither fall nor paint outside
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include <stdio.h>
 #include <stdlib.h>
