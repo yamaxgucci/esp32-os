@@ -532,7 +532,10 @@ static int program(int argc, char **argv)
 #else
     pno_hall *hall = ag_malloc(sizeof *hall);
 #endif
-    pno_pad  *pad = get(sizeof *pad); /* the piano plays without it when there is no room */
+    /* its tables are read all the time, a few bytes here and there; the piano plays without it when there is no room */
+    ag_meminfo(&have);
+    pno_pad  *pad = fast && have.fast_free > sizeof *pad + SPARE ? ag_malloc_caps(sizeof *pad, AG_MEM_FAST) : NULL;
+    if (!pad) pad = get(sizeof *pad);
     int code = 1;
     s_ui = get(sizeof *s_ui);
     if (!s_p || !t || !m || !c || !s_ui) { ag_printf("piano: not enough memory: %u + %u + %u + %u bytes are wanted\n", (unsigned)sizeof *s_p, (unsigned)(sizeof *t * TONES), (unsigned)((sizeof *m + sizeof *c) * MODES), (unsigned)sizeof *s_ui); goto free_all; }
