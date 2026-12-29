@@ -339,7 +339,7 @@ bool ag_port_flash_mirror(const char *label)
 
 bool ag_port_flash_mirrored(void) { return s_mirror != NULL; }
 
-static const uint8_t         *s_map;
+static const uint8_t *volatile s_map; /* taken once a read: map_check may put it out */
 static const esp_partition_t *s_map_part;
 
 bool ag_port_flash_map(const char *label)
@@ -461,9 +461,10 @@ uint32_t ag_port_flash_mirror_reads(uint32_t *bytes)
 static bool mirror_read(const esp_partition_t *part, size_t off, void *dst,
                         size_t size)
 {
-    if (s_mirror == NULL && s_map != NULL && part == s_map_part &&
+    const uint8_t *const map = s_map;
+    if (s_mirror == NULL && map != NULL && part == s_map_part &&
         off <= part->size && size <= part->size - off) {
-        memcpy(dst, s_map + off, size);
+        memcpy(dst, map + off, size);
         return true;
     }
     if (s_mirror == NULL || part != s_mirror_part) {
@@ -476,6 +477,33 @@ static bool mirror_read(const esp_partition_t *part, size_t off, void *dst,
     s_mirror_reads++;
     s_mirror_bytes += (uint32_t)size;
     return true;
+}
+
+/*
+ * What was written, or erased (src NULL), is looked at where the partition is
+ * mapped.  ESP-IDF has the cache forget what a write changed; the emulator's
+ * cache kept the old, littlefs took every block for a bad one, and C: was full
+ * with one file on it (QEMU, 29 Dec 2026).  Where that is so the chip is asked
+ * from then on, as before there was a mapping.  A bit that was written nought
+ * and still reads one is old; the other way round it was nought before.
+ */
+static void map_check(const esp_partition_t *part, size_t off,
+                      const void *src, size_t size)
+{
+    if (s_map == NULL || part != s_map_part || off > part->size ||
+        size > part->size - off) {
+        return;
+    }
+    const volatile uint8_t *const at = s_map + off;
+    const uint8_t                *b = src;
+    for (size_t i = 0; i < size; i++) {
+        if (b != NULL ? (at[i] & (uint8_t)~b[i]) != 0u : at[i] != 0xFFu) {
+            s_map = NULL; /* stays mapped: somebody may be reading there */
+            ESP_LOGW("flash", "%s: the cache shows what was there before the "
+                     "write; reads go to the chip", part->label);
+            return;
+        }
+    }
 }
 
 /* A write goes to both, so that they cannot drift apart. */
@@ -602,6 +630,7 @@ esp_err_t __wrap_esp_partition_write(const esp_partition_t *partition,
                                    .off = dst_offset, .src = src,
                                    .size = size});
     if (err == ESP_OK) {
+        map_check(partition, dst_offset, src, size);
         mirror_wrote(partition, dst_offset, src, size);
     }
     return err;
@@ -644,6 +673,7 @@ esp_err_t __wrap_esp_partition_write_raw(const esp_partition_t *partition,
                                    .off = dst_offset, .src = src,
                                    .size = size});
     if (err == ESP_OK) {
+        map_check(partition, dst_offset, src, size);
         mirror_wrote(partition, dst_offset, src, size);
     }
     return err;
@@ -665,6 +695,7 @@ esp_err_t __wrap_esp_partition_erase_range(const esp_partition_t *partition,
             : handed_over(&(req_t){.op = OP_ERASE, .part = partition,
                                    .off = offset, .size = size});
     if (err == ESP_OK) {
+        map_check(partition, offset, NULL, size);
         mirror_erased(partition, offset, size);
     }
     return err;
