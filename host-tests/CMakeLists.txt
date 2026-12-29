@@ -591,6 +591,11 @@ foreach(pno_which "pno_tests;piano.pno" "pno_small_tests;piano32.pno")
 endforeach()
 target_compile_definitions(pno_small_tests PRIVATE PNO_SMALL)
 
+# What a program keeps ready in the mixer: spent it is made anew, too much runs out.
+add_executable(pcm_stock_tests test_pcm_stock.c)
+target_compile_options(pcm_stock_tests PRIVATE ${ARGON_WARNINGS} -O2)
+add_test(NAME pcm_stock COMMAND pcm_stock_tests)
+
 # A USB MIDI keyboard's life in the port, on a scripted host library
 # (usb_stub/): the file that ships, #included.
 add_executable(usbmidi_tests

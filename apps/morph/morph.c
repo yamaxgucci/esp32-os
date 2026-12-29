@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "ag_pcm.h"
+#include "ag_pcm_stock.h"
 #include "morph_ui.h"
 #include "wt_math.h"
 
@@ -147,10 +148,13 @@ static void loudest(void)
     const uint32_t p = (uint32_t)k * 100 / 32767;
     if (p > s_heard) s_heard = p;
 }
+static ag_pcm_stock_t s_stock;
+static volatile uint32_t s_low = ~0u, s_high; /* frames the mixer held of ours, the least and the most */
 /* What is late is made up out of what the output holds.  Voices go only when
  * that is being spent and it is still getting later, and come back by one. */
 static void sound_turn(void)
 {
+    const int32_t   ahead = s_ahead * (int32_t)s_turn;
     static int      calm, mean, turns;
     static int      since = 9999, hold = 100; /* turns since the saws came back, and how long they are to wait */
     static int32_t  owed;           /* how late it was when that was last looked at */
@@ -190,6 +194,7 @@ static void sound_turn(void)
     } else if (behind < (int32_t)s_turn && mean < 80 * 16 && s_limit < WT_POLY && calm > (mean < 70 * 16 ? 12 : 80)) { s_s->limit = ++s_limit; calm = 0; }
     else if (s_s->thin < WT_UNI && behind < (int32_t)s_turn && mean < 74 * 16 && --hold < 0) { s_s->thin = s_s->thin < 5 ? 5 : WT_UNI; since = 0; hold = 100; }
     if (since < 9999) since++;
+    const int       known = ag_pcm_stock_before(&s_out, &s_stock);
     const ag_time_t w = ag_micros();
     (void)ag_pcm_write(&s_out, s_pcm, CHUNK);
     const uint32_t sent = (uint32_t)(ag_micros() - w);
@@ -197,14 +202,19 @@ static void sound_turn(void)
     mean += ((int)((us + (sent < give ? sent : give)) * 1600u / s_turn) - mean) / 3;
     s_sends = sent > s_sends ? sent : s_sends;
     s_turns++;
-    if (sent > give + s_turn / 2 && ag_micros() > s_out.next_due) s_out.next_due = ag_micros(); /* it had to wait: the output is full */
+    /* It had to wait because the output is full, or because another program was
+     * at it: then nothing is ready, and to forgive the time would leave it so. */
+    const int full = ag_pcm_stock_after(&s_out, &s_stock, ahead);
+    if (full >= 0) { if (s_stock.left < s_low) s_low = s_stock.left; if (s_stock.left > s_high) s_high = s_stock.left; }
+    if ((full >= 0 ? full : sent > give + s_turn / 2) && ag_micros() > s_out.next_due) s_out.next_due = ag_micros();
     /* All that was kept ready is spent and more: this sound is broken already.
      * The core is shared with the thread that feeds the screen, so it is let
      * in, and what is lost is not run after. */
-    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; }
+    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); if (known) s_stock.owe = ahead; return; }
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
     if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
+    ag_pcm_stock_pace(&s_out, &s_stock, ahead, behind != 0);
 }
 static volatile uint32_t s_left[2]; /* of the stacks: never used */
 static void sound_thread(void *arg)
@@ -917,8 +927,8 @@ static int program(int argc, char **argv)
         if (log && now - told > (uint32_t)log * 1000u) {
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - had) * CHUNK * 100000u / s_rate / (now - told));
             had = n; told = now;
-            ag_printf("morph: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, voices %d of %d, loudest %u%%, frames copied %u, not had %u, saws %d\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_s->sounding, s_limit, (unsigned)s_heard, (unsigned)(s_s->lane[0].cache.copies + s_s->lane[1].cache.copies), (unsigned)(s_s->lane[0].cache.misses + s_s->lane[1].cache.misses), s_s->thin);
-            s_worst = s_deepest = s_heard = s_sends = 0;
+            ag_printf("morph: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, voices %d of %d, loudest %u%%, frames copied %u, not had %u, saws %d, holes %u, in the mixer %u-%u ms\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_s->sounding, s_limit, (unsigned)s_heard, (unsigned)(s_s->lane[0].cache.copies + s_s->lane[1].cache.copies), (unsigned)(s_s->lane[0].cache.misses + s_s->lane[1].cache.misses), s_s->thin, (unsigned)s_stock.holes, (unsigned)(s_low > s_high ? 0 : s_low * 1000 / s_rate), (unsigned)(s_high * 1000 / s_rate));
+            s_worst = s_deepest = s_heard = s_sends = 0; s_low = ~0u; s_high = 0;
 #ifdef WT_SMALL
             unsigned kb = 64; /* tried, not asked: see room() */
             for (void *q; kb; kb--) if ((q = get(kb * 1024u)) != NULL) { ag_free(q); break; }
