@@ -249,6 +249,14 @@ void ag_console_restore_tty(void);
 void ag_console_flush_input(void);
 
 /*
+ * The console's own task reads the keys above every program and must not PAINT
+ * there: a whole screen is tens of milliseconds of a core that somebody makes
+ * sound on.  `low` around the painting, false after it; for any other task it
+ * does nothing.  Not nested.
+ */
+void ag_console_painting(bool low);
+
+/*
  * The modifiers of the last key seen.  A terminal reports them with the key and
  * says nothing in between, so this is "what was held when something was last
  * pressed" rather than "what is held now" - the second question has no answer

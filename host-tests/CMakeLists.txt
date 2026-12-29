@@ -599,6 +599,19 @@ if(NOT MSVC)
 endif()
 add_test(NAME pcmmix_tests COMMAND pcmmix_tests)
 
+# The console's text panel: which lock is held while a driver draws.
+add_executable(textpanel_tests test_textpanel.c
+    "${ARGON_ROOT}/components/argon_kernel/src/console/screen.c")
+target_include_directories(textpanel_tests BEFORE PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/pcm_stub")
+target_include_directories(textpanel_tests PRIVATE
+    "${ARGON_ROOT}/components/argon_kernel/src"
+    ${ARGON_INCLUDES})
+if(NOT MSVC)
+    target_compile_options(textpanel_tests PRIVATE -std=gnu11 -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME textpanel_tests COMMAND textpanel_tests)
+
 # QUILT's engine, twice: as it is, and in the sizes of a chip without external
 # memory (the same files with another #define).
 file(GLOB ARGON_DAW "${ARGON_ROOT}/apps/common/daw/*.c")

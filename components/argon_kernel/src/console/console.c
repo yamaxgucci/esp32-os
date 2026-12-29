@@ -5,6 +5,7 @@
  */
 #include "core/sysconfig.h"
 #include <argon/cfg.h>
+#include <argon/kernel.h>
 #include <argon/proc.h>
 #include <argon/console.h>
 #include <argon/input.h>
@@ -442,6 +443,18 @@ static void sink_to_transport(void *ctx, const char *data, size_t len)
 }
 
 /* Caller holds the lock. */
+/* Reading above the programs; painting below them, or beside them where there
+ * is one core and a program that never sleeps would keep the screen still. */
+#define AG_CON_PRIO       10u
+#define AG_CON_PRIO_PAINT (ag_sysinfo()->app_core != 0 ? 4u : 5u)
+
+void ag_console_painting(bool low)
+{
+    if (s_task != NULL && ag_port_task_self() == s_task) {
+        ag_port_task_prio_set(s_task, low ? AG_CON_PRIO_PAINT : AG_CON_PRIO);
+    }
+}
+
 static void render_all(void)
 {
     for (int i = 0; i < AG_CON_MAX_ENDPOINTS; i++) {
@@ -1087,9 +1100,11 @@ static void console_task(void *arg)
          * Unconditional: a flush with nothing pending emits nothing, and the
          * cursor can move without any cell changing.
          */
+        ag_console_painting(true);
         ag_console_lock();
         render_all();
         ag_console_unlock();
+        ag_console_painting(false);
 
         ag_port_task_delay(ag_port_ms_to_ticks(AG_CON_TICK_MS));
 
@@ -1143,7 +1158,7 @@ ag_err_t ag_console_init(uint16_t cols, uint16_t rows)
      */
     const size_t stack =
         ag_cfg_bytes(ag_sysconfig(), "stacks.console", AG_CON_STACK);
-    if (!ag_place_task("console", console_task, "ag_con", stack, NULL, 10, 0,
+    if (!ag_place_task("console", console_task, "ag_con", stack, NULL, AG_CON_PRIO, 0,
                        (void **)&s_task, &s_task_kind)) {
         s_ready = false;
         ag_place_free("console", mem);
@@ -1217,7 +1232,7 @@ void ag_console_place(void)
         ag_log(AG_LOG_WARN, "console", "the painter did not stop; it stays");
         return;
     }
-    if (ag_place_task("console", console_task, "ag_con", stack, NULL, 10, 0,
+    if (ag_place_task("console", console_task, "ag_con", stack, NULL, AG_CON_PRIO, 0,
                       (void **)&s_task, &s_task_kind)) {
         s_task_bytes = (uint32_t)stack;
         return;
@@ -1228,7 +1243,7 @@ void ag_console_place(void)
      * journal says why.
      */
     if (resize && ag_place_task("console", console_task, "ag_con",
-                                s_task_bytes, NULL, 10, 0, (void **)&s_task,
+                                s_task_bytes, NULL, AG_CON_PRIO, 0, (void **)&s_task,
                                 &s_task_kind)) {
         ag_log(AG_LOG_WARN, "console",
                "no room for %u bytes of stack; the old size stays",

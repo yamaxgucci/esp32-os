@@ -354,10 +354,14 @@ static bool drop_module(module_t *m)
         ag_port_task_delay(ag_port_ms_to_ticks(5));
     }
 
+    /* The console paints its panel under the blit lock alone (textpanel.c), so
+     * this waits a repaint out; in that order, as there. */
+    ag_dev_blit_hold();
     ag_dev_lock_hold();
     ag_loader_unload(&m->app);
     memset(m, 0, sizeof(*m));
     ag_dev_lock_release();
+    ag_dev_blit_release();
     return true;
 }
 
