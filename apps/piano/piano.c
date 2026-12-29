@@ -31,6 +31,7 @@
 
 #include "ag_pcm.h"
 #include "ag_pcm_stock.h"
+#include "ag_mixwait.h"
 #include "piano_ui.h"
 #include "pno.h"
 #include "wt_math.h"
@@ -66,11 +67,12 @@ static char      s_sink[AG_PATH_MAX];
 static uint32_t  s_rate = RATE, s_turn;
 static int       s_chunk, s_ahead, s_screen, s_quit, s_blind, s_least; /* s_least: how much is left out, 0 nothing .. 7 */
 static volatile int s_run, s_live, s_load, s_soft;
-static ag_pcm_stock_t s_stock;
 static volatile uint32_t s_low = ~0u, s_high; /* frames the mixer held of ours, the least and the most */
 static volatile uint32_t s_worst, s_deepest, s_heard, s_turns, s_sends, s_left;
 static ag_gfxinfo_t s_info;
 static ag_handle_t  s_midi = -1;
+
+static ag_pcm_stock_t s_stock;
 
 /* ---- what is played ------------------------------------------------------ */
 
@@ -83,27 +85,62 @@ static float touch(int v) /* the knob bends the way from key to blow: light keys
     const float bend = wt_exp2((float)(50 - s_ui->knob[PK_TOUCH]) * (1.0f / 50));
     return 127 * wt_exp2(bend * wt_log2((float)v * (1.0f / 127))) * (s_soft ? .75f : 1);
 }
-static void take(void)
+static void play(uint32_t e, int in) /* in: at which sample of the block */
 {
+    const int a = (int)(e >> 8 & 255), b = (int)(e & 255);
+    switch (e >> 16) {
+    case EV_NOTE: if (b) pno_on(s_p, a, touch(b), in); else pno_off(s_p, a); break;
+    case EV_PEDAL: pno_pedal(s_p, (float)(b - 20) * (1.0f / 80)); break; /* what most pedals call half is half */
+    case EV_QUIET: pno_quiet(s_p); break;
+    default: break;
+    }
+}
+#ifdef PNO_SMALL
+#define STAMP(x) (void)(x) /* no mixer on that board, and no memory for a list */
+#else
+#define STAMP(x) (s_stamp = (x))
+static uint16_t     s_stamp;       /* the place of the next message, if it was told */
+static uint16_t     s_place[RING]; /* of ring 1: the places that came with the notes */
+static ag_mixwait_t s_wait;
+static int within(uint32_t p, uint32_t at) { const int32_t d = (int32_t)(p - at); return d < 0 ? 0 : d * PNO_B / s_chunk; }
+#endif
+/* What is to sound in the next block, that begins at `at` of the mixer's sound. */
+static void take_at(int placed, uint32_t at)
+{
+#ifdef PNO_SMALL
+    (void)placed; (void)at;
+#else
+    const uint32_t end = at + (uint32_t)s_chunk;
+    uint32_t       e, p;
+    while (ag_mixwait_get(&s_wait, placed ? end : at + 0x7FFFFFFFu, &p, &e)) play(e, placed ? within(p, at) : 0);
+#endif
     for (int k = 0; k < 2; k++) while (s_ring[k].rd != s_ring[k].wr) {
         __sync_synchronize();
-        const uint32_t e = s_ring[k].e[s_ring[k].rd % RING];
-        const int      a = (int)(e >> 8 & 255), b = (int)(e & 255);
-        switch (e >> 16) {
-        case EV_NOTE: if (b) pno_on(s_p, a, touch(b), 0); else pno_off(s_p, a); break;
-        case EV_PEDAL: pno_pedal(s_p, (float)(b - 20) * (1.0f / 80)); break; /* what most pedals call half is half */
-        case EV_QUIET: pno_quiet(s_p); break;
-        default: break;
+        const uint32_t v = s_ring[k].e[s_ring[k].rd % RING];
+        int            in = 0;
+#ifndef PNO_SMALL
+        const uint16_t stamp = k ? s_place[s_ring[k].rd % RING] : 0;
+        if (v >> 16 == EV_QUIET) s_wait.n = 0;
+        if (stamp && placed) {
+            p = ag_mixstamp_place(stamp, at);
+            if (ag_mixwait_put(&s_wait, p, end, s_rate, v)) { __sync_synchronize(); s_ring[k].rd++; continue; }
+            in = (int32_t)(p - end) < 0 ? within(p, at) : 0;
         }
+#endif
+        play(v, in);
         __sync_synchronize();
         s_ring[k].rd++;
     }
 }
+static void take(void) { take_at(0, 0); }
 static void send(int ring, int what, int a, int b)
 {
     for (int i = 0; s_ring[ring].wr - s_ring[ring].rd >= RING && i < 100; i++) { if (s_live) ag_delay(1); else take(); }
     if (s_ring[ring].wr - s_ring[ring].rd >= RING) return; /* the sound stands still: there is nobody to tell */
     s_ring[ring].e[s_ring[ring].wr % RING] = (uint32_t)(what << 16 | a << 8 | b);
+#ifndef PNO_SMALL
+    if (ring) { s_place[s_ring[ring].wr % RING] = s_stamp; s_stamp = 0; }
+#endif
     __sync_synchronize();
     s_ring[ring].wr++;
 }
@@ -132,7 +169,9 @@ static void sound_turn(void)
     static int      mean, calm, rest = 60;
     static uint32_t give = ~0u, turns; /* what handing a turn over costs when nothing is waited for */
     const ag_time_t t = ag_micros();
-    take();
+    uint32_t at = 0, held = 0;
+    const int placed = s_stock.on > 0 && ag_mixpos_next(&s_out, &at, &held);
+    take_at(placed, at);
     knobs();
     pno_render(s_p, s_pcm, s_chunk == MOST);
     const uint32_t us = (uint32_t)(ag_micros() - t);
@@ -195,6 +234,7 @@ static void sound_thread(void *arg)
 static void midi(const uint8_t *m)
 {
     const int a = m[1] & 127, b = m[2] & 127;
+    if (m[0] == AG_MIXPOS_STATUS) { STAMP(ag_mixstamp(m)); return; }
     switch (m[0] & 0xF0) {
     case 0x80: case 0x90: {
         const int on = (m[0] & 0xF0) == 0x90 && b;
@@ -217,7 +257,7 @@ static int midi_take(void) /* 0: there was nothing */
 {
     uint8_t       b[64]; /* four bytes a message, the last of no use */
     const int32_t n = ag_dev_read(s_midi, b, sizeof b);
-    for (int32_t i = 0; i + 3 < n; i += 4) if (b[i] & 0x80) midi(b + i);
+    for (int32_t i = 0; i + 3 < n; i += 4) if (b[i] & 0x80) { midi(b + i); if (b[i] != AG_MIXPOS_STATUS) STAMP(0); }
     return n > 0;
 }
 static volatile int s_apart, s_hear, s_hearing; /* the first thread reads the MIDI: it is asked to, it is at it */

@@ -34,6 +34,7 @@
 
 #include "ag_pcm.h"
 #include "ag_pcm_stock.h"
+#include "ag_mixwait.h"
 #include "morph_ui.h"
 #include "wt_math.h"
 
@@ -95,6 +96,8 @@ static ag_handle_t  s_midi = -1;
 static volatile int      s_load, s_limit = WT_POLY;
 static volatile uint32_t s_worst, s_deepest, s_heard, s_turns, s_sends;
 
+static ag_pcm_stock_t s_stock;
+
 /* ---- what is played ------------------------------------------------------ */
 
 enum { EV_NOTE = 1, EV_PEDAL, EV_QUIET, EV_SAMPLE };
@@ -104,28 +107,78 @@ static wt_sample    s_next; /* a recording on its way to the engine */
 static int16_t     *s_wave;
 static char         s_waveof[sizeof s_t.sample];
 
-static void take(void)
+static void play(uint32_t e)
 {
-    for (int k = 0; k < 2; k++) while (s_ring[k].rd != s_ring[k].wr) {
-        __sync_synchronize();
-        const uint32_t e = s_ring[k].e[s_ring[k].rd % RING];
-        const int      a = (int)(e >> 8 & 255), b = (int)(e & 255);
-        switch (e >> 16) {
-        case EV_NOTE: if (b) wt_note_on(s_s, a, b); else wt_note_off(s_s, a); break;
-        case EV_PEDAL: wt_pedal(s_s, b); break;
-        case EV_QUIET: wt_quiet(s_s, b); break;
-        case EV_SAMPLE: s_s->sample = s_next; break;
-        default: break;
-        }
-        __sync_synchronize();
-        s_ring[k].rd++;
+    const int a = (int)(e >> 8 & 255), b = (int)(e & 255);
+    switch (e >> 16) {
+    case EV_NOTE: if (b) wt_note_on(s_s, a, b); else wt_note_off(s_s, a); break;
+    case EV_PEDAL: wt_pedal(s_s, b); break;
+    case EV_QUIET: wt_quiet(s_s, b); break;
+    case EV_SAMPLE: s_s->sample = s_next; break;
+    default: break;
     }
 }
+#ifdef WT_SMALL
+#define STAMP(x) (void)(x) /* no mixer on that board, and no memory for a list */
+#else
+#define STAMP(x) (s_stamp = (x))
+static uint16_t     s_stamp;       /* the place of the next message, if it was told */
+static uint16_t     s_place[RING]; /* of ring 1: the places that came with the notes */
+static ag_mixwait_t s_wait;
+#define SAID 200
+static struct { uint32_t at; int32_t late; uint8_t key; } s_said[SAID]; /* the first notes that had a place: for log= */
+static volatile int s_nsaid;
+static void said(uint32_t e, uint32_t at, uint32_t place)
+{
+    if (e >> 16 != EV_NOTE || !(e & 255) || s_nsaid >= SAID) return;
+    s_said[s_nsaid].at = at; s_said[s_nsaid].late = (int32_t)(at - place); s_said[s_nsaid].key = (uint8_t)(e >> 8);
+    __sync_synchronize();
+    s_nsaid++;
+}
+#endif
+/* What is to sound in the next WT_B frames, that begin at `at` of the mixer's sound. */
+#ifdef WT_SMALL
+static void take(void)
+#else
+static void take_at(int placed, uint32_t at)
+#endif
+{
+#ifndef WT_SMALL
+    uint32_t e, p;
+    while (ag_mixwait_get(&s_wait, placed ? at + WT_B : at + 0x7FFFFFFFu, &p, &e)) { if (placed) said(e, at, p); play(e); }
+#endif
+    for (int k = 0; k < 2; k++) while (s_ring[k].rd != s_ring[k].wr) {
+        __sync_synchronize();
+        const uint32_t v = s_ring[k].e[s_ring[k].rd % RING];
+#ifndef WT_SMALL
+        const uint16_t stamp = k ? s_place[s_ring[k].rd % RING] : 0;
+        __sync_synchronize();
+        s_ring[k].rd++;
+        if (v >> 16 == EV_QUIET) s_wait.n = 0;
+        if (stamp && placed) {
+            p = ag_mixstamp_place(stamp, at);
+            if (ag_mixwait_put(&s_wait, p, at + WT_B, s_rate, v)) continue;
+            said(v, at, p);
+        }
+        play(v);
+#else
+        play(v);
+        __sync_synchronize();
+        s_ring[k].rd++;
+#endif
+    }
+}
+#ifndef WT_SMALL
+static void take(void) { take_at(0, 0); }
+#endif
 static void send(int ring, int what, int a, int b)
 {
     for (int i = 0; s_ring[ring].wr - s_ring[ring].rd >= RING && i < 100; i++) { if (s_live) ag_delay(1); else take(); }
     if (s_ring[ring].wr - s_ring[ring].rd >= RING) return; /* the sound stands still: there is nobody to tell */
     s_ring[ring].e[s_ring[ring].wr % RING] = (uint32_t)(what << 16 | a << 8 | b);
+#ifndef WT_SMALL
+    if (ring) { s_place[s_ring[ring].wr % RING] = s_stamp; s_stamp = 0; }
+#endif
     __sync_synchronize();
     s_ring[ring].wr++;
 }
@@ -148,7 +201,6 @@ static void loudest(void)
     const uint32_t p = (uint32_t)k * 100 / 32767;
     if (p > s_heard) s_heard = p;
 }
-static ag_pcm_stock_t s_stock;
 static volatile uint32_t s_low = ~0u, s_high; /* frames the mixer held of ours, the least and the most */
 /* What is late is made up out of what the output holds.  Voices go only when
  * that is being spent and it is still getting later, and come back by one. */
@@ -160,8 +212,14 @@ static void sound_turn(void)
     static int32_t  owed;           /* how late it was when that was last looked at */
     static uint32_t give = ~0u;     /* what handing a turn over costs when nothing is waited for: a USB card's rate changer */
     const ag_time_t t = ag_micros();
+#ifdef WT_SMALL
     take();
     wt_render(s_s, s_pcm, CHUNK);
+#else
+    uint32_t  at = 0, held = 0;
+    const int placed = s_stock.on > 0 && ag_mixpos_next(&s_out, &at, &held);
+    for (int i = 0; i < CHUNK; i += WT_B) { take_at(placed, at + (uint32_t)i); wt_render(s_s, s_pcm + 2 * i, WT_B); }
+#endif
     const uint32_t us = (uint32_t)(ag_micros() - t);
     ag_pcm_mark_render(&s_out, us);
     if (us > s_worst) s_worst = us;
@@ -232,6 +290,7 @@ static void knob_to(int p, int v) { s_s->p.v[p] = (int16_t)(v * 1000 / 127); s_u
 static void midi(const uint8_t *m)
 {
     const int a = m[1] & 127, b = m[2] & 127;
+    if (m[0] == AG_MIXPOS_STATUS) { STAMP(ag_mixstamp(m)); return; }
     switch (m[0] & 0xF0) {
     case 0x80: case 0x90: {
         const int on = (m[0] & 0xF0) == 0x90 && b;
@@ -259,7 +318,7 @@ static int midi_take(void) /* 0: there was nothing */
 {
     uint8_t       b[64]; /* four bytes a message, the last of no use */
     const int32_t n = ag_dev_read(s_midi, b, sizeof b);
-    for (int32_t i = 0; i + 3 < n; i += 4) if (b[i] & 0x80) midi(b + i);
+    for (int32_t i = 0; i + 3 < n; i += 4) if (b[i] & 0x80) { midi(b + i); if (b[i] != AG_MIXPOS_STATUS) STAMP(0); }
     return n > 0;
 }
 static void midi_thread(void *arg) { (void)arg; while (s_run) if (!midi_take()) ag_delay(2); }
@@ -929,6 +988,10 @@ static int program(int argc, char **argv)
             had = n; told = now;
             ag_printf("morph: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, voices %d of %d, loudest %u%%, frames copied %u, not had %u, saws %d, holes %u, in the mixer %u-%u ms\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_s->sounding, s_limit, (unsigned)s_heard, (unsigned)(s_s->lane[0].cache.copies + s_s->lane[1].cache.copies), (unsigned)(s_s->lane[0].cache.misses + s_s->lane[1].cache.misses), s_s->thin, (unsigned)s_stock.holes, (unsigned)(s_low > s_high ? 0 : s_low * 1000 / s_rate), (unsigned)(s_high * 1000 / s_rate));
             s_worst = s_deepest = s_heard = s_sends = 0; s_low = ~0u; s_high = 0;
+#ifndef WT_SMALL
+            static int told_n;
+            for (; told_n < s_nsaid; told_n++) ag_printf("morph: note %u at %u late %d\n", (unsigned)s_said[told_n].key, (unsigned)s_said[told_n].at, (int)s_said[told_n].late);
+#endif
 #ifdef WT_SMALL
             unsigned kb = 64; /* tried, not asked: see room() */
             for (void *q; kb; kb--) if ((q = get(kb * 1024u)) != NULL) { ag_free(q); break; }

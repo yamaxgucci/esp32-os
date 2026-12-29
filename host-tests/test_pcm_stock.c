@@ -12,11 +12,12 @@
 #define AG_PCM_H
 typedef int64_t ag_time_t;
 typedef struct { uint64_t bytes_sent; uint32_t eagain_events, ring_used, ring_cap; } ag_audio_stats_t;
-typedef struct { int fd; char path[32]; uint32_t rate, chunk_us; uint8_t channels; ag_time_t next_due; } ag_pcm_t;
-enum { AG_OK = 0, AG_IOC_AUDIO_GETSTATS = 1 };
+typedef struct { int fd; char path[32]; uint32_t rate, chunk_us; uint8_t channels, sink; ag_time_t next_due; } ag_pcm_t;
+enum { AG_PCM_SINK_DEV = 0, AG_OK = 0, AG_IOC_AUDIO_GETSTATS = 1 };
 static ag_audio_stats_t g_st;
 static int ag_dev_ioctl(int fd, int cmd, void *arg, size_t n) { (void)fd; (void)cmd; memcpy(arg, &g_st, n); return AG_OK; }
 #include "../apps/common/pcm/ag_pcm_stock.h"
+#include "../apps/common/pcm/ag_mixwait.h"
 
 static int checks, failed;
 #define CHECK(x) do { checks++; if (!(x)) { failed++; printf("%s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
@@ -94,6 +95,27 @@ int main(void)
         CHECK(ag_pcm_stock_before(&o, &s) == 0 && ag_pcm_stock_after(&o, &s, AHEAD) == -1);
         (void)holes(100);
         CHECK(s.holes == 0 && s.owe == 0 && o.next_due == 100 * (ag_time_t)TURN);
+    }
+    /* notes with a place, over the turn of the 14 bits and of the count itself */
+    static const uint32_t from[] = { 0, 65000, 0xFFFFF000u };
+    for (int i = 0; i < 3; i++) {
+        static ag_mixwait_t w;
+        w.n = 0;
+        int      wrong = 0, played_n = 0;
+        uint32_t at = from[i], p, e;
+        for (int b = 0; b < 400; b++, at += 64) {
+            if (b % 5 == 0 && b < 380) { /* sent 1000 frames early */
+                uint8_t m[4];
+                ag_mixpos_put(m, at + 1000);
+                p = ag_mixstamp_place(ag_mixstamp(m), at);
+                wrong += p > at + 1000 ? p - at - 1000 > 3 : at + 1000 - p > 3;
+                wrong += !ag_mixwait_put(&w, p, at + 64, RATE, (uint32_t)b);
+            }
+            while (ag_mixwait_get(&w, at + 64, &p, &e)) { wrong += p - at >= 64 || (int)e != played_n * 5; played_n++; }
+        }
+        CHECK(wrong == 0 && played_n == 76 && w.n == 0);
+        CHECK(!ag_mixwait_put(&w, at - 1, at + 64, RATE, 1)); /* its place has gone by */
+        CHECK(!ag_mixwait_put(&w, at + 20000, at + 64, RATE, 1)); /* it means something else */
     }
     printf("pcm_stock: %d checks, %d failed\n", checks, failed);
     return failed != 0;
