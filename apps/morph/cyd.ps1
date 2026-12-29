@@ -28,7 +28,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'building the image failed' }
     }
     $py = (Get-ChildItem (Join-Path $env:IDF_TOOLS_PATH 'python_env') -Filter python.exe -Recurse | Select-Object -First 1).FullName
-    @('[console]', 'cols = auto', 'rows = auto', '[stacks]', 'supervisor = 4K', 'console    = 2560', 'shell      = 8K') | Set-Content -Encoding ascii build\$tag.cfg
+    # one speed from the start: to change it a core waits for the other to answer,
+    # and on a busy computer an emulated one does not in time - ESP-IDF then stops
+    # with `failed to update CCOMPARE`, and nothing more is ever said
+    @('[power]', 'cruise_mhz = 0', '[console]', 'cols = auto', 'rows = auto', '[stacks]', 'supervisor = 4K', 'console    = 2560', 'shell      = 8K') | Set-Content -Encoding ascii build\$tag.cfg
     & $py tools\mksysfs.py --board none --partitions partitions_4mb.csv --display none --out build\$tag-sys.bin --add "build\$tag.cfg=SYSTEM.CFG" --add 'build\apps\MORPH32.AXE=MORPH.AXE' | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'mksysfs failed' }
     # not at 0: an ESP32 looks for its bootloader at 0x1000
@@ -40,7 +43,9 @@ try {
     & .\tools\qemu-boot.ps1 -Chip esp32 -FlashAsIs -Flash "build\$tag-flash.bin" -NoNet -KeepOtherEmulators -Port $Port -Tag $tag -TimeoutSec 240 -BudgetSec (280 * $runs.Count) -LogPath "build\morph-$tag.log" -Send (@('mem') + $send + @('mem')) | Out-Host
     $log = [IO.File]::ReadAllText("$root\build\morph-$tag.log")
     if ($log -match 'Guru Meditation|abort\(\)|not enough memory|out of memory|morph: needs|faulted') { throw "it broke: build\morph-$tag.log" }
-    if (([regex]::Matches($log, 'returned 0')).Count -lt $runs.Count) { throw "not every run came to its end: build\morph-$tag.log" }
+    # whose end it is, too: a card that is not there says `returned 0x107`
+    $bare = $log -replace "\x1b\[[0-9;?]*[A-Za-z]", '' -replace '\s+', ''
+    if (([regex]::Matches($bare, 'MORPH\(pid\d+\)returned0')).Count -lt $runs.Count) { throw "not every run came to its end: build\morph-$tag.log" }
     $said = [regex]::Matches(($log -replace "\x1b\[[0-9;?]*[A-Za-z]", ' ' -replace '\s+', ''), 'gave(\d+)%ofthetime.*?voices(\d+)of')
     $heard = @($said | Where-Object { [int]$_.Groups[1].Value -ge 10 -and [int]$_.Groups[2].Value -ge 1 })
     if ($heard.Count -lt $runs.Count) { throw "it did not play: build\morph-$tag.log" }
