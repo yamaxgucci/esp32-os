@@ -84,8 +84,15 @@ def shots(port):
         time.sleep(wait)
 
     def shot(name, wait=0.8):
+        """What is new and stands still: a computer that is busy paints for seconds."""
         time.sleep(wait)
         w, h, px = q.picture()
+        for _ in range(16):
+            was = px
+            time.sleep(0.6)
+            w, h, px = q.picture()
+            if px == was and px not in seen.values():
+                break
         png(os.path.join(BUILD, "piano-%s.png" % name), w, h, px)
         some = len(set(px[i:i + 3] for i in range(0, len(px), 3 * 7)))
         note((w, h) == (320, 240) and some > 12 and px not in seen.values(), "%s: %dx%d, %d colours" % (name, w, h, some))

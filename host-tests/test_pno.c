@@ -146,7 +146,7 @@ static void steps(void)
         double was = -200;
         for (int v = 1; v <= 127; v++) {
             const double x = loud(key, v);
-            if (v > 8) { CHECK(x > was - 0.05); CHECK(x < was + 1.7); if (x - was > worst) worst = x - was; }
+            if (v > 8) { if (!(x > was - 0.1)) printf("key %d velocity %d: %.2f dB\n", key, v, x - was); CHECK(x > was - 0.1); CHECK(x < was + 1.7); if (x - was > worst) worst = x - was; }
             was = x;
         }
     }

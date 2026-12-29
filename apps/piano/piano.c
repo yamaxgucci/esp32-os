@@ -108,7 +108,7 @@ static void knobs(void)
 {
     const pui *u = s_ui;
     const float v = (float)u->knob[PK_VOLUME] * .01f;
-    s_p->gain = v * v * .8f;
+    s_p->gain = v * v * 1.1f;
     s_p->bright = (float)(u->knob[PK_TONE] - 50) * .02f;
     s_p->answer = s_least < 5 ? (float)u->knob[PK_STRINGS] * .02f : 0;
     s_p->room = s_least < 6 ? (float)u->knob[PK_ROOM] * .01f : 0;
@@ -419,6 +419,7 @@ static int program(int argc, char **argv)
     for (int i = 0; i < PK_N; i++) kept[i] = s_ui->knob[i];
     const int en = s_ui->en;
     knobs();
+    ag_printf("piano: made from the Salamander Grand Piano by Alexander Holm, CC BY 3.0, changed\n");
     ag_printf("piano: engine %u B in %s memory, instrument %u KB, %u Hz\n", (unsigned)sizeof *s_p, fast ? "fast" : "ordinary", (unsigned)(bytes / 1024), (unsigned)s_rate);
     code = 0;
     if (measure) { bench(); goto free_all; }
@@ -460,7 +461,7 @@ static int program(int argc, char **argv)
         if (log && now - told > (uint32_t)log * 1000u) {
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - had) * s_turn / 10 / (now - told));
             had = n; told = now;
-            ag_printf("piano: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, strings %d, tones %d, modes %d, left out %d, loudest %u%%, stacks never used %u %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_ui->notes, s_p->nt, s_p->nm, s_least, (unsigned)s_heard, (unsigned)ag_stack_left(), (unsigned)s_left);
+            ag_printf("piano: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, notes %d, tones %d, modes %d, left out %d, loudest %u%%, stacks never used %u %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_ui->notes, s_p->nt, s_p->nm, s_least, (unsigned)s_heard, (unsigned)ag_stack_left(), (unsigned)s_left);
             s_worst = s_deepest = s_heard = s_sends = 0;
         }
         if (quit && now - t0 > (uint32_t)quit * 1000u) s_quit = 1;

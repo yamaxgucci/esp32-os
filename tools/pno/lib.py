@@ -1,5 +1,8 @@
 # Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-import numpy as np, scipy.signal as ss, re, glob, os
+import os
+os.environ.setdefault('OPENBLAS_NUM_THREADS','1') # процессов и так много
+import numpy as np, scipy.signal as ss, re, glob
+JOBS=int(os.environ.get('PNO_JOBS',os.cpu_count()//2 or 1))
 DIR=os.environ.get('PNO_DIR','.') # папка с записями: f32/*.f32, m*.pkl, t/
 FS=44100; NN='C C# D D# E F F# G G# A A# B'.split()
 def midi(n): m=re.match(r'([A-G]#?)(\d)',n); return NN.index(m[1])+12*(int(m[2])+1)

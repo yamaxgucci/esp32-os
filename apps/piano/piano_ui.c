@@ -210,7 +210,7 @@ void pui_band(pui *u, uint16_t *px, pui_rect r)
         if (i == S_HEAD) {
             text(b, BOLD, 6, 1, L("Рояль", "Piano"), GOLD);
             char *o = num(s, u->notes);
-            o = put(o, L(" струн  ", " strings  ")); o = num(o, u->load); (void)put(o, "%");
+            o = put(o, L(" нот  ", " notes  ")); o = num(o, u->load); (void)put(o, "%");
             text(b, SMALL, PUI_W - 6 - width(SMALL, s), 2, s, DIM);
             if (u->midi) text(b, SMALL, 96, 2, "MIDI", DIM);
         } else if (i < S_BTN) knob(u, b, i - S_KNOB, q);

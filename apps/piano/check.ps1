@@ -20,7 +20,7 @@ try {
     if (-not $NoBuild) {
         & idf.py build | Select-Object -Last 3 | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'the system does not build' }
-        $what = if ($Cyd) { @($axe) } else { @($axe, 'KBDVIRT.SYS', 'MOUSEVIRT.SYS') }
+        [string[]]$what = if ($Cyd) { @($axe) } else { @($axe, 'KBDVIRT.SYS', 'MOUSEVIRT.SYS') }
         & .\argon.cmd apps --only @what | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'building the images failed' }
     }
@@ -46,7 +46,7 @@ try {
     & gcc -O2 -Iapps/common/pno -Iapps/common/wt -Iapps/piano tools/pno/play.c apps/common/pno/pno.c apps/common/pno/pno_hot.c apps/common/wt/wt_math.c -o "$work\play.exe"
     if ($LASTEXITCODE -ne 0) { throw 'no host compiler' }
     $env:PIECE = "$Sec"
-    & "$work\play.exe" apps\piano\piano.pno build\piano-host.wav 0.392 1e-4 0 1 0.25
+    & "$work\play.exe" apps\piano\piano.pno build\piano-host.wav 0.539 1e-4 0 1 0.25
     $env:PIECE = ''
     @('[modules]', 'device = c:\drv\kbdvirt.sys', 'device = c:\drv\mousevirt.sys', '[memory]', 'app.stack = only psram',
       'shell.stack = psram', 'console = psram', 'supervisor = psram', 'kernel.tables = psram') | Set-Content -Encoding ascii "$work\SYSTEM.CFG"

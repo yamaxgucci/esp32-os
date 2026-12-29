@@ -3,7 +3,7 @@
 
 This is the keyboard: it connects to MIDIVIRT.SYS and sends MIDI, and then
 reads the guest's console to see what /dev/midi made of it - first with
-`midi listen`, then under DX7, SYNTH, GRAIN and MORPH, each started with no switch
+`midi listen`, then under DX7, SYNTH, GRAIN, MORPH and PIANO, each started with no switch
 that names a keyboard, because that is how somebody will start them.
 
     python tools/miditest.py        against a guest already running
@@ -145,6 +145,7 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--midi", type=int, default=45559)
     ap.add_argument("--console", type=int, default=5556)
+    ap.add_argument("--piano", action="store_true", help="only PIANO: it wants an emulator of its own, see miditest.ps1")
     args = ap.parse_args()
 
     con = Console(args.host, args.console)
@@ -164,12 +165,18 @@ def main():
             if con.wait("autoload on boot", 25 if con.wait("sys/drv", 5) else 1):
                 break
         seen(con, "autoload on boot", drv.upper() + ".SYS installs", 1)
+    if args.piano:
+        program(con, args.host, args.midi, r"run a:\piano.axe pcmnull", "PIANO", False)
+        return verdict()
     listen(con, args.host, args.midi)
     program(con, args.host, args.midi, r"run a:\dx7.axe pcmnull", "DX7", True)
     program(con, args.host, args.midi, r"run a:\synth.axe", "SYNTH", False)
     program(con, args.host, args.midi, r"run a:\grain.axe pcmnull", "GRAIN", False)
     program(con, args.host, args.midi, r"run a:\morph.axe pcmnull", "MORPH", False)
+    return verdict()
 
+
+def verdict():
     bad = [r for r in RESULTS if not r[0]]
     print("%d checks, %d failed" % (len(RESULTS), len(bad)))
     return 1 if bad else 0

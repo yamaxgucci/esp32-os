@@ -1,4 +1,4 @@
-The engine of the synthesizer MORPH is under the PolyForm Noncommercial License
+The engine of the piano, PIANO, is under the PolyForm Noncommercial License
 1.0.0, not the Apache-2.0 that covers most of `apps/`.  The full text is in
 ../../../LICENSE.PolyForm-Noncommercial-1.0.0 and the exact list of files is in
 ../../../LICENSING.md.

@@ -13,6 +13,36 @@ class Bits:
             while k>=32: o.append(r&0xFFFFFFFF); r>>=32; k-=32
         o+= [r&0xFFFFFFFF,0]; return np.array(o,np.uint32)
 VEL=(28,50,90,124)
+EDGE=np.array([.5,1.5,2.5,3.5,4.5,5.5,7.5,10.5,15,21,30,42,60,85,120,170,240]); HALF=np.arange(16); MID=np.log2(np.sqrt(EDGE[1:]*EDGE[:-1])); MID[:5]=np.log2([1,2,3,4,5]) # полосы: по одной гармонике, выше - по пол-октавы
+def hz(k): return 440*2**((k-69)/12)
+def shape(k): # спектр ноты по полосам, дБ, без общей громкости
+    r=[]
+    for v in (6,12):
+        x=take(k,v)[:int(.6*FS)]; X=(np.abs(np.fft.rfft(x*np.hanning(2*len(x))[len(x):,None],axis=0))**2).sum(1); f=np.fft.rfftfreq(len(x),1/FS)
+        r.append([10*np.log10(X[(f>=hz(k)*EDGE[j])&(f<hz(k)*EDGE[j+1])].sum()+1e-9) if hz(k)*2**MID[j]<9500 else np.nan for j in HALF])
+    r=np.mean(r,0); return r-np.log10(np.nansum(10**(r/10)))*10
+def tilt(k,c): # поправка по частотам: c - дБ в полосах
+    return lambda f: 10**(np.interp(np.log2(np.maximum(f,1)/hz(k)),MID,c)/20)
+def color(x,g):
+    n=len(x)+FS//2; return np.fft.irfft(np.fft.rfft(x,n,axis=0)*g(np.fft.rfftfreq(n,1/FS))[:,None],n,axis=0)[:len(x)]
+def loudness(a): # громкость ноты, дБ: энергия первых .4 с с весом K (ITU-R BS.1770: полка +4 дБ от 1.7 кГц, срез ниже 38 Гц)
+    k,c=a
+    def kw(x):
+        w=2*np.pi*np.array([1681.97,38.135])/FS; K=np.tan(w[0]/2); V=10**(3.99984/20); Q=.7071752; a0=1+K/Q+K*K; Vb=V**.4996667
+        x=ss.lfilter([(V+Vb*K/Q+K*K)/a0,2*(K*K-V)/a0,(V-Vb*K/Q+K*K)/a0],[1,2*(K*K-1)/a0,(1-K/Q+K*K)/a0],x,axis=0)
+        K=np.tan(w[1]/2); Q=.5003270; a0=1+K/Q+K*K; return ss.lfilter([1,-2,1],[1,2*(K*K-1)/a0,(1-K/Q+K*K)/a0],x,axis=0)
+    return np.mean([10*np.log10((kw(color(take(k,v)[:int(.4*FS)],tilt(k,c)))**2).mean()) for v in (6,12)])
+def even(e): # ровная клавиатура: тембр и громкость каждой ноты - к гладкому ходу по соседям, тембр не больше 8 дБ, громкость не больше 5
+    x=np.arange(len(KEYS)); S=np.array(list(e.map(shape,KEYS))); C=np.zeros_like(S)
+    for j in HALF:
+        ok=np.where(~np.isnan(S[:,j]))[0]
+        for i in ok:
+            w=np.maximum(1-(np.abs(x[ok]-i)/4)**3,0)**1.5
+            if (w>0).sum()>2: C[i,j]=np.clip(np.polyfit(x[ok]-i,S[ok,j],1,w=np.sqrt(w))[-1]-S[i,j],-8,8)
+    L=np.array(list(e.map(loudness,zip(KEYS,C)))); u=(np.array(KEYS)-64.5)/43.5; w=np.ones(len(L))
+    for _ in range(5): c=np.polyfit(u,L,4,w=w); d=np.polyval(c,u)-L; w=1/np.maximum(np.abs(d),1)
+    g=np.clip(d,-5,5); print('поправки громкости, дБ:',' '.join('%.1f'%a for a in g),'; тембра в среднем %.1f, наибольшая %.1f'%(np.abs(C[~np.isnan(S)]).mean(),np.abs(C).max()))
+    return {k:C[i]+g[i] for i,k in enumerate(KEYS)}
 def split(q,p,A,Ta):
     # моды одной гармоники дальше 2.5 Гц друг от друга - разные тоны
     o=np.argsort(p.imag); g=[[o[0]]]
@@ -22,13 +52,13 @@ def split(q,p,A,Ta):
     return g
 def zone(a):
     k,opt=a; m=pickle.load(open(rf'{DIR}/m{k}.pkl','rb')); m=prune(m,attack_len(k),opt.get('off',22)); Ta=attack_len(k); start=int(Ta*22050); ln=start+2*210+16
-    mono=opt['bs']==0; T=[]; Q=[]; X={v:take(k,v) for v in LAY}
+    mono=opt['bs']==0; T=[]; Q=[]; ev=tilt(k,opt['even'][k]); X={v:color(take(k,v),ev) for v in LAY}
     E=np.array([np.sqrt((X[v][:FS]**2).sum()) for v in BUILD]); 
     ch=None
     if mono: # один канал, где энергия больше
         ch=int(np.argmax((X[12][:FS]**2).sum(0))); gc=np.sqrt((X[12][:FS]**2).sum()/2/(X[12][:FS,ch]**2).sum())
     for q in sorted(m['parts'],key=lambda q:q['f']):
-        p=q['p']; A=q['A']*np.exp(p*start/22050)[:,None,None]
+        p=q['p']; A=q['A']*ev(p.imag/2/np.pi)[:,None,None]*np.exp(p*start/22050)[:,None,None]
         if mono: A=A[:,:,ch:ch+1]*gc
         for g in split(q,p,A,Ta):
             f=float(np.average(p[g].imag,weights=np.abs(A[g]).sum((1,2))+1e-12)/2/np.pi)
@@ -61,7 +91,7 @@ def zone(a):
     return dict(k=k,T=T,Q=Q,H=H,start=start,len=len(r[0][2]),E=E/E.max())
 def pack(out,opt):
     from concurrent.futures import ProcessPoolExecutor
-    with ProcessPoolExecutor(30) as e: Z=list(e.map(zone,[(k,opt) for k in KEYS]))
+    with ProcessPoolExecutor(JOBS) as e: opt=dict(opt,even=even(e)); Z=list(e.map(zone,[(k,opt) for k in KEYS]))
     nt=sum(len(z['T']) for z in Z); nm=sum(len(z['Q'])//4 for z in Z); H=[0x314F4E50,0,len(Z),nt,nm,0]; HW=6+4+2; ZW=6+4+4
     base=HW+ZW*len(Z)+2*nt+4*nm; zz=[];tt=[];mm=[];hh=[]; a=b=0
     for z in Z:

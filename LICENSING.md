@@ -113,7 +113,8 @@ Piano V3** by **Alexander Holm** (a Yamaha C5), taken from
 What was changed: four of the sixteen layers; the first tenths of a second of
 each note at 22 kHz in 2 or 3 bits a sample, the rest as a table of decaying
 tones.  Whoever passes the instrument or a built `PIANO.AXE` on has to name the
-author, as this paragraph does; the program names him in `docs/user/`.
+author, as this paragraph does; the program names him when
+it starts, and so does `docs/user/11-piano.md`.
 
 The program borrows arithmetic from `apps/common/wt/wt_math.*` (the licence of
 MORPH, the same) and the font of MUSICGEN.

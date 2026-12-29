@@ -145,7 +145,7 @@ def synth(m,li,n):
 if __name__=='__main__':
     from concurrent.futures import ProcessPoolExecutor
     ks=[int(a) for a in sys.argv[1:]] or KEYS
-    with ProcessPoolExecutor(min(30,len(ks))) as e:
+    with ProcessPoolExecutor(min(JOBS,len(ks))) as e:
         for m in e.map(fit,ks,chunksize=1):
             pickle.dump(m,open(rf'{DIR}/m{m["k"]}.pkl','wb'))
             P=m['parts']; x=take(m['k'],12)[:m['n']]; y=synth(m,2,m['n'])
