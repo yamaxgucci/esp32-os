@@ -238,6 +238,7 @@ typedef struct {
     uint32_t ph[WT_UNI];
     float    pos, amt, g[6];                    /* as they were at the end of the last block */
     int8_t   lv; uint8_t fresh;
+    int8_t   thin;      /* how many of its unison sound */
 } wt_oscs;
 typedef struct {
     volatile uint8_t st; /* 0 silent, 1 held, 2 let go, 3 taken away: gone in two blocks */
@@ -276,6 +277,11 @@ typedef struct wt {
     /* its own */
     float           rate, per, lim;
     float           base[WT_NP];
+#ifndef WT_SMALL
+    int16_t         still[WT_NP];       /* the knobs `base` has come to rest at */
+    int             moving;
+    float           rstep[128], rhold;  /* the room: what a step of its lines was worth in each block that is still in them */
+#endif
 #ifdef WT_SMALL
     wt_line        *combs[WT_COMBS];
 #else
@@ -290,11 +296,14 @@ typedef struct wt {
     const wt_table *seen[2];
     uint32_t        dsts;               /* the targets of the matrix, to see that they changed */
     wt_lane         lane[2];
+    int             thin;               /* the caller's to set: so many saws of a unison at most, from the outermost inwards */
     int             lanes;
     volatile uint32_t job, done;
 #ifndef WT_SMALL
     float           before[2][WT_B];     /* two cores: the voices of the block before, for the effects */
     int             lean;               /* two cores: what the effects weigh, in sixteenths of a voice */
+    float           voice_t;            /* and how long a voice takes, where there is a clock to ask */
+    uint32_t        lane_t[2];
 #endif
     void          (*call)(void *); void *callarg;
     void          (*rest)(void);      /* the caller's to set, may be 0: give the core away for a moment */

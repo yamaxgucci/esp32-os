@@ -7,6 +7,9 @@
  *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
+#if defined __XTENSA__ && !defined WT_SMALL /* on the CYD code is short of room, not of time */
+#pragma GCC optimize ("O2")
+#endif
 #include "wt_osc.h"
 
 #define STEPS (1.0f / WT_B)
@@ -33,14 +36,15 @@ typedef int16_t cho_t;
 #define AP 1024
 #define WALLS 6
 #define SWAY 22       /* points; at the quickest that is 5 cents */
-typedef float line_t, cho_t;
+typedef float   cho_t;
+typedef int16_t line_t;      /* the lines of the room */
 #define CHO_ONE 1
 #endif
 
 struct wt_fx {
     /* lines: in slow memory behind this */
     cho_t   *cho[2];
-    float   *in[FDN];
+    line_t  *in[FDN];
     line_t  *room[FDN], *pre, *ap[APS];
     int16_t *echo[2];
     int      echon;
@@ -88,7 +92,7 @@ static inline int16_t whole(float x) { return (int16_t)(int32_t)wt_clamp(x, -327
 static int echo_len(uint32_t rate) { return (int)(rate * 2) & ~(WT_B - 1); }
 uint32_t wt_fx_size(uint32_t rate)
 {
-    const uint32_t n = (uint32_t)sizeof(struct wt_fx) + 2 * CHO * 4 + FDN * ROOM * 4 + PRE * 4 + (APS + FDN) * AP * 4 + 2u * 2u * (uint32_t)echo_len(rate) + 64;
+    const uint32_t n = (uint32_t)sizeof(struct wt_fx) + 2 * CHO * 4 + (FDN * ROOM + PRE + (APS + FDN) * AP) * (uint32_t)sizeof(line_t) + 2u * 2u * (uint32_t)echo_len(rate) + 64;
     return n > sizeof(wt_work) ? n : (uint32_t)sizeof(wt_work);
 }
 #endif
@@ -180,17 +184,32 @@ void wt_comb(float *x, wt_line *line, int at, float *s, const float *c, const fl
 
 /* ---- drive, at twice the rate -------------------------------------------- */
 
-static inline float pass(float *z, float c, float x) { const float y = c * (x - z[1]) + z[0]; z[0] = x; z[1] = y; return y; }
-/* halves of an eighth-order half-band filter: z of eight */
-static inline void twice(float *z, float x, float *a, float *b)
+/* Halves of an eighth-order half-band filter, four all-passes.  What went into
+ * one a point ago is what came out of the one before it: five numbers are kept
+ * going up and six coming down, and with a loop for each they stay in registers. */
+static void twice(float *z, const float *restrict q, float g, float dg, float *restrict o)
 {
-    *a = pass(z + 2, 0.5453536511f, pass(z, 0.0798664262f, x));
-    *b = pass(z + 6, 0.8344118915f, pass(z + 4, 0.2838293449f, x));
+    float x1 = z[0], a1 = z[1], a2 = z[2], b1 = z[3], b2 = z[4];
+    for (int i = 0; i < WT_B; i++) {
+        const float x = q[i] * g, a = 0.0798664262f * (x - a1) + x1, b = 0.2838293449f * (x - b1) + x1;
+        a2 = 0.5453536511f * (a - a2) + a1; a1 = a;
+        b2 = 0.8344118915f * (b - b2) + b1; b1 = b;
+        x1 = x;
+        o[2 * i] = a2; o[2 * i + 1] = b2;
+        g += dg;
+    }
+    z[0] = x1; z[1] = a1; z[2] = a2; z[3] = b1; z[4] = b2;
 }
-static inline float half(float *z, float a, float b) /* a is the earlier of the two */
+static void half(float *z, float *o) /* the earlier of two comes first */
 {
-    const float y = pass(z + 6, 0.8344118915f, pass(z + 4, 0.2838293449f, a));
-    return 0.5f * (y + pass(z + 2, 0.5453536511f, pass(z, 0.0798664262f, b)));
+    float x1 = z[0], a1 = z[1], a2 = z[2], y1 = z[3], b1 = z[4], b2 = z[5];
+    for (int i = 0; i < WT_B; i++) {
+        const float x = o[2 * i + 1], y = o[2 * i], a = 0.0798664262f * (x - a1) + x1, b = 0.2838293449f * (y - b1) + y1;
+        a2 = 0.5453536511f * (a - a2) + a1; a1 = a; x1 = x;
+        b2 = 0.8344118915f * (b - b2) + b1; b1 = b; y1 = y;
+        o[i] = 0.5f * (a2 + b2);
+    }
+    z[0] = x1; z[1] = a1; z[2] = a2; z[3] = y1; z[4] = b1; z[5] = b2;
 }
 static inline float shape(int type, float x)
 {
@@ -201,7 +220,18 @@ static inline float shape(int type, float x)
     default: return wt_sin1(x * 0.25f);
     }
 }
-static void drive(wt *s, wt_fx *x, float *l, float *r)
+static void bent(int type, float *o)
+{
+#define EACH(t) for (int i = 0; i < 2 * WT_B; i++) o[i] = shape(t, o[i]); break
+    switch (type) {
+    case WD_SOFT: EACH(WD_SOFT);
+    case WD_HARD: EACH(WD_HARD);
+    case WD_TUBE: EACH(WD_TUBE);
+    default: EACH(WD_FOLD);
+    }
+#undef EACH
+}
+WT_FAST static void drive(wt *s, wt_fx *x, float *l, float *r)
 {
     float w, dw;
     if (!amount(x, X_D, s->p.v[WP_D_ON] ? GC(WP_D_MIX) : 0, &w, &dw)) return;
@@ -221,14 +251,18 @@ static void drive(wt *s, wt_fx *x, float *l, float *r)
             }
             x->crush[h] = held;
             if (h == WT_SIDES - 1) x->crushp = p;
-        } else for (int i = 0; i < WT_B; i++) {
-            float a, b;
-            twice(x->up[h], q[i] * g, &a, &b);
-            const float y = half(x->down[h], shape(type, a), shape(type, b)) * level;
+        } else {
+            float two[2 * WT_B];
+            twice(x->up[h], q, g, dg, two);
+            bent(type, two);
+            half(x->down[h], two);
+            for (int i = 0; i < WT_B; i++) {
+            const float y = two[i] * level;
             c += (y - c) * 0.0007f; /* 5 Hz: a lopsided curve moves the middle */
             z += (y - c - z) * lp;
             q[i] += (z - q[i]) * m;
-            g += dg; m += dw;
+            m += dw;
+            }
         }
         x->tone[h] = z; x->dc[h] = c;
     }
@@ -300,6 +334,7 @@ static void phase(wt *s, wt_fx *x, float *l, float *r)
 
 static void equal(wt *s, wt_fx *x, float *l, float *r)
 {
+    (void)r;
     float w, dw;
     if (!amount(x, X_Q, s->p.v[WP_Q_ON] ? 1 : 0, &w, &dw)) return;
     for (int k = 0; k < 2; k++) {
@@ -310,8 +345,11 @@ static void equal(wt *s, wt_fx *x, float *l, float *r)
         else { wt_poles(c, t * wt_rcp(root), kk); c[3] = 1; c[4] = kk * (A - 1); c[5] = A * A - 1; }
         const int first = x->qc[k][0] == 0;
         for (int i = 0; i < 6; i++) { if (first) x->qc[k][i] = c[i]; d[i] = (c[i] - x->qc[k][i]) * STEPS; }
+#ifdef WT_SMALL
         wt_svf(l, x->q[k][0], x->qc[k], d);
-        if (WT_SIDES > 1) wt_svf(r, x->q[k][1], x->qc[k], d);
+#else
+        wt_svf2(l, r, x->q[k][0], x->q[k][1], x->qc[k], d);
+#endif
         for (int i = 0; i < 6; i++) x->qc[k][i] = c[i];
     }
 }
@@ -395,24 +433,44 @@ static void echo(wt *s, wt_fx *x, float *l, float *r)
 #ifndef WT_SMALL
 /* A block of a line that goes round.  Blocks are written where no line ends,
  * and read from anywhere: `to` is only for the one that lies across the end. */
-static const float *piece(const float *line, uint32_t from, uint32_t size, float *to)
+/* Sixteen bits, though there is room for more: the memory outside the chip is
+ * what a room waits for, and this is half of it (S3-CAM, 29 Dec 2026).  What a
+ * step is worth follows the loudness of the room block by block, or a tail
+ * would sink into the steps and break off. */
+static inline line_t whole(float x)
 {
-    const uint32_t a = from & (size - 1);
-    if (a + WT_B <= size) return line + a;
-    for (uint32_t i = 0; i < WT_B; i++) to[i] = line[(a + i) & (size - 1)];
-    return to;
+    int32_t i;
+#ifdef __XTENSA__
+    __asm__ ("round.s %0, %1, 0\n\tclamps %0, %0, 15" : "=a"(i) : "f"(x));
+#else
+    i = wt_clampi((int32_t)wt_floor(x + 0.5f), -32768, 32767);
+#endif
+    return (line_t)i;
 }
-static void smear(float *restrict q, float *restrict line, uint32_t at, uint32_t d, float g) /* d >= WT_B */
+/* The largest of some numbers, as whole ones: for that the bits serve as well. */
+static inline uint32_t tall(uint32_t top, const float *x)
 {
-    float        over[WT_B], *restrict o = line + (at & (AP - 1));
-    const float *z = piece(line, at - d, AP, over);
-    for (int i = 0; i < WT_B; i++) {
-        const float y = z[i], u = q[i] + g * y;
-        o[i] = u;
+    const uint32_t u = ((const wt_bits *)(const void *)x)->u << 1;
+    return u > top ? u : top;
+}
+/* A block of a line that goes round, from anywhere: it lies in two blocks of
+ * those that were written, each with a step of its own.
+ *     PIECES(line, size, from, z, step) { z[i], i goes on by itself } */
+#define PIECES(line, size, from, z, step) \
+    for (uint32_t i = 0, end = WT_B - ((from) & (WT_B - 1)), part_ = 0; part_ < 2; part_++, end = WT_B) \
+        for (const line_t *z = (line) + (((from) + i) & ((size) - 1)) - i, *once_ = z; once_; once_ = 0) \
+            for (const float step = s->rstep[((from) + i) / WT_B & 127]; i < end; i++)
+WT_FAST static void smear(const wt *s, float *restrict q, line_t *restrict line, uint32_t at, uint32_t d, float g, float up) /* d >= WT_B */
+{
+    line_t *restrict o = line + (at & (AP - 1));
+    const uint32_t from = at - d;
+    PIECES(line, AP, from, z, step) {
+        const float y = (float)z[i] * step, u = q[i] + g * y;
+        o[i] = whole(u * up);
         q[i] = y - g * u;
     }
 }
-static void room(wt *s, wt_fx *x, float *l, float *r)
+WT_FAST static void room(wt *s, wt_fx *x, float *l, float *r)
 {
     static const int16_t len[FDN] = { 5303, 4759, 4211, 3767, 3257, 2857, 2441, 2089 }, in[FDN] = { 613, 547, 797, 443, 691, 379, 877, 311 };
     static const int16_t dif[APS] = { 159, 211, 563, 411, 173, 229, 541, 389 }, wall[2][WALLS] = { { 89, 487, 1013, 1583, 2203, 367 }, { 131, 577, 919, 1487, 2069, 283 } };
@@ -421,7 +479,7 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
     const uint32_t at = x->at;
     if (x->rclean) { /* a piece of a line at a time: 90 ms, and no block waits for it */
         const int c = --x->rclean;
-        float    *z = (c >> 3 < FDN ? x->room[c >> 3] : x->pre) + (c & 7) * (ROOM / 8); /* PRE is as long */
+        line_t   *z = (c >> 3 < FDN ? x->room[c >> 3] : x->pre) + (c & 7) * (ROOM / 8); /* PRE is as long */
         for (int i = 0; i < ROOM / 8; i++) z[i] = 0;
         if (c < APS + FDN) { z = c < APS ? x->ap[c] : x->in[c - APS]; for (int i = 0; i < AP; i++) z[i] = 0; }
         return;
@@ -442,41 +500,63 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
 
     /* in, without the lowest: a bass in a room is mud */
     float c0 = x->rcut[0], c1 = x->rcut[1];
+    uint32_t top = 0;
     for (int i = 0; i < WT_B; i++) {
         const float m = 0.5f * (l[i] + r[i]), d = 0.35f * (l[i] - r[i]);
         c0 += (m - c0) * hp;
-        x->pre[(at + (uint32_t)i) & (PRE - 1)] = m - c0;
+        q[0][i] = m - c0;
         c1 += (d - c1) * hp;
         q[1][i] = d - c1;
+        top = tall(tall(top, &q[0][i]), &q[1][i]);
     }
     x->rcut[0] = c0; x->rcut[1] = c1;
-    for (int i = 0; i < WT_B; i++) { const float m = x->pre[(at + (uint32_t)i - (pre - WT_B)) & (PRE - 1)], d = q[1][i]; q[0][i] = m + d; q[1][i] = m - d; }
+    /* The loudest there is just now lies three bits under the top of a line, and
+     * is forgotten slowly: what the short lines still hold may be louder. */
+    const wt_bits loud = { .u = top >> 1 };
+    s->rhold = wt_max(wt_max(loud.f, s->rhold * 0.93f), 1e-6f);
+    const wt_bits b2 = { s->rhold };
+    const int     e2 = (int)(b2.u >> 23) - 126;                  /* rhold < 2^e2 */
+    const wt_bits up_ = { .i = (127 + 12 - e2) << 23 }, step_ = { .i = (127 - 12 + e2) << 23 };
+    const float   up = up_.f;
+    s->rstep[at / WT_B & 127] = step_.f;
+    line_t *const p1 = x->pre + (at & (PRE - 1));
+    for (int i = 0; i < WT_B; i++) p1[i] = whole(q[0][i] * up);
+    PIECES(x->pre, PRE, at - (pre - WT_B), z, step) { const float m = (float)z[i] * step, d = q[1][i]; q[0][i] = m + d; q[1][i] = m - d; }
     for (int h = 0; h < 2; h++) {
         for (int i = 0; i < WT_B; i++) e[h][i] = 0;
         for (int k = 0; k < WALLS; k++) { /* out of the lines themselves: what goes in there is smeared already */
             const uint32_t from = at - (uint32_t)wt_max((float)wall[h][k] * scale, WT_B);
-            float          over[WT_B];
-            const float   *z = piece(x->room[(2 * k + h) & (FDN - 1)], from, ROOM, over), g = wallg[k];
-            for (int i = 0; i < WT_B; i++) e[h][i] += z[i] * g;
+            PIECES(x->room[(2 * k + h) & (FDN - 1)], ROOM, from, z, step) e[h][i] += (float)z[i] * (step * wallg[k]);
         }
-        for (int k = 0; k < 4; k++) smear(q[h], x->ap[h * 4 + k], at, (uint32_t)((float)dif[h * 4 + k] * khz), 0.7f);
+        for (int k = 0; k < 4; k++) smear(s, q[h], x->ap[h * 4 + k], at, (uint32_t)((float)dif[h * 4 + k] * khz), 0.7f, up);
     }
     x->rphase += WT_B * s->per * 0.13f;
     x->rphase -= wt_floor(x->rphase);
     for (int k = 0; k < FDN; k++) {
         const float  n = wt_clamp((float)len[k] * scale, WT_B + 2 * SWAY, ROOM - WT_B - 2 * SWAY), a = (float)in[k] * scale;
         const float  g = wt_exp2(per * (n + wt_max(a, WT_B)));
-        const float *line = x->room[k];
+        const line_t *line = x->room[k];
         /* each at its own pace: 0.4 .. 0.9 Hz */
         const float to = SWAY * khz * wt_sin1(x->rphase * (float)(3 + (k * 3 & 7) % 5) + (float)k * 0.137f), d0 = x->rmod[k], dd = (to - d0) * STEPS;
         float       z = x->rlow[k], d = n + d0, h = x->rgain[k] > 0 ? x->rgain[k] : g;
         const float dh = (g - h) * STEPS;
-        for (int i = 0; i < WT_B; i++) {
+        const int   j0 = (int)d;
+        const uint32_t from = at - (uint32_t)j0, before = from - 1;
+        if ((int)(d + dd * WT_B) == j0 && (int)(d - dd) == j0) {
+            /* nearly always: between the same two points all the way */
+            float f = d - (float)j0, y1 = (float)line[before & (ROOM - 1)] * s->rstep[before / WT_B & 127];
+            PIECES(line, ROOM, from, q0, step) {
+                const float y = (float)q0[i] * step;
+                z += (y + (y1 - y) * f - z) * lp;
+                v[k][i] = z * h;
+                y1 = y; f += dd; h += dh;
+            }
+        } else for (int i = 0; i < WT_B; i++) {
             const int      j = (int)d;
             const float    f = d - (float)j;
             const uint32_t p = at + (uint32_t)i - (uint32_t)j;
-            const float    y = line[p & (ROOM - 1)];
-            z += (y + (line[(p - 1) & (ROOM - 1)] - y) * f - z) * lp;
+            const float    y = (float)line[p & (ROOM - 1)] * s->rstep[p / WT_B & 127];
+            z += (y + ((float)line[(p - 1) & (ROOM - 1)] * s->rstep[(p - 1) / WT_B & 127] - y) * f - z) * lp;
             v[k][i] = z * h;
             d += dd; h += dh;
         }
@@ -484,6 +564,9 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
     }
     float m = w * wet0;
     const float dm = ((w + dw * WT_B) * x->rwet - m) * STEPS;
+    top = 0; /* how loud the lines are, for the block to come: one point in four shows it */
+    for (int k = 0; k < FDN; k++) for (int i = k & 3; i < WT_B; i += 4) top = tall(top, &v[k][i]);
+    { const wt_bits t = { .u = top >> 1 }; s->rhold = wt_max(s->rhold, t.f); }
     for (int i = 0; i < WT_B; i++) {
         const float a = v[0][i], b = v[1][i], c = v[2][i], d = v[3][i], f0 = v[4][i], f = v[5][i], g = v[6][i], h = v[7][i];
         l[i] = l[i] * (1 - 0.3f * m) + (a - c + f0 - g + e[0][i]) * m * 0.76f; r[i] = r[i] * (1 - 0.3f * m) + (b - d + f - h + e[1][i]) * m * 0.76f;
@@ -495,12 +578,12 @@ static void room(wt *s, wt_fx *x, float *l, float *r)
         m += dm;
     }
     for (int k = 0; k < FDN; k++) {
-        smear(v[k], x->in[k], at, (uint32_t)wt_max((float)in[k] * scale, WT_B), 0.6f);
-        float *line = x->room[k] + (at & (ROOM - 1));
+        smear(s, v[k], x->in[k], at, (uint32_t)wt_max((float)in[k] * scale, WT_B), 0.6f, up);
+        line_t *line = x->room[k] + (at & (ROOM - 1));
         /* while one size gives way to another the lines go down to nothing with it: a step that got into them would come back */
-        float       o = wet0;
-        const float od = (x->rwet - wet0) * STEPS;
-        for (int i = 0; i < WT_B; i++) { line[i] = v[k][i] * o; o += od; }
+        float       o = wet0 * up;
+        const float od = (x->rwet - wet0) * up * STEPS;
+        for (int i = 0; i < WT_B; i++) { line[i] = whole(v[k][i] * o); o += od; }
     }
 }
 #else
@@ -621,4 +704,50 @@ void wt_fx_run(wt *s, float *l, float *r)
     room(s, x, l, r);
     press(s, x, l, r);
     x->at += WT_B;
+}
+
+/* ---- the curve of a filter, for the screen --------------------------------- */
+
+float wt_filter_gain(int type, float cut, float res, float hz, float rate)
+{
+    /* the answer to one spike, turned into one frequency of its spectrum would
+     * be slow; the formulas of the analogue models are near enough to draw */
+    const float w = hz * wt_rcp(cut), k = 2 - 1.95f * res;
+    float       re = 1 - w * w, im = k * w, n = wt_rcp(re * re + im * im + 1e-6f), a = 1;
+    switch (type) {
+    case WF_LP12: a = n; break;
+    case WF_BP12: a = im * im * n; break;
+    case WF_HP12: a = w * w * w * w * n; break;
+    case WF_NOTCH: a = re * re * n; break;
+    case WF_PEAK: { const float q = 1.2f - 0.9f * res, i2 = q * w, up = q * w * (1 + res * 5); a = (re * re + up * up) * wt_rcp(re * re + i2 * i2 + 1e-6f); break; }
+    case WF_LP24: case WF_LADDER: case WF_HP24: {
+        const float i1 = 1.848f * w, i2 = (1.848f - 1.80f * res) * w, m = wt_rcp((re * re + i1 * i1) * (re * re + i2 * i2) + 1e-6f), w4 = w * w * w * w;
+        a = type == WF_HP24 ? w4 * w4 * m : m;
+        break;
+    }
+    case WF_BP24: { const float i2 = (2 - 1.8f * res) * w, m = i2 * i2 * wt_rcp(re * re + i2 * i2 + 1e-6f); a = m * m; break; }
+    case WF_COMBP: case WF_COMBM: {
+        const float fb = (type == WF_COMBP ? 0.99f : -0.99f) * res * 0.8f, co = wt_sin1(w + 0.25f), g = 1 - 0.75f * res * res;
+        a = g * g * wt_rcp(1 + fb * fb - 2 * fb * co);
+        break;
+    }
+    case WF_PHASER: { /* the angle of six first-order all-passes */
+        const float t = w * wt_rcp(1 + w) * 0.5f; /* near atan(w)/pi */
+        const float co = wt_sin1(6 * t + 0.25f);
+        a = 0.5f * (1 + co) * wt_rcp(1 + res * res * 0.8f - 2 * res * 0.9f * co + 1e-3f) * (1 - 0.5f * res);
+        break;
+    }
+    default: { /* vowel: hz over the three */
+        const float p = wt_clamp(wt_log2(cut * (1.0f / 20)) * 0.1f, 0, 1) * 3.999f, u = p - (float)(int)p;
+        const int   v = (int)p;
+        a = 0;
+        for (int j = 0; j < 3; j++) {
+            const float f = 100 * wt_exp2(wt_formant[v][j] + (wt_formant[v + 1][j] - wt_formant[v][j]) * u), x = hz * wt_rcp(f), kk = 0.45f - 0.40f * res;
+            const float r2 = 1 - x * x, i2 = kk * x;
+            a += kk * 0.8f * x * x * wt_rcp(r2 * r2 + i2 * i2 + 1e-6f);
+        }
+    }
+    }
+    (void)rate;
+    return wt_sqrt(a);
 }

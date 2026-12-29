@@ -71,9 +71,15 @@ ESP32-S3 at 240 MHz, 44.1 kHz, `morph bench` on the S3-CAM board (28 December
 | a filter and the room | 43 | 5.5 | 7 |
 | factory sounds | 6.5 - 57 | 3.7 - 22.3 | |
 
-The effects are most of "nothing sounds", and the room is most of the effects:
-37 % of a core.  That is the external memory, not the arithmetic: reading and
-writing by the block instead of by the point changed nothing.
+Next to one another on two cores everything costs a fifth to a third more than
+that: both wait for the same memory outside the chip.
+
+What made it quicker on 29 December, for the next who looks: a room whose lines
+are in 16 bits with a step that follows its loudness (the traffic with that
+memory is what a room waits for; against 32 bits the difference is 60 dB under
+the tail), its code in the memory of the chip, saws of one loudness added three
+at a time in whole numbers, both sides of a filter in one loop, and the 150
+knobs looked at only when one has moved.
 
 ### Is the sound whole
 
@@ -82,10 +88,15 @@ writing by the block instead of by the point changed nothing.
 clock.  What a USB card really got is in the command `usb`: *ran dry* must not
 grow while MORPH plays.
 
-On the S3-CAM with a USB card at 44.1 kHz all 33 sounds, 5 s of the demo each: 0 gaps, at most 77 % of a turn (29 December 2026).
-The heaviest then sound with few voices: of a chord that is too much for the
-cores some notes fade out.  Titan keeps 2 to 4, Hoover 1, Wall of saws 1 or 2,
-Warm pad 4.
+On the S3-CAM with a USB card at 44.1 kHz all 33 sounds, 7 s of the demo each: 0 gaps, at most 81 % of a turn (29 December 2026).
+### When it is too much
+
+First the notes that were let go of already are faded out, then the unisons get
+thinner - 7 saws, 5, 3, the middle and the outermost stay, so it is as wide as
+it was - and only then a note is taken away.  The saws come back when there is
+time for them.  Before, notes were taken at once and one after another for the
+same delay, and a chord of Titan came down to one note.  `log=1` shows voices,
+their limit and the saws.
 
 The mixer keeps the rate of whoever opened it first, and MORPH takes what it is
 given.  Beside a program that plays at 22050 it plays at 22050 as well, at half

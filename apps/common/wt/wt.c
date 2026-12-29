@@ -3,6 +3,9 @@
  *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
+#if defined __XTENSA__ && !defined WT_SMALL /* on the CYD code is short of room, not of time */
+#pragma GCC optimize ("O2")
+#endif
 #include "wt_osc.h"
 
 #define STEPS (1.0f / WT_B)
@@ -94,7 +97,7 @@ void wt_init(wt *s, void *slow, uint32_t rate)
      * it, and the note keeps harmonics up to 13 kHz at least.  At 22 kHz that
      * would be heard. */
     s->lim = (rate >= 40000 ? 0.6f : 0.5f);
-    s->rng = 0x2545F491; s->limit = WT_POLY; s->lanes = 1; s->lgain = 1;
+    s->rng = 0x2545F491; s->limit = WT_POLY; s->thin = WT_UNI; s->lanes = 1; s->lgain = 1;
     wt_patch_init(&s->p);
 #ifdef WT_SMALL
     for (int i = 0; i < WT_VOICES; i++) s->v[i].f[0].type = s->v[i].f[1].type = -1;
@@ -210,11 +213,23 @@ static int parts(wt_lane *ln, const wt_table *t, int which, float p0, int l0, fl
     if (u1 > 0) part_add(ln, t, which, f1 + 1, l1, 0, u1 * k, p, f, l, &n);
     return n;
 }
-static void add(float *o, const part *p, uint32_t ph, uint32_t inc, const uint32_t *q, float g)
+static void add(float *o, const part *p, uint32_t ph, uint32_t inc, const uint32_t *q, float g, float to)
 {
-    const float a = p->a * g, d = (p->b - p->a) * g * STEPS;
+    const float a = p->a * g, d = (p->b * to - a) * STEPS;
     if (p->lv) { if (q) wt_add_at(o, p->t, p->lg, q, a, d); else wt_add(o, p->t, p->lg, ph, inc, a, d); }
     else if (q) wt_add_fine_at(o, p->t, q, a, d); else wt_add_fine(o, p->t, ph, inc, a, d);
+}
+/* Saws of one loudness that go to one place, up to three of them. */
+typedef struct { float *to, g, h; int n; uint32_t ph[3], inc[3]; } bunch;
+static void bunch_play(bunch *b, const part *p, int n)
+{
+    for (int k = 0; k < n && b->n; k++) {
+#ifndef WT_SMALL
+        if (b->n > 1) { /* without the four points of the lowest keys: what they take away lies far below what several saws do to one another */ (b->n == 2 ? wt_add2 : wt_add3)(b->to, p[k].t, p[k].lg, b->ph, b->inc, p[k].a * b->g, (p[k].b * b->h - p[k].a * b->g) * STEPS); continue; }
+#endif
+        for (int i = 0; i < b->n; i++) add(b->to, &p[k], b->ph[i], b->inc[i], NULL, b->g, b->h);
+    }
+    b->n = 0;
 }
 static int level_for(const wt *s, float inc) /* inc: cycles a sample */
 {
@@ -236,7 +251,7 @@ static float ends(const part *p, int n, float x, int last) /* the wave at x, at 
 static uint32_t turn(float x) { return (uint32_t)(int32_t)(x * 134217728.0f) << 5; } /* 0..15.99 cycles */
 
 /* where in the cycle to read for every place in it */
-static void bend(uint32_t *q, int mode, uint32_t ph, uint32_t inc, float a, float da, const float *mod)
+WT_COLD static void bend(uint32_t *q, int mode, uint32_t ph, uint32_t inc, float a, float da, const float *mod)
 {
     switch (mode) {
     case WW_SYNC: case WW_SOFT:
@@ -312,29 +327,39 @@ static void osc_run(const wt *s, wt_lane *ln, wt_voice *v, int which, float freq
     uint32_t *const q = ln->q;
     const int       n = parts(ln, t, which, o->pos, o->lv, pos, lv, p);
     const float     gc = wt_min(1, 2 - 2 * bl), gs = wt_min(1, 2 * bl);
-    float           power = 0;
-    for (int u = 0; u < uni; u++) { const int c = 2 * u == uni - 1 || (uni % 2 == 0 && (2 * u == uni || 2 * u == uni - 2)); const float g = uni == 1 || c ? gc : gs; power += uni == 1 ? 1 : g * g; }
-    const float     norm = wt_rcp(wt_max(wt_sqrt(power), 0.05f)), dp = uni > 1 ? 2 * wt_rcp((float)(uni - 1)) : 0;
+    /* Too much for the machine, and saws go before notes do.  The middle stays
+     * and the outermost, so it is as wide as it was; one that goes or comes back
+     * takes a block. */
+    const int       cap0 = fresh ? wt_clampi(s->thin, 3, WT_UNI) : o->thin, cap1 = wt_clampi(s->thin, 3, WT_UNI);
+    float           power = 0, power1 = 0;
+    for (int u = 0; u < uni; u++) { const int c = 2 * u == uni - 1 || (uni % 2 == 0 && (2 * u == uni || 2 * u == uni - 2)); const int out = u < uni - 1 - u ? u : uni - 1 - u; const float g = uni == 1 || c ? gc : gs, z = uni == 1 ? 1 : g * g; if (c || 2 * out < cap0 - 1) power += z; if (c || 2 * out < cap1 - 1) power1 += z; }
+    const float     norm = wt_rcp(wt_max(wt_sqrt(power), 0.05f)), norm1 = wt_rcp(wt_max(wt_sqrt(power1), 0.05f)), dp = uni > 1 ? 2 * wt_rcp((float)(uni - 1)) : 0;
     const float     near_ = r ? wt_sqrt(1 + wide) : 1, far_ = r ? wt_sqrt(1 - wide) : 0;
     float    *const left = ln->w[13], *const right = ln->w[14], *const mid = ln->w[15];
     for (int i = 0; i < WT_B; i++) left[i] = right[i] = mid[i] = 0;
-    int used = 0;
+    int   used = 0;
+    bunch some[6] = { { 0 } }; /* left, right and the middle, each of those that stay and those that go */
     for (int u = 0; u < uni; u++) {
         const float x = uni == 1 ? 0 : (float)u * dp - 1, d = apart(x) * spread;
         const int   c = uni == 1 || 2 * u == uni - 1 || (uni % 2 == 0 && (2 * u == uni || 2 * u == uni - 2));
-        const float g = uni == 1 ? 1 : (c ? gc : gs) * norm;
         const float f = wt_min(base * (1 + d * (1 + d * (0.5f + d * (1.0f / 6)))), 0.49f);
         const uint32_t inc = (uint32_t)(int32_t)(f * 2147483648.0f) << 1, ph = o->ph[u];
         const int   outer = u < uni - 1 - u ? u : uni - 1 - u;
+        const float g = uni == 1 ? 1 : c || 2 * outer < cap0 - 1 ? (c ? gc : gs) * norm : 0, g1 = uni == 1 ? 1 : c || 2 * outer < cap1 - 1 ? (c ? gc : gs) * norm1 : 0;
         float      *to = mid;
         if (r && uni > 1 && 2 * u != uni - 1) { const int side = (outer & 1) ^ (u > outer); to = side ? right : left; used |= 2; } else used |= 1;
-        if (g > 0.001f) {
-            if (!bent) for (int k = 0; k < n; k++) add(to, &p[k], ph, inc, NULL, g);
+        if (g > 0.001f || g1 > 0.001f) {
+            if (!bent) {
+                bunch *b = some;
+                while (b->n && (b->to != to || b->g != g || b->h != g1)) b++; /* left, right, the middle; on one side the middle in two loudnesses */
+                b->to = to; b->g = g; b->h = g1; b->ph[b->n] = ph; b->inc[b->n] = inc;
+                if (++b->n == 3) bunch_play(b, p, n);
+            }
             else {
                 float *const one = ln->w[16], *put = mode == WW_SOFT ? one : to;
                 bend(q, mode, ph, inc, w0, (w1 - w0) * STEPS, mod);
                 if (put == one) for (int i = 0; i < WT_B; i++) one[i] = 0;
-                for (int k = 0; k < n; k++) add(put, &p[k], 0, 0, q, g);
+                for (int k = 0; k < n; k++) add(put, &p[k], 0, 0, q, g, g1);
                 if (put == one) { /* let down at the ends of the cycle, so that nothing jumps */
                     uint32_t z = ph;
                     for (int i = 0; i < WT_B; i++) { float y = (float)z * P32 * 2 - 1; y *= y; y *= y; to[i] += one[i] * (1 - y * y); z += inc; }
@@ -354,6 +379,7 @@ static void osc_run(const wt *s, wt_lane *ln, wt_voice *v, int which, float freq
         }
         o->ph[u] = ph + inc * WT_B;
     }
+    for (int i = 0; i < 6; i++) bunch_play(&some[i], p, n);
     if (mode >= WW_AM) for (int b = 0; b < 3; b++) { /* loudness from the other one */
         float      *x = b == 0 ? mid : b == 1 ? left : right, a = o->amt;
         const float da = (amt - o->amt) * STEPS, half = mode == WW_AM ? 0.5f : 1;
@@ -363,7 +389,7 @@ static void osc_run(const wt *s, wt_lane *ln, wt_voice *v, int which, float freq
     if (!r) { for (int i = 0; i < WT_B; i++) l[i] = mid[i]; }
     else if (used == 1) for (int i = 0; i < WT_B; i++) l[i] = r[i] = mid[i];
     else for (int i = 0; i < WT_B; i++) { l[i] = mid[i] + left[i] * near_ + right[i] * far_; r[i] = mid[i] + right[i] * near_ + left[i] * far_; }
-    o->pos = pos; o->lv = (int8_t)lv; o->amt = amt; o->fresh = 0;
+    o->pos = pos; o->lv = (int8_t)lv; o->amt = amt; o->thin = (int8_t)cap1; o->fresh = 0;
 }
 #ifdef WT_SMALL
 /* worked out as it goes, the jumps rounded off over two points: four tables are 16 KB */
@@ -417,7 +443,8 @@ static void sub_run(const wt *s, wt_voice *v, float freq, float *o)
     if (v->fresh) { v->subl = (float)shape; v->sublv = (int8_t)lv; }
     const int   n = parts(NULL, &s->basic, 2, v->subl, v->sublv, (float)shape, lv, p);
     for (int i = 0; i < WT_B; i++) o[i] = 0;
-    for (int k = 0; k < n; k++) add(o, &p[k], v->subp, inc, NULL, 1);
+    if (v->subl == 0 && shape == 0) for (int k = 0; k < n; k++) p[k].lv = 1; /* a sine needs no four points */
+    for (int k = 0; k < n; k++) add(o, &p[k], v->subp, inc, NULL, 1, 1);
     v->subp += inc * WT_B; v->subl = (float)shape; v->sublv = (int8_t)lv;
 }
 #endif
@@ -470,9 +497,10 @@ static void send(float in[6][WT_B], uint8_t *full, int route, const float *l, co
 {
     for (int b = 0; b < 3; b++) {
         if (!(route == b || (route == WR_BOTH && b < 2) || (route == WR_DRY && b == 2))) continue;
+        void (*const to)(float *, const float *, float, float) = full[b] ? wt_mix : wt_put;
         full[b] = 1;
-        wt_mix(in[2 * b], l, g0[0], (g1[0] - g0[0]) * STEPS);
-        if (two) wt_mix(in[2 * b + 1], r, g0[1], (g1[1] - g0[1]) * STEPS);
+        to(in[2 * b], l, g0[0], (g1[0] - g0[0]) * STEPS);
+        if (two) to(in[2 * b + 1], r, g0[1], (g1[1] - g0[1]) * STEPS);
     }
 }
 static void sides(float level, float pan, int two, float *g) /* one side alone is not panned */
@@ -515,7 +543,6 @@ static void voice_run(wt *s, wt_lane *ln, wt_voice *v)
     if (s->p.v[WP_NOI_ON] && (s->p.v[WP_NOI_PAN] || v->m[WP_NOI_PAN] != 0)) v->stereo = 1;
     const int two = WT_SIDES > 1 && v->stereo;
     uint8_t   full[3] = { 0, 0, 0 };
-    for (int b = 0; b < 6; b++) for (int i = 0; i < WT_B; i++) in[b][i] = 0;
 
     const int subm = ((on[0] || v->o[0].g[0] > 0) && wa == WW_FMSUB) || ((on[1] || v->o[1].g[0] > 0) && wb == WW_FMSUB); /* one switched off sounds for a block more */
     const float fsub = 440 * wt_exp2((key - 69 + 12.0f * (float)s->p.v[WP_SUB_OCT]) * WT_LG2);
@@ -564,10 +591,16 @@ static void voice_run(wt *s, wt_lane *ln, wt_voice *v)
             wt_filter_run(&v->f[k], l, r, type, wt_clamp(hz, 20, 20000), cut, PC(WP_F1_RES + at), PC(WP_F1_DRIVE + at), PC(WP_F1_MIX + at), s->rate);
             if (v == &s->v[s->last]) s->cut_now[k] = cut;
         } else v->f[k].type = -1;
+        if (full[serial ? 1 : 2]) {
+            for (int i = 0; i < WT_B; i++) to[i] += l[i];
+            if (two) for (int i = 0; i < WT_B; i++) too[i] += r[i];
+        } else {
+            for (int i = 0; i < WT_B; i++) to[i] = l[i];
+            if (two) for (int i = 0; i < WT_B; i++) too[i] = r[i];
+        }
         full[serial ? 1 : 2] = 1;
-        for (int i = 0; i < WT_B; i++) to[i] += l[i];
-        if (two) for (int i = 0; i < WT_B; i++) too[i] += r[i];
     }
+    if (!full[2]) for (int b = 4; b < 6; b++) for (int i = 0; i < WT_B; i++) in[b][i] = 0;
     /* loudness: the first envelope, the force of the key, and the way out for one taken away */
     if (v->st == 3) v->fade = v->fade > 0.6f ? 0.5f : 0;
     const float force = 1 - s->base[WP_VEL] * (1 - v->vel * v->vel), amp = v->env[0].v * force * v->fade * 0.33f;
@@ -699,12 +732,28 @@ int wt_tables_seen(const wt *s) { return s->seen[0] == s->table[0] && s->seen[1]
 
 /* ---- a block ------------------------------------------------------------- */
 
+/* Turns of the processor's own clock: only what one core has measured itself may
+ * be taken from one another.  Elsewhere 0, and then who waits for whom tells. */
+static inline uint32_t turns(void)
+{
+    uint32_t c = 0;
+#if defined __XTENSA__ && !defined WT_SMALL
+    __asm__ volatile ("rsr.ccount %0" : "=a"(c));
+#endif
+    return c;
+}
 static void lane_run(wt *s, int k)
 {
+#ifndef WT_SMALL
+    const uint32_t t = turns();
+#endif
     wt_lane *ln = &s->lane[k];
     ln->cache.tick++;
     for (int i = 0; i < WT_B; i++) ln->dry[0][i] = ln->dry[1][i] = 0;
     for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st && s->v[i].lane == k) voice_run(s, ln, &s->v[i]);
+#ifndef WT_SMALL
+    s->lane_t[k] = turns() - t;
+#endif
 }
 void wt_pair(wt *s, void (*call)(void *), void *arg) { s->call = call; s->callarg = arg; s->lanes = call ? 2 : 1; }
 void wt_help(wt *s)
@@ -731,11 +780,22 @@ static void block(wt *s)
         }
     }
     /* the knobs, a little slower than the hand */
+#ifndef WT_SMALL
+    /* most of the time nobody turns any: to see that takes a twentieth of the time */
+    int moved = s->moving || !s->blocks;
+    for (int i = 0; i < WT_NP && !moved; i++) moved = s->p.v[i] != s->still[i];
+    s->moving = 0;
+    if (moved)
+#endif
     for (int i = 0; i < WT_NP; i++) {
         const wt_param *q = &wt_params[i];
         const float     x = unit(q, wt_clampi(s->p.v[i], q->least, q->most));
         if (!s->blocks || q->kind == WK_INT || q->kind == WK_ENUM || q->kind == WK_ONOFF || q->kind == WK_NOTE || wt_abs(x - s->base[i]) < 1e-4f) s->base[i] = x;
         else s->base[i] += (x - s->base[i]) * 0.2f;
+#ifndef WT_SMALL
+        s->still[i] = s->p.v[i];
+        if (s->base[i] != x) s->moving = 1;
+#endif
     }
     const uint32_t d = dsts(s);
     if (d != s->dsts) {
@@ -771,12 +831,16 @@ static void block(wt *s)
     int n = 0, load[2] = { 0, 0 };
     const int ahead = 0;
 #else
-    int n = 0, load[2] = { s->lanes > 1 ? s->lean : 0, 0 };
-    const int ahead = s->lanes > 1;
+    const int ahead = s->lanes > 1, lean = ahead ? s->lean : 0;
+    int n = 0, load[2] = { lean, 0 };
 #endif
     for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st) { n += s->v[i].st != 3; const int k = s->lanes > 1 && load[1] < load[0]; s->v[i].lane = (uint8_t)k; load[k] += 16; }
     s->sounding = n;
     const int both = load[1] > 0;
+#ifndef WT_SMALL
+    const uint32_t t0 = turns();
+    uint32_t       fx_t = 0;
+#endif
     float    *l = s->bus[0], *r = s->bus[1];
     if (both) { __sync_synchronize(); s->job++; s->call(s->callarg); }
 #ifndef WT_SMALL
@@ -784,11 +848,12 @@ static void block(wt *s)
         for (int i = 0; i < WT_B; i++) { l[i] = s->before[0][i]; r[i] = s->before[1][i]; }
         wt_fx_run(s, l, r);
         l = s->before[0]; r = s->before[1];
+        fx_t = turns() - t0;
     }
 #endif
     lane_run(s, 0);
 #ifndef WT_SMALL
-    if (ahead) { if (!both || s->done == s->job) s->lean += s->lean < 16 * WT_VOICES; else s->lean -= s->lean > 0; }
+    if (ahead && !fx_t) { if (!both || s->done == s->job) s->lean += s->lean < 16 * WT_VOICES; else s->lean -= s->lean > 0; }
 #endif
     if (both) {
         /* The other half takes as long as this one.  If it is not there long after,
@@ -796,6 +861,16 @@ static void block(wt *s)
         for (uint32_t n = 0; s->done != s->job;) if (++n > 50000 && s->rest) { s->rest(); n = 40000; }
         __sync_synchronize();
     }
+#ifndef WT_SMALL
+    if (fx_t) {
+        const int on1 = load[1] / 16, on0 = (load[0] - lean) / 16;
+        if (on0 + on1) {
+            const float each = (float)((on0 ? s->lane_t[0] : 0) + (on1 ? s->lane_t[1] : 0)) * wt_rcp((float)(on0 + on1));
+            s->voice_t += (each - s->voice_t) * (s->voice_t > 0 ? 0.1f : 1);
+        }
+        if (s->voice_t > 0) s->lean = (int)wt_min(16.0f * (float)fx_t * wt_rcp(s->voice_t), 16 * WT_VOICES);
+    }
+#endif
 
     const wt_voice *v = &s->v[s->last];
     matrix(s, v, s->gm);

@@ -17,6 +17,47 @@ void wt_add(float *o, const int16_t *t, int lg, uint32_t ph, uint32_t inc, float
         ph += inc;
     }
 }
+#ifndef WT_SMALL /* there every byte of this file is one the room has not */
+/* Two and three at once that differ in pitch only: the sum is made in whole
+ * numbers, so what a point costs besides the reading is paid once.  Three of
+ * a super saw take the time of one and a half. */
+void wt_add2(float *o, const int16_t *t, int lg, const uint32_t *ph, const uint32_t *inc, float g, float dg)
+{
+    const int sh = 19 - lg;
+    uint32_t  a = ph[0], b = ph[1];
+    const uint32_t da = inc[0], db = inc[1];
+    g *= 4; dg *= 4; /* 13 bits between two points, not 15: three fit in a word */
+    for (int i = 0; i < WT_B; i++) {
+        uint32_t       p = a >> sh;
+        const int16_t *q = t + (p >> 13);
+        int32_t        y = q[0] * 8192 + (q[1] - q[0]) * (int32_t)(p & 8191);
+        p = b >> sh; q = t + (p >> 13);
+        y += q[0] * 8192 + (q[1] - q[0]) * (int32_t)(p & 8191);
+        a += da; b += db;
+        o[i] += (float)y * g;
+        g += dg;
+    }
+}
+void wt_add3(float *o, const int16_t *t, int lg, const uint32_t *ph, const uint32_t *inc, float g, float dg)
+{
+    const int sh = 19 - lg;
+    uint32_t  a = ph[0], b = ph[1], c = ph[2];
+    const uint32_t da = inc[0], db = inc[1], dc = inc[2];
+    g *= 4; dg *= 4;
+    for (int i = 0; i < WT_B; i++) {
+        uint32_t       p = a >> sh;
+        const int16_t *q = t + (p >> 13);
+        int32_t        y = q[0] * 8192 + (q[1] - q[0]) * (int32_t)(p & 8191);
+        p = b >> sh; q = t + (p >> 13);
+        y += q[0] * 8192 + (q[1] - q[0]) * (int32_t)(p & 8191);
+        p = c >> sh; q = t + (p >> 13);
+        y += q[0] * 8192 + (q[1] - q[0]) * (int32_t)(p & 8191);
+        a += da; b += db; c += dc;
+        o[i] += (float)y * g;
+        g += dg;
+    }
+}
+#endif
 void wt_add_at(float *o, const int16_t *t, int lg, const uint32_t *ph, float g, float dg)
 {
     const int sh = 32 - lg;
@@ -50,6 +91,11 @@ void wt_mix(float *o, const float *x, float g, float dg)
     for (int i = 0; i < WT_B; i++) { o[i] += x[i] * g; g += dg; }
 }
 
+void wt_put(float *o, const float *x, float g, float dg)
+{
+    for (int i = 0; i < WT_B; i++) { o[i] = x[i] * g; g += dg; }
+}
+
 /* ---- filters ------------------------------------------------------------- */
 
 #define STEPS (1.0f / WT_B)
@@ -71,6 +117,41 @@ void wt_svf(float *x, float *s, const float *c, const float *d)
     }
     s[0] = u; s[1] = w;
 }
+#ifndef WT_SMALL
+/* Two sides with one set of numbers: they are read and moved once. */
+void wt_svf2(float *restrict l, float *restrict r, float *restrict sl, float *restrict sr, const float *c, const float *d)
+{
+    for (int i = 0; i < 6; i++) if (d[i] != 0) { wt_svf(l, sl, c, d); wt_svf(r, sr, c, d); return; }
+    const float a1 = c[0], a2 = c[1], a3 = c[2], m0 = c[3], m1 = c[4], m2 = c[5];
+    for (int h = 0; h < 2; h++) {
+        float *restrict x = h ? r : l, *restrict s = h ? sr : sl;
+        float u = s[0], w = s[1];
+        for (int i = 0; i < WT_B; i++) {
+            const float v0 = x[i], v3 = v0 - w;
+            const float v1 = a1 * u + a2 * v3, v2 = w + a2 * u + a3 * v3;
+            u = v1 + v1 - u; w = v2 + v2 - w;
+            x[i] = m0 * v0 + m1 * v1 + m2 * v2;
+        }
+        s[0] = u; s[1] = w;
+    }
+}
+/* two poles that let the lows through, both sides */
+static void low2(float *restrict l, float *restrict r, float *restrict sl, float *restrict sr, const float *c, const float *d)
+{
+    float       a1 = c[0], a2 = c[1], a3 = c[2], u = sl[0], w = sl[1], p = sr[0], q = sr[1];
+    const float d1 = d[0], d2 = d[1], d3 = d[2];
+    for (int i = 0; i < WT_B; i++) {
+        float v3 = l[i] - w, v1 = a1 * u + a2 * v3, v2 = w + a2 * u + a3 * v3;
+        l[i] = v2;
+        u = v1 + v1 - u; w = v2 + v2 - w;
+        v3 = r[i] - q; v1 = a1 * p + a2 * v3; v2 = q + a2 * p + a3 * v3;
+        r[i] = v2;
+        p = v1 + v1 - p; q = v2 + v2 - q;
+        a1 += d1; a2 += d2; a3 += d3;
+    }
+    sl[0] = u; sl[1] = w; sr[0] = p; sr[1] = q;
+}
+#endif
 /* the same as a band of its own, added to `o` */
 static void band(float *o, const float *x, float *s, const float *c, const float *d)
 {
@@ -123,7 +204,7 @@ void wt_poles(float *c, float g, float k)
 {
     c[0] = wt_rcp(1 + g * (g + k)); c[1] = g * c[0]; c[2] = g * c[1];
 }
-static const float k_formant[5][3] = { /* octaves above 100 Hz: a e i o u */
+const float wt_formant[5][3] = { /* octaves above 100 Hz: a e i o u */
     { 2.87f, 3.45f, 4.61f }, { 2.00f, 4.20f, 4.64f }, { 1.43f, 4.52f, 4.91f }, { 2.17f, 3.07f, 4.58f }, { 1.58f, 3.12f, 4.49f } };
 
 static void aims(int type, float *c, float *c2, float hz, float cut01, float res, float rate)
@@ -147,7 +228,7 @@ static void aims(int type, float *c, float *c2, float hz, float cut01, float res
         const int   v = (int)p;
         k = 0.45f - 0.40f * res;
         for (int j = 0; j < 3; j++) {
-            const float f = 100 * wt_exp2(k_formant[v][j] + (k_formant[v + 1][j] - k_formant[v][j]) * u), gg = wt_tan1(wt_min(f * per, 0.45f));
+            const float f = 100 * wt_exp2(wt_formant[v][j] + (wt_formant[v + 1][j] - wt_formant[v][j]) * u), gg = wt_tan1(wt_min(f * per, 0.45f));
             float t[3];
             wt_poles(t, gg, k);
             c[3 * j] = t[0]; c[3 * j + 1] = t[1]; c[3 * j + 2] = gg;
@@ -180,8 +261,17 @@ void wt_filter_run(wt_filter *f, float *l, float *r, int type, float cut, float 
         if (drive > 0.002f || f->drv > 0.002f) {
             float g = 1 + f->drv * f->drv * 20, w = wt_min(1, f->drv * 10), p = wt_rcp(1 + f->drv * 1.2f);
             const float dg = (1 + drive * drive * 20 - g) * STEPS, dw = (wt_min(1, drive * 10) - w) * STEPS, dp = (wt_rcp(1 + drive * 1.2f) - p) * STEPS;
-            for (int i = 0; i < WT_B; i++) { x[i] += w * (sat(x[i] * g) * p - x[i]); g += dg; w += dw; p += dp; }
+            if (w == 1 && dw == 0) for (int i = 0; i < WT_B; i++) { x[i] = sat(x[i] * g) * p; g += dg; p += dp; }
+            else for (int i = 0; i < WT_B; i++) { x[i] += w * (sat(x[i] * g) * p - x[i]); g += dg; w += dw; p += dp; }
         }
+#ifndef WT_SMALL
+        if (r && !some && (type == WF_LP24 || type == WF_LP12)) {
+            if (!h) continue; /* both together, once both have been driven */
+            low2(l, r, f->s[0], f->s[1], f->c, d);
+            if (type == WF_LP24) low2(l, r, f->s[0] + 2, f->s[1] + 2, f->c + 6, d + 6);
+            continue;
+        }
+#endif
         switch (type) {
         case WF_LADDER: ladder(x, s, f->c, d); break;
         case WF_COMBP: case WF_COMBM: if (f->line[h]) wt_comb(x, f->line[h], f->at, s, f->c, d); break;
@@ -204,50 +294,6 @@ void wt_filter_run(wt_filter *f, float *l, float *r, int type, float cut, float 
     f->drv = drive; f->mix = mix;
     for (int i = 0; i < 12; i++) f->c[i] = c[i];
 }
-float wt_filter_gain(int type, float cut, float res, float hz, float rate)
-{
-    /* the answer to one spike, turned into one frequency of its spectrum would
-     * be slow; the formulas of the analogue models are near enough to draw */
-    const float w = hz * wt_rcp(cut), k = 2 - 1.95f * res;
-    float       re = 1 - w * w, im = k * w, n = wt_rcp(re * re + im * im + 1e-6f), a = 1;
-    switch (type) {
-    case WF_LP12: a = n; break;
-    case WF_BP12: a = im * im * n; break;
-    case WF_HP12: a = w * w * w * w * n; break;
-    case WF_NOTCH: a = re * re * n; break;
-    case WF_PEAK: { const float q = 1.2f - 0.9f * res, i2 = q * w, up = q * w * (1 + res * 5); a = (re * re + up * up) * wt_rcp(re * re + i2 * i2 + 1e-6f); break; }
-    case WF_LP24: case WF_LADDER: case WF_HP24: {
-        const float i1 = 1.848f * w, i2 = (1.848f - 1.80f * res) * w, m = wt_rcp((re * re + i1 * i1) * (re * re + i2 * i2) + 1e-6f), w4 = w * w * w * w;
-        a = type == WF_HP24 ? w4 * w4 * m : m;
-        break;
-    }
-    case WF_BP24: { const float i2 = (2 - 1.8f * res) * w, m = i2 * i2 * wt_rcp(re * re + i2 * i2 + 1e-6f); a = m * m; break; }
-    case WF_COMBP: case WF_COMBM: {
-        const float fb = (type == WF_COMBP ? 0.99f : -0.99f) * res * 0.8f, co = wt_sin1(w + 0.25f), g = 1 - 0.75f * res * res;
-        a = g * g * wt_rcp(1 + fb * fb - 2 * fb * co);
-        break;
-    }
-    case WF_PHASER: { /* the angle of six first-order all-passes */
-        const float t = w * wt_rcp(1 + w) * 0.5f; /* near atan(w)/pi */
-        const float co = wt_sin1(6 * t + 0.25f);
-        a = 0.5f * (1 + co) * wt_rcp(1 + res * res * 0.8f - 2 * res * 0.9f * co + 1e-3f) * (1 - 0.5f * res);
-        break;
-    }
-    default: { /* vowel: hz over the three */
-        const float p = wt_clamp(wt_log2(cut * (1.0f / 20)) * 0.1f, 0, 1) * 3.999f, u = p - (float)(int)p;
-        const int   v = (int)p;
-        a = 0;
-        for (int j = 0; j < 3; j++) {
-            const float f = 100 * wt_exp2(k_formant[v][j] + (k_formant[v + 1][j] - k_formant[v][j]) * u), x = hz * wt_rcp(f), kk = 0.45f - 0.40f * res;
-            const float r2 = 1 - x * x, i2 = kk * x;
-            a += kk * 0.8f * x * x * wt_rcp(r2 * r2 + i2 * i2 + 1e-6f);
-        }
-    }
-    }
-    (void)rate;
-    return wt_sqrt(a);
-}
-
 /* ---- frames in fast memory ----------------------------------------------- */
 
 #define FRESH 12u /* blocks: what was played so lately is not thrown out for another */

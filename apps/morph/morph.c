@@ -152,6 +152,8 @@ static void loudest(void)
 static void sound_turn(void)
 {
     static int      calm, mean, turns;
+    static int      since = 9999, hold = 100; /* turns since the saws came back, and how long they are to wait */
+    static int32_t  owed;           /* how late it was when that was last looked at */
     static uint32_t give = ~0u;     /* what handing a turn over costs when nothing is waited for: a USB card's rate changer */
     const ag_time_t t = ag_micros();
     take();
@@ -167,12 +169,27 @@ static void sound_turn(void)
     calm++;
     /* what the output holds is some 40 ms, and a voice needs a turn or two to
      * fade: a heavy chord is cut in its first 20 ms or it is heard to break */
-    if (behind > (int32_t)s_turn * 2 / 3 && mean > 88 * 16 && calm > 5) {
-        const int on = s_s->sounding, fit = on * 80 * 16 / mean;
-        s_limit = fit < 1 ? 1 : fit < on ? fit : on > 1 ? on - 1 : 1;
-        s_s->limit = s_limit;
-        calm = 0;
-    } else if (behind < (int32_t)s_turn && mean < 80 * 16 && s_limit < WT_POLY && calm > 80) { s_s->limit = ++s_limit; calm = 0; }
+    /* and once: what is late already takes a while to be made up, and cut for it
+     * again and again a chord of four came down to one note */
+    const int worse = behind > owed;
+    if (calm % 6 == 0) owed = behind;
+    if (behind > (int32_t)s_turn * 2 / 3 && mean > 88 * 16 && calm > 5 && worse) {
+        const int saws = (int)wt_max(s_s->p.v[WP_A_ON] ? s_s->p.v[WP_A_UNI] : 0, s_s->p.v[WP_B_ON] ? s_s->p.v[WP_B_UNI] : 0), on = s_s->sounding;
+        int       down = 0;
+        for (int i = 0; i < WT_VOICES; i++) down += s_s->v[i].st == 1;
+        if (down && down < on) s_s->limit = s_limit = down; /* first what was let go of already: the new chord covers it */
+        else if (saws > 3 && s_s->thin > 3) {               /* then saws: a chord of thinner notes is still that chord */
+            s_s->thin = s_s->thin > 5 && saws > 5 ? 5 : 3;
+            hold = since < 700 ? 1700 : 100; since = 9999;  /* tried and could not: not again for ten seconds, or it would be heard to breathe */
+        } else {                                            /* and notes last */
+            const int fit = on * 80 * 16 / mean;
+            s_limit = fit < 1 ? 1 : fit < on ? fit : on > 1 ? on - 1 : 1;
+            s_s->limit = s_limit;
+        }
+        calm = 0; owed = behind;
+    } else if (behind < (int32_t)s_turn && mean < 80 * 16 && s_limit < WT_POLY && calm > (mean < 70 * 16 ? 12 : 80)) { s_s->limit = ++s_limit; calm = 0; }
+    else if (s_s->thin < WT_UNI && behind < (int32_t)s_turn && mean < 74 * 16 && --hold < 0) { s_s->thin = s_s->thin < 5 ? 5 : WT_UNI; since = 0; hold = 100; }
+    if (since < 9999) since++;
     const ag_time_t w = ag_micros();
     (void)ag_pcm_write(&s_out, s_pcm, CHUNK);
     const uint32_t sent = (uint32_t)(ag_micros() - w);
@@ -660,11 +677,11 @@ static void line(const char *name)
               (unsigned)(each / 10), (unsigned)(each % 10), (unsigned)(none < 850 && each ? (850 - none) / each : 0));
     s_s->p.v[WP_MODE] = (int16_t)mode; s_s->p.v[WP_POLY] = (int16_t)poly;
 }
-static void bench(void)
+static void bench(int only) /* 0: everything, half a minute; else the room and this preset */
 {
     static const struct { const char *name; int uni, warp, two, filt, lfo; } k[] = { { "a table and a filter", 1, 0, 0, 1, 0 }, { "the same, no filter", 1, 0, 0, 0, 0 }, { "position moves", 1, 0, 0, 1, 1 }, { "two tables, 2 filters", 1, 0, 1, 2, 0 }, { "bent", 1, WW_BENDP, 0, 1, 0 }, { "7 wide", 7, 0, 0, 1, 0 }, { "two, each 7 wide", 7, 0, 1, 1, 0 }, { "a filter and the room", 1, 0, 0, 1, 2 } };
     ag_printf("one core, %u Hz, percent of real time; `fit`: voices in 85%%\n", (unsigned)s_rate);
-    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+    for (unsigned i = only ? sizeof k / sizeof k[0] - 1 : 0; i < sizeof k / sizeof k[0]; i++) {
         wt_preset_init(&s_t);
         s_s->p = s_t.p;
         int16_t *v = s_s->p.v;
@@ -675,7 +692,7 @@ static void bench(void)
         if (k[i].lfo == 1) s_s->p.slot[0] = (wt_slot){ WS_LFO1, WP_A_POS, 0, WT_BIPOLAR, 60 };
         line(k[i].name);
     }
-    for (int i = 0; i < wt_nfpresets; i++) {
+    for (int i = only ? only - 1 : 0; i < (only ? only : wt_nfpresets); i++) {
         (void)wt_fpreset_get(i, 1, &s_t);
         s_s->p = s_t.p;
         s_need = 3; while (s_need) make();
@@ -820,7 +837,7 @@ static int program(int argc, char **argv)
 
     ag_printf("morph: engine %u B in %s memory, frames %u + %u KB, %u Hz\n", (unsigned)sizeof *s_s, fast ? "fast" : "ordinary", (unsigned)kept[0], (unsigned)kept[1], (unsigned)s_rate);
     int code = 0;
-    if (measure) { bench(); goto free_all; }
+    if (measure) { bench(wt_clampi(preset, 0, wt_nfpresets)); goto free_all; }
 
 #ifdef WT_SMALL
     if (open_ && !had_open) {
@@ -900,7 +917,7 @@ static int program(int argc, char **argv)
         if (log && now - told > (uint32_t)log * 1000u) {
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - had) * CHUNK * 100000u / s_rate / (now - told));
             had = n; told = now;
-            ag_printf("morph: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, voices %d of %d, loudest %u%%, frames copied %u, not had %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_s->sounding, s_limit, (unsigned)s_heard, (unsigned)(s_s->lane[0].cache.copies + s_s->lane[1].cache.copies), (unsigned)(s_s->lane[0].cache.misses + s_s->lane[1].cache.misses));
+            ag_printf("morph: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, voices %d of %d, loudest %u%%, frames copied %u, not had %u, saws %d\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_s->sounding, s_limit, (unsigned)s_heard, (unsigned)(s_s->lane[0].cache.copies + s_s->lane[1].cache.copies), (unsigned)(s_s->lane[0].cache.misses + s_s->lane[1].cache.misses), s_s->thin);
             s_worst = s_deepest = s_heard = s_sends = 0;
 #ifdef WT_SMALL
             unsigned kb = 64; /* tried, not asked: see room() */

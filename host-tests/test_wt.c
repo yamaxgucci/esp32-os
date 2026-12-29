@@ -525,10 +525,36 @@ static void test_pair(void)
     free(second); second = 0;
 }
 
+/* Fewer saws in a unison while it sounds: no louder, no quieter, no wider or
+ * narrower, and no click on the way - down, down again and all the way back. */
+static void test_thin(void)
+{
+    enum { N = 64 * 1200 };
+    table(0, "saw(x)", 0);
+    for (int uni = 4; uni <= WT_UNI; uni++) for (int wide = 0; wide < 2; wide++) {
+        double loud[4], step[4];
+        for (int way = 0; way < 4; way++) { /* 7 all the way, 5, 3, and one after another every 40 ms */
+            fresh();
+            s_s->p.v[WP_A_UNI] = (int16_t)uni; s_s->p.v[WP_A_DET] = 400; s_s->p.v[WP_A_WIDTH] = (int16_t)(wide * 1000); s_s->p.v[WP_E1_SUS] = 1000;
+            s_s->thin = way == 1 ? 5 : way == 2 ? 3 : WT_UNI;
+            wt_note_on(s_s, 57, 127);
+            for (int b = 0; b < N / 64; b++) { if (way == 3 && b % 28 == 0) s_s->thin = (int[]){ WT_UNI, 5, 3, 5 }[b / 28 % 4]; wt_render(s_s, s_pcm + 128 * b, 64); }
+            loud[way] = 0; step[way] = 0;
+            for (int i = 8192; i < N - 1; i++) { loud[way] += (double)s_pcm[2 * i] * s_pcm[2 * i]; const double d = s_pcm[2 * i + 2] - s_pcm[2 * i]; step[way] += fabs(d) > 3000 ? 1 : 0; }
+        }
+        for (int way = 1; way < 4; way++) {
+            const double d = 10 * log10(loud[way] / loud[0]);
+            if (fabs(d) > 1.6) printf("  wt: %d saws, wide %d, way %d: %.1f dB\n", uni, wide, way, d);
+            AG_CHECK(fabs(d) < 1.6);
+        }
+        AG_CHECK(step[3] <= 1.35 * wt_max((float)step[0], wt_max((float)step[1], (float)step[2])) + 20);
+    }
+}
+
 /* in parts, so that they can also be run beside each other */
 int wt_test_part(int i)
 {
-    static void (*const k[])(void) = { test_math, test_expr, test_table, test_wav, test_alias, test_clicks, test_filter, test_matrix, test_voices, test_preset, test_any, test_factory, test_room, test_pair };
+    static void (*const k[])(void) = { test_math, test_expr, test_table, test_wav, test_alias, test_clicks, test_filter, test_matrix, test_voices, test_preset, test_any, test_factory, test_room, test_pair, test_thin };
     if (i >= (int)(sizeof k / sizeof k[0])) return 0;
     ready();
     k[i]();
