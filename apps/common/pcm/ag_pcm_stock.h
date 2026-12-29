@@ -83,6 +83,16 @@ static inline int ag_pcm_stock_after(ag_pcm_t *o, ag_pcm_stock_t *s, int32_t ahe
     return full;
 }
 
+/* A note came `late` frames after its place: whoever sent it keeps less ready
+ * than we do.  Of the `held` that lie in the mixer what is over goes, but no more. */
+static inline void ag_pcm_stock_yield(const ag_pcm_t *o, ag_pcm_stock_t *s, uint32_t held, int32_t late, int32_t ahead_us)
+{
+    if (s->on <= 0 || late <= 0 || held > o->rate || late > (int32_t)o->rate) return;
+    const int32_t over = (int32_t)(held * 1000u / o->rate * 1000u) - ahead_us, by = (int32_t)((uint32_t)late * 1000u / o->rate * 1000u);
+    const int32_t give = over < by ? over : by;
+    if (give > 0 && s->owe > -give) s->owe = -give;
+}
+
 /* After the wait: the next turn a little sooner, or later. */
 static inline void ag_pcm_stock_pace(ag_pcm_t *o, ag_pcm_stock_t *s, int32_t ahead_us, int late)
 {

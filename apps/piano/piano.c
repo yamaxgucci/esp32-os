@@ -102,6 +102,7 @@ static void play(uint32_t e, int in) /* in: at which sample of the block */
 static uint16_t     s_stamp;       /* the place of the next message, if it was told */
 static uint16_t     s_place[RING]; /* of ring 1: the places that came with the notes */
 static ag_mixwait_t s_wait;
+static int32_t      s_late;        /* of this turn's notes the latest, in frames */
 static int within(uint32_t p, uint32_t at) { const int32_t d = (int32_t)(p - at); return d < 0 ? 0 : d * PNO_B / s_chunk; }
 #endif
 /* What is to sound in the next block, that begins at `at` of the mixer's sound. */
@@ -124,6 +125,7 @@ static void take_at(int placed, uint32_t at)
         if (stamp && placed) {
             p = ag_mixstamp_place(stamp, at);
             if (ag_mixwait_put(&s_wait, p, end, s_rate, v)) { __sync_synchronize(); s_ring[k].rd++; continue; }
+            if ((int32_t)(at - p) > s_late) s_late = (int32_t)(at - p);
             in = (int32_t)(p - end) < 0 ? within(p, at) : 0;
         }
 #endif
@@ -172,6 +174,10 @@ static void sound_turn(void)
     uint32_t at = 0, held = 0;
     const int placed = s_stock.on > 0 && ag_mixpos_next(&s_out, &at, &held);
     take_at(placed, at);
+#ifndef PNO_SMALL
+    if (placed) ag_pcm_stock_yield(&s_out, &s_stock, held, s_late, ahead);
+    s_late = 0;
+#endif
     knobs();
     pno_render(s_p, s_pcm, s_chunk == MOST);
     const uint32_t us = (uint32_t)(ag_micros() - t);

@@ -125,6 +125,7 @@ static void play(uint32_t e)
 static uint16_t     s_stamp;       /* the place of the next message, if it was told */
 static uint16_t     s_place[RING]; /* of ring 1: the places that came with the notes */
 static ag_mixwait_t s_wait;
+static int32_t      s_late;        /* of this turn's notes the latest, in frames */
 #define SAID 200
 static struct { uint32_t at; int32_t late; uint8_t key; } s_said[SAID]; /* the first notes that had a place: for log= */
 static volatile int s_nsaid;
@@ -159,6 +160,7 @@ static void take_at(int placed, uint32_t at)
             p = ag_mixstamp_place(stamp, at);
             if (ag_mixwait_put(&s_wait, p, at + WT_B, s_rate, v)) continue;
             said(v, at, p);
+            if ((int32_t)(at - p) > s_late) s_late = (int32_t)(at - p);
         }
         play(v);
 #else
@@ -219,6 +221,8 @@ static void sound_turn(void)
     uint32_t  at = 0, held = 0;
     const int placed = s_stock.on > 0 && ag_mixpos_next(&s_out, &at, &held);
     for (int i = 0; i < CHUNK; i += WT_B) { take_at(placed, at + (uint32_t)i); wt_render(s_s, s_pcm + 2 * i, WT_B); }
+    if (placed) ag_pcm_stock_yield(&s_out, &s_stock, held, s_late, ahead);
+    s_late = 0;
 #endif
     const uint32_t us = (uint32_t)(ag_micros() - t);
     ag_pcm_mark_render(&s_out, us);

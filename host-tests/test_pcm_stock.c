@@ -88,6 +88,14 @@ int main(void)
     CHECK(g_st.ring_used / FB < 4 * CHUNK + PERIOD);
     printf("  after a pause of 110 ms the queue is back at %u ms\n", (unsigned)(g_st.ring_used / FB * 1000 / RATE));
 
+    /* a note that was late asks for the same, and never for the last of it */
+    begin("/dev/pcmmix", 3 * CHUNK);
+    (void)holes(100);
+    s.owe = 0; ag_pcm_stock_yield(&o, &s, 1500, 400, AHEAD); CHECK(s.owe == -18000);
+    s.owe = 0; ag_pcm_stock_yield(&o, &s, 700, 2000, AHEAD); CHECK(s.owe < 0 && s.owe >= 26000 - 32000);
+    s.owe = 0; ag_pcm_stock_yield(&o, &s, 300, 2000, AHEAD); CHECK(s.owe == 0);
+    s.owe = 0; ag_pcm_stock_yield(&o, &s, 1500, -5, AHEAD); CHECK(s.owe == 0);
+
     /* another output tells of no queue: not known, and the time is left alone */
     static const char *const other[] = { "/dev/pcm0", "/dev/pcmusb", "/dev/pcmnull", "x", "" };
     for (int i = 0; i < 5; i++) {
