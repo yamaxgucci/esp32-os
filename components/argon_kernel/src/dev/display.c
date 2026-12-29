@@ -1605,6 +1605,7 @@ static ag_err_t gfx_acquire(ag_gfxinfo_t *out)
     return AG_OK;
 }
 
+static bool s_taking; /* it is ag_display_force_release */
 static void gfx_release(void)
 {
     if (!s_acquired) {
@@ -1643,8 +1644,14 @@ static void gfx_release(void)
         }
         return;
     }
-    /* Show the last drawn frame and keep a snapshot for gfxdump / Alt-Tab. */
-    present_draw_to_front();
+    /* Show the last drawn frame and keep a snapshot for gfxdump / Alt-Tab.
+     * Taken away, it is not shown: whoever takes the panel paints all of it
+     * next, and a whole panel is thirty milliseconds. */
+    if (!s_taking) {
+        present_draw_to_front();
+    } else if (s_draw != NULL && s_front != NULL && s_draw != s_front) {
+        memcpy(s_front, s_draw, fb_bytes());
+    }
     if (s_snap != NULL && s_front != NULL) {
         memcpy(s_snap, s_front, fb_bytes());
         s_have_snap = true;
@@ -2415,7 +2422,9 @@ void ag_display_force_release(void)
     /* whoever's context this runs in - Ctrl+\ is read inside the owner's own
      * poll for input - it is taken, not let go */
     const ag_pid_t owner = s_acquired ? s_owner : AG_PID_KERNEL;
+    s_taking = true;
     gfx_release();
+    s_taking = false;
     s_taken_from = owner;
 }
 
@@ -2465,7 +2474,12 @@ void ag_display_focus_back(ag_pid_t pid)
     } else {
         s_draw = s_front;
     }
-    panel_present();
+    /* In strips: a program that has its own to send waits for the blit lock, and
+     * who holds it for a whole panel is lifted to that program's priority, on the
+     * core where sound is made. */
+    for (int32_t y = 0; y < (int32_t)s_h; y += 16) {
+        panel_present_rows(y, (int32_t)s_h - y < 16 ? (int32_t)s_h - y : 16);
+    }
 }
 
 void ag_display_show_overlay(const char *label)

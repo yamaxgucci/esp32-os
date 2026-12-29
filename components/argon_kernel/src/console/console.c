@@ -442,7 +442,6 @@ static void sink_to_transport(void *ctx, const char *data, size_t len)
     }
 }
 
-/* Caller holds the lock. */
 static volatile int64_t s_paint_us; /* since when the console's task is low; 0 it is not */
 static volatile int64_t s_high_us;  /* until when it paints from above */
 static void painting(bool low) /* the console's task alone */
@@ -464,6 +463,7 @@ void ag_console_paint_watch(void)
     }
 }
 
+/* Caller holds the lock. */
 static void render_all(void)
 {
     for (int i = 0; i < AG_CON_MAX_ENDPOINTS; i++) {
