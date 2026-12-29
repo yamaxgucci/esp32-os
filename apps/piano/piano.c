@@ -38,8 +38,10 @@ AG_APP_SIZED("PIANO", "1.0", "argon", 0, 8 * 1024, 4 * 1024);
 #define TONES 200
 #define MODES 420
 #define SPARE (24u * 1024)
+#define get(n) ag_malloc_caps(n, AG_MEM_FAST) /* the arena of a program is 4 KB there */
 #else
 AG_APP_SIZED("PIANO", "1.0", "argon", 0, 8 * 1024, 256 * 1024);
+#define get(n) ag_malloc(n)
 #define BAND 16
 #define RATE 44100
 #define TONES 800
@@ -396,16 +398,16 @@ static int program(int argc, char **argv)
     ag_meminfo(&have);
     int fast = have.fast_free > sizeof *s_p + SPARE;
     s_p = fast ? ag_malloc_caps(sizeof *s_p, AG_MEM_FAST) : NULL;
-    if (!s_p) { fast = 0; s_p = ag_malloc(sizeof *s_p); }
-    pno_t    *t = ag_malloc(sizeof *t * TONES);
-    pno_m    *m = ag_malloc(sizeof *m * MODES);
+    if (!s_p) { fast = 0; s_p = get(sizeof *s_p); }
+    pno_t    *t = get(sizeof *t * TONES);
+    pno_m    *m = get(sizeof *m * MODES);
 #ifdef PNO_SMALL
     pno_hall *hall = NULL;
 #else
     pno_hall *hall = ag_malloc(sizeof *hall);
 #endif
     int code = 1;
-    s_ui = ag_malloc(sizeof *s_ui);
+    s_ui = get(sizeof *s_ui);
     if (!s_p || !t || !m || !s_ui) { ag_printf("piano: not enough memory: %u + %u + %u + %u bytes are wanted\n", (unsigned)sizeof *s_p, (unsigned)(sizeof *t * TONES), (unsigned)(sizeof *m * MODES), (unsigned)sizeof *s_ui); goto free_all; }
     pno_init(s_p, piano_data, t, TONES, m, MODES, hall);
     pui_init(s_ui);
