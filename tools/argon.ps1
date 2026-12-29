@@ -105,6 +105,7 @@ ArgonOS
   argon morphcyd           MORPH32 on an emulated ESP32 without external memory
   argon miditest           a musical keyboard in QEMU: /dev/midi, then DX7,
                            SYNTH and GRAIN played through MIDIVIRT.SYS
+  argon quilttest          QUILT in QEMU: files, sound, MIDI to a program, pages
   python tools/netfixture.py serve   the same servers, to try things by hand
   argon check              local CI: host tests, firmware, apps, relocations
   argon remote CMD ...     run any argon command on the test PC with this
@@ -809,6 +810,13 @@ switch ($Command.ToLowerInvariant()) {
             }
         }
         & (Join-Path $PSScriptRoot 'kvmtest.ps1') @kvmArgs
+        exit $LASTEXITCODE
+    }
+
+    'quilttest' {
+        # QUILT in the emulator: files, a song with every kind of track, MIDI
+        # into another program, every page.  Outside `check`: it wants ports.
+        Invoke-Ps1 (Join-Path $PSScriptRoot '..\apps\quilt\check.ps1') $Rest
         exit $LASTEXITCODE
     }
 

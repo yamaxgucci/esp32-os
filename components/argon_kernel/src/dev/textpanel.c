@@ -242,7 +242,7 @@ ag_err_t ag_textpanel_geometry(uint16_t *cols, uint16_t *rows)
     return ops->text_info(0, cols, rows);
 }
 
-/* Called with the device registry held; see ag_textpanel_render below. */
+/* Called with the blit lock held; see ag_textpanel_render below. */
 /*
  * Off while the screen is off; and the first repaint after it comes back is a
  * full one, which is what s_seen == NULL means to render_locked below.
@@ -403,9 +403,7 @@ static void render_one(const ag_screen_t *screen, const ag_display_ops_t *ops,
     if (!full && moved > 0u) {
         if (AG_HAS(ops, text_scroll) && ag_screen_scroll_usable(screen) &&
             moved < rows) {
-            ag_dev_note_call("text panel", "text_scroll");
             ops->text_scroll(0, moved);
-            ag_dev_note_done();
             /*
              * The caret moved with everything else, and this panel's record of
              * where it left one is now a row too low.  Forgetting it costs one
@@ -454,9 +452,7 @@ static void render_one(const ag_screen_t *screen, const ag_display_ops_t *ops,
             s_row[x].ch = (uint8_t)src[x].ch;
             s_row[x].attr = src[x].attr;
         }
-        ag_dev_note_call("text panel", "text_row");
         ops->text_row(0, y, s_row, cols);
-        ag_dev_note_done();
         /* A repainted row has painted over the caret. */
         if (y == tp->caret_row) {
             tp->caret_lit = false;
@@ -550,7 +546,7 @@ static void render_one(const ag_screen_t *screen, const ag_display_ops_t *ops,
  * The cost is one `text_row` per changed row per panel, on the same tick, and a
  * panel is a driver that has already said it can take them.
  */
-static void render_locked(const ag_screen_t *screen)
+static void render_locked(const ag_screen_t *screen) /* the blit lock is held */
 {
     if (screen == NULL || !s_enabled) {
         return;
@@ -576,14 +572,18 @@ static void render_locked(const ag_screen_t *screen)
 
     for (uint32_t i = 0;; i++) {
         ag_devinfo_t info;
-        if (ag_dev_info(i, AG_DEV_DISPLAY, &info) != AG_OK) {
+        ag_dev_lock_hold(); /* to look, and not to draw */
+        const bool         more = ag_dev_info(i, AG_DEV_DISPLAY, &info) == AG_OK;
+        ag_device_t *const dev = more ? ag_dev_find(info.name) : NULL;
+        const ag_display_ops_t *const ops =
+            (dev == NULL || is_remote(dev)) ? NULL : (const ag_display_ops_t *)dev->class_ops;
+        ag_dev_lock_release();
+        if (!more) {
             break;
         }
-        ag_device_t *dev = ag_dev_find(info.name);
-        if (dev == NULL || dev->class_ops == NULL || is_remote(dev)) {
+        if (ops == NULL) {
             continue;
         }
-        const ag_display_ops_t *ops = (const ag_display_ops_t *)dev->class_ops;
         /*
          * A vtable is only as long as the driver that wrote it: a display built
          * against an older ABI has no text_row field at all, and reading one
@@ -611,13 +611,19 @@ static void render_locked(const ag_screen_t *screen)
 void ag_textpanel_render(const ag_screen_t *screen)
 {
     /*
-     * The whole repaint is one operation as far as the registry is concerned,
-     * for the same reason the input poll is: every call in it lands in a
-     * loadable module's arena, and unloading that module halfway through is
-     * executing memory that has been handed back.  A full repaint is a couple
-     * of milliseconds and an unload waits that long.
+     * The whole repaint is one operation: every call in it lands in a loadable
+     * module's arena, and unloading that module halfway through is executing
+     * memory that has been handed back.  An unload waits for the blit lock
+     * (loader/module.c), and so does a neighbour taking the glass (noderdev.c).
+     *
+     * NOT THE REGISTRY'S LOCK, as it was until 29 Dec 2026, "a couple of
+     * milliseconds": a full screen of text to an SPI panel is thirty, on every
+     * change of slot, and every sound write on the board waited them out.
+     * Maxim heard it: music that broke only when the slot was changed.
+     *
+     * The blit lock first and the registry's inside it, never the other way.
      */
-    ag_dev_lock_hold();
+    ag_dev_blit_hold();
     render_locked(screen);
-    ag_dev_lock_release();
+    ag_dev_blit_release();
 }

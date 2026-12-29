@@ -90,7 +90,7 @@ static void test_broken(void)
 }
 
 /* a tone through the changer: how loud it comes out and what else does, in dB */
-static void tone(uint32_t in, uint32_t out, double hz, double *gain, double *rest)
+static void tone(uint32_t in, uint32_t out, double hz, uint32_t ppm, double *gain, double *rest)
 {
     enum { N = 8000 };
     static int16_t x[N * 2], y[N * 8 * 2];
@@ -99,6 +99,8 @@ static void tone(uint32_t in, uint32_t out, double hz, double *gain, double *res
     uint32_t       made = 0, at = 0;
     for (int i = 0; i < N; i++) { x[i * 2] = (int16_t)lrint(20000 * sin(6.283185307 * hz * i / in)); x[i * 2 + 1] = (int16_t)-x[i * 2]; }
     uac_src_init(&s, in, out, h);
+    uac_src_slow(&s, ppm);
+    hz *= 1 - ppm / 1e6; /* as much lower as it is longer */
     while (at < N) { /* in uneven pieces, as programs write */
         uint32_t n = (at * 7u) % 300u + 1u;
         n = n > N - at ? N - at : n;
@@ -106,7 +108,7 @@ static void tone(uint32_t in, uint32_t out, double hz, double *gain, double *res
         at += n;
     }
     { uint32_t none = 0; made += uac_src_run(&s, x, &none, 2, y + made * 2, 128); } /* what the last full piece left */
-    AG_CHECK(labs((long)made - (long)((uint64_t)N * out / in)) <= 40); /* the filter's own length */
+    AG_CHECK(labs((long)made - (long)((double)N * out / in * (1 + ppm / 1e6))) <= 40); /* the filter's own length */
     double   a = 0, b = 0, e = 0, cc = 0, ss = 0, cs = 0; /* least squares: the piece is no whole number of periods */
     const int from = 400, to = (int)made - 400;
     for (int i = from; i < to; i++) { const double p = 6.283185307 * hz * i / out, c = cos(p), d = sin(p); a += y[i * 2] * c; b += y[i * 2] * d; cc += c * c; ss += d * d; cs += c * d; }
@@ -130,7 +132,7 @@ static void test_changer(void)
     };
     for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
         double g, r;
-        tone(k[i].in, k[i].out, k[i].hz, &g, &r);
+        tone(k[i].in, k[i].out, k[i].hz, 0, &g, &r);
         if (fabs(g) > k[i].loss || r > k[i].rest) {
             printf("  %u -> %u, %.0f Hz: %.2f dB, rest %.1f dB\n", (unsigned)k[i].in, (unsigned)k[i].out, k[i].hz, g, r);
         }
@@ -138,8 +140,33 @@ static void test_changer(void)
     }
 }
 
+/* The card's clock is the faster one: what is in hand stays, and the sound is as clean. */
+static void test_two_clocks(void)
+{
+    static const uint32_t k_in[] = { 22050, 44100 };
+    static int16_t        x[256 * 2], y[128 * 2];
+    for (int i = 0; i < 2; i++) {
+        double g, r;
+        tone(k_in[i], 48000, 1000, 4000, &g, &r); AG_CHECK(fabs(g) <= .05 && r <= -60);
+        tone(k_in[i], 48000, 1000, 300, &g, &r); AG_CHECK(fabs(g) <= .05 && r <= -60);
+        int16_t  *h = malloc(uac_src_need(k_in[i], 48000) * sizeof(int16_t));
+        uac_src_t s;
+        uac_src_init(&s, k_in[i], 48000, h);
+        double have = 2304, least = have;
+        for (int n = 0; n < 60 * 48000 / 557; n++) { /* a minute; the card 1500 millionths fast, far more than any is */
+            uint32_t at = 0;
+            while (at < 256) { uint32_t k = 256 - at; uac_src_slow(&s, uac_slow_for((uint32_t)have, 2304)); have += uac_src_run(&s, x, &k, 2, y, 128); at += k; }
+            have -= 256.0 / k_in[i] * 48000 * 1.0015;
+            least = have < least ? have : least;
+        }
+        AG_CHECK(least > 1000); /* 4300 frames are gone without it */
+        free(h);
+    }
+}
+
 void run_uac_tests(void)
 {
+    test_two_clocks();
     test_card();
     test_broken();
     test_changer();

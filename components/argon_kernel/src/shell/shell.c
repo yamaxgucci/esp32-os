@@ -608,6 +608,8 @@ static int cmd_flash(int argc, char **argv)
                           "%u KB\n",
                           (mr > 0u || ag_port_flash_mirrored())
                               ? "mirrored in RAM"
+                          : ag_port_flash_mapped()
+                              ? "mapped - reads stop nobody"
                               : "NOT mirrored - reads go to the chip",
                           (unsigned)mr, (unsigned)(mb / 1024u));
     }
@@ -5906,6 +5908,8 @@ static void usb_sound(void)
                       "%u packets missed\n", (unsigned)a.frames,
                       (unsigned)a.dry, (unsigned)a.errors,
                       (unsigned)a.skipped);
+    ag_console_printf("  programs late to the mixer: %u\n",
+                      (unsigned)ag_pcmmix_holes());
     if (a.feedbacks != 0u) {
         ag_console_printf("  its clock: %u.%03u Hz (%u reports)\n",
                           (unsigned)(a.asked_mhz / 1000u),

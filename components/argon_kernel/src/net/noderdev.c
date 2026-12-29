@@ -2659,12 +2659,12 @@ static void glass_lend(void)
          * the middle of that, the glass had two painters at once - this task
          * and the console's - in one SPI device, and the console's task waited
          * for ever for a transfer the other had taken (a CYD whose console
-         * died, drawing on).  Taking the registry lock waits a render out.
+         * died, drawing on).  Taking the lock it paints under waits it out.
          */
-        ag_dev_lock_hold();
+        ag_dev_blit_hold();
         ag_textpanel_enable(false);
         ag_display_lend(true); /* and the console stops blitting over it */
-        ag_dev_lock_release();
+        ag_dev_blit_release();
         ag_power_kernel_full(true); /* drawn at the full clock, not in cruise */
         ag_log(AG_LOG_INFO, TAG, "a neighbour is drawing on this screen");
     }

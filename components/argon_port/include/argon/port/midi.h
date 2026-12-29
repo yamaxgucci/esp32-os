@@ -52,12 +52,23 @@ typedef struct {
     bool     present;
     uint16_t vid, pid;
     uint32_t inputs;    /* interfaces with notes, each an endpoint           */
+    bool     output;    /* it takes notes as well                            */
     uint32_t transfers, errors;
     uint32_t stack_left; /* of the task, bytes                               */
 } ag_port_usbmidi_status_t;
 
 void ag_port_usbmidi_on_event(ag_port_midi_fn fn);
 void ag_port_usbmidi_status(uint32_t unit, ag_port_usbmidi_status_t *out);
+
+/*
+ * Notes to it.  send() says there are some and returns at once; the port asks
+ * for them through `fn` - inside send() or later on its own task - as USB's
+ * four-byte packets, at most `max` bytes, until it is given none.  Asked with
+ * no `data`: what it was given last never arrived.
+ */
+typedef uint32_t (*ag_port_midi_more_fn)(uint32_t unit, uint8_t *data, uint32_t max);
+void ag_port_usbmidi_on_more(ag_port_midi_more_fn fn);
+void ag_port_usbmidi_send(uint32_t unit);
 
 #endif
 
@@ -78,6 +89,7 @@ typedef struct {
     uint32_t    packets;
     uint32_t    interval_us; /* the link's: the longest a note waits for air */
     bool        encrypted;
+    bool        output;      /* it takes notes as well                       */
     uint32_t    tries;       /* connections that came to nothing             */
     const char *why;         /* the last one's reason, "" for none           */
 } ag_port_blemidi_status_t;
@@ -86,6 +98,10 @@ void     ag_port_blemidi_on_event(ag_port_midi_fn fn);
 void     ag_port_blemidi_want(const uint8_t addr[6], int addr_type,
                               const char *name);
 void     ag_port_blemidi_status(ag_port_blemidi_status_t *out);
+/* Notes to it: the most bytes one packet may have now (0: nobody there to take
+ * them), and one BLE-MIDI packet, written without waiting for an answer. */
+uint32_t ag_port_blemidi_room(void);
+ag_err_t ag_port_blemidi_send(const uint8_t *data, uint32_t len);
 /* As ag_port_ble_scan, but only what offers the BLE-MIDI service. */
 ag_err_t ag_port_blemidi_scan(ag_port_ble_dev_t *out, uint32_t max,
                               uint32_t *found, uint32_t seconds);

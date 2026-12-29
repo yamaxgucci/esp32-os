@@ -184,6 +184,7 @@ argon check                   тесты + прошивка + все прило�
   ([LICENSE.PolyForm-Noncommercial-1.0.0](LICENSE.PolyForm-Noncommercial-1.0.0)) —
   свободно использовать и менять можно для всего, что не коммерческое; продавать
   его можно только по отдельной лицензии
+- **QUILT** (`apps/quilt/`, `apps/common/daw/`): тоже **PolyForm-Noncommercial-1.0.0**
 - **Синтезатор MORPH** (`apps/morph/`, `apps/common/wt/`): тоже **PolyForm-Noncommercial-1.0.0**
 - Сторонние деревья сохраняют свои лицензии
 

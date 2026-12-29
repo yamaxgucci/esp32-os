@@ -334,6 +334,7 @@ static ag_err_t stage_config(void)
         ag_port_flash_hold(ag_cfg_get_bool(cfg, "flash.hold", false));
     }
     if (ag_path_icmp(want, "yes") != 0 && ag_path_icmp(want, "on") != 0) {
+        (void)ag_port_flash_map("sysfs"); /* costs nothing, where it can be done */
         return AG_OK; /* the ordinary case: nothing to say about it */
     }
     if (!ag_port_flash_mirror("sysfs")) {

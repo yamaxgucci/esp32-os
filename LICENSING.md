@@ -9,6 +9,7 @@ applications and the public SDK stay easy to adopt.
 | Public SDK (`sdk/`), build tools (`tools/`), sample/apps under `apps/` (unless a subdirectory says otherwise) | **Apache-2.0** | [LICENSE.Apache-2.0](LICENSE.Apache-2.0), also [sdk/LICENSE](sdk/LICENSE) |
 | The valve amplifier emulator (see the list below) | **PolyForm-Noncommercial-1.0.0** | [LICENSE.PolyForm-Noncommercial-1.0.0](LICENSE.PolyForm-Noncommercial-1.0.0) |
 | The music engine, `apps/common/musicgen/` | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-music-engine-is-noncommercial-the-program-is-not) |
+| QUILT, the song machine: `apps/quilt/`, `apps/common/daw/`, `host-tests/test_daw.c` | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#quilt-is-noncommercial) |
 | The synthesizer MORPH: `apps/morph/`, its engine `apps/common/wt/` and their tests | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-synthesizer-morph-is-noncommercial) |
 | The piano: `apps/piano/`, its engine `apps/common/pno/`, `tools/pno/` and their tests | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-piano-is-noncommercial-its-recordings-are-not-ours) |
 | The recordings inside it: `apps/piano/*.pno` | **CC-BY-3.0**, Alexander Holm | see [below](#the-piano-is-noncommercial-its-recordings-are-not-ours) |
@@ -83,6 +84,20 @@ noncommercial purposes only.  The source of the program alone carries no such
 limit.  As with the amplifier, nothing under `main/` or `components/` includes
 the engine.
 
+## QUILT is noncommercial
+
+The program and its engine both, unlike MUSICGEN:
+
+    apps/quilt/               the program, its checks and its tools
+    apps/common/daw/          the engine
+    host-tests/test_daw.c     its tests, a binary of their own
+
+What it is linked with stays as it was: `apps/common/pcm/`, `apps/common/libc/`
+are Apache-2.0, the letters of `apps/musicgen/mg_font.c` are PT Sans under the
+SIL Open Font License.  A built
+`QUILT.AXE` may be used and passed on for noncommercial purposes only; the author
+sells it all the same, for the reason given under the amplifier.
+
 ## The synthesizer MORPH is noncommercial
 
 All of it, the program as well as the engine:
@@ -114,7 +129,7 @@ What was changed: four of the sixteen layers; the first tenths of a second of
 each note at 22 kHz in 2 or 3 bits a sample, the rest as a table of decaying
 tones.  Whoever passes the instrument or a built `PIANO.AXE` on has to name the
 author, as this paragraph does; the program names him when
-it starts, and so does `docs/user/11-piano.md`.
+it starts, and so does `docs/user/13-piano.md`.
 
 The program borrows arithmetic from `apps/common/wt/wt_math.*` (the licence of
 MORPH, the same) and the font of MUSICGEN.

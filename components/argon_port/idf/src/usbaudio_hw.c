@@ -103,6 +103,7 @@ static uac_src_t s_src;
 static int16_t  *s_h;
 static uint32_t  s_src_in, s_src_out;
 
+static int32_t s_have = (int32_t)PRIME * 16; /* sixteenths of a frame in the ring, evened out */
 static volatile uint32_t s_frames, s_dry, s_errors, s_skipped, s_feedbacks;
 
 /* ---- requests to the card ------------------------------------------------ */
@@ -609,6 +610,11 @@ int32_t ag_port_usbaudio_write(const int16_t *pcm, int32_t frames, uint32_t chan
             took = made = took < PIECE ? took : PIECE;
             for (uint32_t i = 0; i < made; i++) { tmp[i * 2u] = in[i * channels]; tmp[i * 2u + 1u] = in[i * channels + channels - 1u]; }
         } else {
+            /* What is in hand is kept at PRIME, by the card's clock.  Looked at
+             * over some thirty pieces: a program writes in blows. */
+            const int32_t have = (int32_t)(w - atomic_load_explicit(&s_r, memory_order_acquire));
+            s_have += (have * 16 - s_have) / 32;
+            uac_src_slow(&s_src, s_priming ? 0u : uac_slow_for((uint32_t)s_have / 16u, PRIME));
             made = uac_src_run(&s_src, in, &took, channels, tmp, PIECE);
         }
         for (uint32_t i = 0; i < made; i++, w++) {

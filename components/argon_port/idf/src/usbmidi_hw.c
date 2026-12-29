@@ -12,6 +12,9 @@
  * (usbmidi_desc.c).  One transfer per input waits in the host until there is
  * something to say; the task takes it, passes the bytes up and asks again.
  *
+ * The other way there is one transfer a device.  Whoever has a note submits it
+ * from his own thread, and its callback goes on for as long as there is more.
+ *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "sdkconfig.h"
@@ -48,14 +51,24 @@ typedef struct {
 } input_t;
 
 typedef struct {
+    uint8_t         ep;
+    uint16_t        mps;
+    usb_transfer_t *t;
+    bool            flying, more; /* under s_mux; more: asked while it flew */
+    bool            recover;
+} output_t;
+
+typedef struct {
     usb_device_handle_t dev;
     uint16_t            vid, pid;
     uint32_t            inputs, transfers, errors;
     input_t             in[INPUTS];
-    bool                gone;
+    output_t            out;
+    bool                gone; /* set under s_mux                            */
 } unit_t;
 
-static ag_port_midi_fn s_fn;
+static ag_port_midi_fn      s_fn;
+static ag_port_midi_more_fn s_more;
 
 /* Shared with usb_hw's task: under s_mux. */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -99,6 +112,65 @@ static void in_cb(usb_transfer_t *t)
     }
 }
 
+/* Fills the transfer and lets it go, or lands it when there is nothing.  By
+ * whoever holds `flying`. */
+static void out_fly(unit_t *n)
+{
+    output_t *o = &n->out;
+    for (;;) {
+        const uint32_t len = s_more != NULL && !n->gone ? s_more(index_of(n), o->t->data_buffer, o->mps) : 0u;
+        if (len != 0u) {
+            o->t->num_bytes = (int)len;
+            if (usb_host_transfer_submit(o->t) == ESP_OK) {
+                return;
+            }
+            o->recover = true;
+        }
+        portENTER_CRITICAL(&s_mux);
+        const bool again = o->more && len == 0u;
+        o->more = false;
+        o->flying = again;
+        portEXIT_CRITICAL(&s_mux);
+        if (!again) {
+            return;
+        }
+    }
+}
+
+static void out_cb(usb_transfer_t *t)
+{
+    unit_t *n = t->context;
+    if (t->status != USB_TRANSFER_STATUS_COMPLETED) {
+        portENTER_CRITICAL(&s_mux);
+        n->out.recover = t->status != USB_TRANSFER_STATUS_NO_DEVICE && t->status != USB_TRANSFER_STATUS_CANCELED;
+        n->out.flying = n->out.more = false;
+        portEXIT_CRITICAL(&s_mux);
+        return;
+    }
+    n->transfers++;
+    out_fly(n);
+}
+
+void ag_port_usbmidi_send(uint32_t u)
+{
+    if (u >= AG_USBMIDI_UNITS) {
+        return;
+    }
+    portENTER_CRITICAL(&s_mux);
+    unit_t *n = s_unit[u];
+    bool    mine = n != NULL && n->out.t != NULL && !n->gone && !n->out.recover;
+    if (mine && n->out.flying) {
+        n->out.more = true;
+        mine = false;
+    } else if (mine) {
+        n->out.flying = true; /* from here on unit_close waits for us */
+    }
+    portEXIT_CRITICAL(&s_mux);
+    if (mine) {
+        out_fly(n);
+    }
+}
+
 /* A transfer that failed left its endpoint halted, and maybe a note-off on it. */
 static void recover(unit_t *n, input_t *in)
 {
@@ -114,19 +186,38 @@ static void recover(unit_t *n, input_t *in)
              err == ESP_OK ? "started again" : "and will not start again: unplug it and put it back");
 }
 
+static void out_recover(unit_t *n)
+{
+    n->errors++;
+    (void)usb_host_endpoint_halt(n->dev, n->out.ep);
+    (void)usb_host_endpoint_flush(n->dev, n->out.ep);
+    (void)usb_host_endpoint_clear(n->dev, n->out.ep);
+    if (s_more != NULL) {
+        (void)s_more(index_of(n), NULL, 0u);
+    }
+    n->out.recover = false;
+    ag_port_usbmidi_send(index_of(n));
+}
+
 static void unit_close(uint32_t u)
 {
     unit_t *n = s_unit[u];
     bool    out = true;
+    portENTER_CRITICAL(&s_mux);
     n->gone = true;
+    portEXIT_CRITICAL(&s_mux);
     for (uint32_t i = 0; i < n->inputs; i++) {
         if (n->in[i].flying) {
             (void)usb_host_endpoint_halt(n->dev, n->in[i].at.ep);
             (void)usb_host_endpoint_flush(n->dev, n->in[i].at.ep);
         }
     }
+    if (n->out.flying) {
+        (void)usb_host_endpoint_halt(n->dev, n->out.ep);
+        (void)usb_host_endpoint_flush(n->dev, n->out.ep);
+    }
     for (int k = 0; k < 15; k++) { /* what was in the air comes back first */
-        out = false;
+        out = n->out.flying;
         for (uint32_t i = 0; i < n->inputs; i++) {
             out = out || n->in[i].flying;
         }
@@ -142,6 +233,9 @@ static void unit_close(uint32_t u)
         if (n->in[i].claimed) {
             (void)usb_host_interface_release(s_client, n->dev, n->in[i].at.itf);
         }
+    }
+    if (n->out.t != NULL && !n->out.flying) {
+        (void)usb_host_transfer_free(n->out.t);
     }
     (void)usb_host_device_close(s_client, n->dev);
     say(u, AG_MIDI_GONE, NULL, 0);
@@ -209,6 +303,26 @@ static void unit_open(uint8_t addr)
         in->at = at[i];
         esp_err_t err = usb_host_interface_claim(s_client, dev, at[i].itf, 0);
         in->claimed = err == ESP_OK;
+        if (err == ESP_OK && at[i].ep_out != 0u && n->out.t == NULL) {
+            usb_transfer_t *t = NULL;
+            const uint16_t  mps = at[i].mps_out > 64u ? 64u : (uint16_t)(at[i].mps_out & ~3u);
+            if (usb_host_transfer_alloc(mps, 0, &t) == ESP_OK) {
+                t->device_handle = dev;
+                t->bEndpointAddress = at[i].ep_out;
+                t->callback = out_cb;
+                t->context = n;
+                n->out.ep = at[i].ep_out;
+                n->out.mps = mps;
+                portENTER_CRITICAL(&s_mux);
+                n->out.t = t;
+                portEXIT_CRITICAL(&s_mux);
+                ESP_LOGI(TAG, "%s takes notes too: output 0x%02x", name, at[i].ep_out);
+            }
+        }
+        if (err == ESP_OK && at[i].ep == 0u) {
+            n->inputs++; /* an instrument with no keys: nothing to wait for */
+            continue;
+        }
         if (err == ESP_OK) {
             err = usb_host_transfer_alloc(at[i].mps, 0, &in->t);
         }
@@ -229,6 +343,11 @@ static void unit_open(uint8_t addr)
         }
         ESP_LOGW(TAG, "interface %u would not start (%s)", at[i].itf, esp_err_to_name(err));
         (void)usb_host_transfer_free(in->t);
+        in->t = NULL;
+        if (in->claimed && n->out.ep == at[i].ep_out && n->out.t != NULL) {
+            n->inputs++; /* it can still be played to */
+            continue;
+        }
         if (in->claimed) {
             (void)usb_host_interface_release(s_client, dev, at[i].itf);
         }
@@ -247,7 +366,9 @@ static void client_cb(const usb_host_client_event_msg_t *msg, void *arg)
     }
     for (uint32_t u = 0; u < AG_USBMIDI_UNITS; u++) {
         if (s_unit[u] != NULL && s_unit[u]->dev == msg->dev_gone.dev_hdl) {
+            portENTER_CRITICAL(&s_mux);
             s_unit[u]->gone = true;
+            portEXIT_CRITICAL(&s_mux);
         }
     }
 }
@@ -282,6 +403,9 @@ static void serve(void)
                 if (n->in[i].recover) {
                     recover(n, &n->in[i]);
                 }
+            }
+            if (n != NULL && n->out.recover) {
+                out_recover(n);
             }
         }
     } while (any());
@@ -361,6 +485,7 @@ void ag_usbmidi_down(void)
 }
 
 void ag_port_usbmidi_on_event(ag_port_midi_fn fn) { s_fn = fn; }
+void ag_port_usbmidi_on_more(ag_port_midi_more_fn fn) { s_more = fn; }
 
 void ag_port_usbmidi_status(uint32_t u, ag_port_usbmidi_status_t *o)
 {
@@ -375,6 +500,7 @@ void ag_port_usbmidi_status(uint32_t u, ag_port_usbmidi_status_t *o)
         o->present = true;
         o->vid = n->vid; o->pid = n->pid;
         o->inputs = n->inputs;
+        o->output = n->out.t != NULL && !n->gone;
         o->transfers = n->transfers;
         o->errors = n->errors;
         t = s_task;

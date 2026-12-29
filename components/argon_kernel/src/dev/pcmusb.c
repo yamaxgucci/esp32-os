@@ -15,6 +15,7 @@
 
 #include <string.h>
 
+#include <argon/port/flash.h>
 #include <argon/port/usb.h>
 
 #include "argon/device.h"
@@ -31,10 +32,19 @@ static ag_audio_fmt_t  s_fmt = { .rate = 44100u, .channels = 2, .bits = 16 };
 static bool            s_open;
 static uint64_t        s_in, s_out;
 
+/* While it plays the flash is left alone, as with pcm0 (ag_port_flash_guard). */
+static void playing(bool on)
+{
+    if (s_open != on) {
+        s_open = on;
+        ag_port_flash_guard(on ? 1 : -1);
+    }
+}
+
 static void hw_close(void)
 {
     if (s_open) {
-        s_open = false;
+        playing(false);
         ag_port_usbaudio_close();
     }
 }
@@ -111,11 +121,11 @@ static int32_t usb_write(ag_device_t *dev, const void *buf, size_t len, uint64_t
         if (err != AG_OK) {
             return err;
         }
-        s_open = true;
+        playing(true);
     }
     const int32_t n = ag_port_usbaudio_write((const int16_t *)buf, (int32_t)frames, s_fmt.channels);
     if (n < 0) {
-        s_open = false; /* pulled out, or the stream has stopped: try from the start */
+        playing(false); /* pulled out, or the stream has stopped: try from the start */
         return n;
     }
     s_in += frames;
@@ -137,7 +147,7 @@ static void on_change(bool present)
             (void)ag_dev_revoke(s_dev);
             s_dev = NULL;
         }
-        s_open = false;
+        playing(false);
         return;
     }
     const ag_dev_desc_t desc = {

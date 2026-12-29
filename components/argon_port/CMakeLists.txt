@@ -98,6 +98,15 @@ if(NOT CMAKE_SCRIPT_MODE_FILE AND ARGON_PORT STREQUAL "idf")
     endforeach()
 endif()
 
+# THE CARD WITH NO DMA MEMORY LEFT: a transfer to or from memory the host cannot
+# reach goes through a buffer ESP-IDF allocates each time, and fails when there
+# is none.  idf/src/storage_hw.c gives it a spare buffer then.
+if(NOT CMAKE_SCRIPT_MODE_FILE AND ARGON_PORT STREQUAL "idf")
+    foreach(fn sdmmc_read_sectors sdmmc_write_sectors)
+        idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=${fn}" APPEND)
+    endforeach()
+endif()
+
 # THE BLUETOOTH HOST'S MEMORY: PSRAM first, internal SRAM when there is none or
 # it is full, decided at each allocation (idf/src/btmem_hw.c) - the rule Wi-Fi
 # follows with CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, instead of ESP-IDF's

@@ -244,20 +244,27 @@ static void put(ag_midi_queue_t *q, uint8_t status, uint8_t d1, uint8_t d2)
     e[0] = status; e[1] = d1; e[2] = d2;
 }
 
+void ag_midi_queue_lost(ag_midi_queue_t *q)
+{
+    q->lost += q->n;
+    q->n = 0;
+    for (uint8_t ch = 0; ch < 16u; ch++) {
+        if (q->chans >> ch & 1u) {
+            put(q, (uint8_t)(0xB0u | ch), 64u, 0u);
+            put(q, (uint8_t)(0xB0u | ch), 123u, 0u);
+        }
+    }
+}
+
 void ag_midi_queue_put(ag_midi_queue_t *q, uint8_t status, uint8_t d1,
                        uint8_t d2)
 {
     if (q->n == AG_MIDI_QUEUE) {
-        q->lost += q->n;
-        q->n = 0;
-        for (uint8_t ch = 0; ch < 16u; ch++) {
-            if (q->chans >> ch & 1u) {
-                put(q, (uint8_t)(0xB0u | ch), 64u, 0u);
-                put(q, (uint8_t)(0xB0u | ch), 123u, 0u);
-            }
-        }
+        ag_midi_queue_lost(q);
     }
-    q->chans |= (uint16_t)(1u << (status & 0x0Fu));
+    if (status < 0xF0u) {
+        q->chans |= (uint16_t)(1u << (status & 0x0Fu));
+    }
     put(q, status, d1, d2);
 }
 
@@ -268,6 +275,43 @@ uint32_t ag_midi_queue_get(ag_midi_queue_t *q, uint8_t *out, uint32_t max)
         memcpy(out + got, q->ev[q->r], 3);
         out[got + 3u] = 0u;
         q->r = (uint16_t)((q->r + 1u) % AG_MIDI_QUEUE);
+    }
+    return got;
+}
+
+uint32_t ag_midi_queue_usb(ag_midi_queue_t *q, uint8_t *out, uint32_t max)
+{
+    uint32_t got = 0;
+    uint8_t  e[4];
+    while (got + 4u <= max && ag_midi_queue_get(q, e, 4u) != 0u) {
+        out[got] = (uint8_t)(e[0] >> 4); /* cable 0; 0xF is a byte by itself */
+        out[got + 1u] = e[0];
+        out[got + 2u] = e[1];
+        out[got + 3u] = e[2];
+        got += 4u;
+    }
+    return got;
+}
+
+uint32_t ag_midi_queue_ble(ag_midi_queue_t *q, uint8_t *out, uint32_t max,
+                           uint32_t ms)
+{
+    uint32_t got = 0;
+    if (q->n == 0u || max < 5u) {
+        return 0u;
+    }
+    out[got++] = (uint8_t)(0x80u | (ms >> 7 & 0x3Fu));
+    while (q->n > 0u) {
+        const uint8_t *e = q->ev[q->r];
+        const uint32_t n = e[0] >= 0xF0u ? 0u : data_of(e[0]);
+        if (got + 2u + n > max) {
+            break;
+        }
+        out[got++] = (uint8_t)(0x80u | (ms & 0x7Fu));
+        memcpy(out + got, e, n + 1u);
+        got += n + 1u;
+        q->r = (uint16_t)((q->r + 1u) % AG_MIDI_QUEUE);
+        q->n--;
     }
     return got;
 }

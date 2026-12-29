@@ -61,12 +61,24 @@ typedef struct {
     int16_t *h;            /* phases x UAC_TAPS, the caller's memory          */
     int16_t  z[2][UAC_TAPS * 2]; /* what has come in, each side twice over    */
     uint32_t zi;
+    uint32_t slow, slow_at; /* uac_src_slow */
     bool     fast;         /* the chip's vector unit does it, and does it right */
 } uac_src_t;
 
 /* samples of h[] that a pair of rates needs */
 uint32_t uac_src_need(uint32_t in, uint32_t out);
 void     uac_src_init(uac_src_t *s, uint32_t in, uint32_t out, int16_t *h);
+/*
+ * Two clocks.  A program keeps the board's time and the card its own; the card
+ * the faster by 50 millionths eats 3 ms of what is in hand every minute, and a
+ * reserve once spent is a gap again and again.  So the same sound is made to
+ * last a little longer, by ppm millionths: the place of the output is held back
+ * by the smallest step there is, 1/160 or 1/320 of a sample, now and then.
+ * Nothing for rates whose step is coarse (24000 to 48000: half a sample).
+ */
+void     uac_src_slow(uac_src_t *s, uint32_t ppm);
+/* How much, for so many frames in hand where `want` should be: up to 4000. */
+static inline uint32_t uac_slow_for(uint32_t have, uint32_t want) { return have >= want ? 0u : (want - have) * 4000u / want; }
 /* Takes up to *n_in frames and makes up to max_out; *n_in: how many it took. */
 uint32_t uac_src_run(uac_src_t *s, const int16_t *in, uint32_t *n_in,
                      uint32_t in_channels, int16_t *out, uint32_t max_out);

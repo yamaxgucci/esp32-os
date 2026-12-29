@@ -26,6 +26,7 @@
 #include <argon/console.h>
 #include <argon/device.h>
 #include <argon/loader.h>
+#include <argon/midiout.h>
 #include <argon/netmsg.h>
 #include <argon/path.h>
 #include <argon/port/mem.h>
@@ -229,6 +230,21 @@ static int status(void)
         ag_console_printf(", %u events thrown away unread", (unsigned)lost);
     }
     ag_console_puts("\n");
+    ag_midi_cord_t c;
+    for (uint32_t i = 0; i < AG_MIDI_CORDS; i++) {
+        if (ag_midi_cord(i, &c)) {
+            ag_console_printf("/dev/midiout: program %d plays to ", (int)c.pid);
+            if (c.to == AG_MIDIOUT_ALL) {
+                ag_console_puts("every program");
+            } else if (c.to & AG_MIDIOUT_OUTSIDE) {
+                ag_console_puts((c.to & ~AG_MIDIOUT_OUTSIDE) == AG_MIDI_FROM_BLE ? "Bluetooth" : "USB");
+            } else {
+                ag_console_printf("program %u", (unsigned)c.to);
+            }
+            ag_console_printf(", %u events, %u notes held%s\n", (unsigned)c.events, (unsigned)c.held,
+                              c.keys ? ", and has the keyboards to itself" : "");
+        }
+    }
     return 0;
 }
 

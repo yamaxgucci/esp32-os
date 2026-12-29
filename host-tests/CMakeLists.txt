@@ -610,3 +610,64 @@ else()
     target_compile_options(usbmidi_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 add_test(NAME usbmidi_tests COMMAND usbmidi_tests)
+
+# /dev/midi and /dev/midiout between programs, on a stand-in kernel (midi_stub/),
+# and the mixer's gate: the files that ship, #included.
+add_executable(midiout_tests
+    test_midiout.c
+    "${ARGON_ROOT}/components/argon_kernel/src/dev/midicore.c")
+target_include_directories(midiout_tests BEFORE PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/midi_stub")
+target_include_directories(midiout_tests PRIVATE
+    "${ARGON_ROOT}/components/argon_kernel/src"
+    ${ARGON_INCLUDES})
+if(MSVC)
+    target_compile_definitions(midiout_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(midiout_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME midiout_tests COMMAND midiout_tests)
+
+# /dev/pcmmix as it ships, under programs that write each in its own way, in a
+# time that is only a number (pcm_stub/).
+find_package(Threads REQUIRED)
+add_executable(pcmmix_tests test_pcmmix.c)
+target_include_directories(pcmmix_tests BEFORE PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/pcm_stub")
+target_include_directories(pcmmix_tests PRIVATE
+    "${ARGON_ROOT}/components/argon_kernel/src"
+    ${ARGON_INCLUDES})
+target_link_libraries(pcmmix_tests PRIVATE Threads::Threads)
+if(NOT MSVC)
+    target_compile_options(pcmmix_tests PRIVATE -std=gnu11 -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME pcmmix_tests COMMAND pcmmix_tests)
+
+# The console's text panel: which lock is held while a driver draws.
+add_executable(textpanel_tests test_textpanel.c
+    "${ARGON_ROOT}/components/argon_kernel/src/console/screen.c")
+target_include_directories(textpanel_tests BEFORE PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/pcm_stub")
+target_include_directories(textpanel_tests PRIVATE
+    "${ARGON_ROOT}/components/argon_kernel/src"
+    ${ARGON_INCLUDES})
+if(NOT MSVC)
+    target_compile_options(textpanel_tests PRIVATE -std=gnu11 -Wall -Wextra -Wno-unused-parameter)
+endif()
+add_test(NAME textpanel_tests COMMAND textpanel_tests)
+
+# QUILT's engine, twice: as it is, and in the sizes of a chip without external
+# memory (the same files with another #define).
+file(GLOB ARGON_DAW "${ARGON_ROOT}/apps/common/daw/*.c")
+foreach(kind daw_tests daw_small_tests)
+    add_executable(${kind} test_daw.c ${ARGON_DAW})
+    target_include_directories(${kind} PRIVATE "${ARGON_ROOT}/apps/common/daw")
+    if(MSVC)
+        target_compile_definitions(${kind} PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+    else()
+        target_compile_options(${kind} PRIVATE -std=gnu11 -O1 -Wall -Wextra)
+        target_link_libraries(${kind} PRIVATE m)
+    endif()
+    add_test(NAME ${kind} COMMAND ${kind})
+endforeach()
+target_compile_definitions(daw_small_tests PRIVATE DW_SMALL)

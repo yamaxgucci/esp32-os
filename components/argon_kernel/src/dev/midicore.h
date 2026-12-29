@@ -82,7 +82,14 @@ typedef struct {
 
 void ag_midi_queue_put(ag_midi_queue_t *q, uint8_t status, uint8_t d1,
                        uint8_t d2);
+/* What was taken out of it never arrived, or it is full: the same emptying. */
+void ag_midi_queue_lost(ag_midi_queue_t *q);
 /* Fills whole four-byte events (status, d1, d2, 0); returns bytes. */
 uint32_t ag_midi_queue_get(ag_midi_queue_t *q, uint8_t *out, uint32_t max);
+/* The same for an instrument outside: USB's event packets, and one BLE-MIDI
+ * packet of at most `max` bytes, stamped `ms`.  0 when there is nothing. */
+uint32_t ag_midi_queue_usb(ag_midi_queue_t *q, uint8_t *out, uint32_t max);
+uint32_t ag_midi_queue_ble(ag_midi_queue_t *q, uint8_t *out, uint32_t max,
+                           uint32_t ms);
 
 #endif /* ARGON_DEV_MIDICORE_H */

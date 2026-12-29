@@ -5,6 +5,7 @@
  */
 #include "core/sysconfig.h"
 #include <argon/cfg.h>
+#include <argon/kernel.h>
 #include <argon/proc.h>
 #include <argon/console.h>
 #include <argon/input.h>
@@ -438,6 +439,27 @@ static void sink_to_transport(void *ctx, const char *data, size_t len)
     ag_con_endpoint_t *ep = (ag_con_endpoint_t *)ctx;
     if (ep->transport->write != NULL) {
         ep->transport->write(ep->ctx, data, len);
+    }
+}
+
+static volatile int64_t s_paint_us; /* since when the console's task is low; 0 it is not */
+static volatile int64_t s_high_us;  /* until when it paints from above */
+static void painting(bool low) /* the console's task alone */
+{
+    if (low && ag_port_us() >= s_high_us) {
+        s_paint_us = ag_port_us();
+        ag_port_task_prio_set(NULL, AG_CON_PRIO_PAINT);
+    } else if (s_paint_us != 0) {
+        ag_port_task_prio_set(NULL, AG_CON_PRIO);
+        s_paint_us = 0;
+    }
+}
+void ag_console_paint_watch(void)
+{
+    const int64_t since = s_paint_us;
+    if (s_task != NULL && since != 0 && ag_port_us() - since > AG_CON_PAINT_MS * 1000) {
+        s_high_us = ag_port_us() + AG_CON_PAINT_HIGH_MS * 1000ll;
+        ag_port_task_prio_set(s_task, AG_CON_PRIO);
     }
 }
 
@@ -1087,9 +1109,11 @@ static void console_task(void *arg)
          * Unconditional: a flush with nothing pending emits nothing, and the
          * cursor can move without any cell changing.
          */
+        painting(true);
         ag_console_lock();
         render_all();
         ag_console_unlock();
+        painting(false);
 
         ag_port_task_delay(ag_port_ms_to_ticks(AG_CON_TICK_MS));
 
@@ -1143,7 +1167,7 @@ ag_err_t ag_console_init(uint16_t cols, uint16_t rows)
      */
     const size_t stack =
         ag_cfg_bytes(ag_sysconfig(), "stacks.console", AG_CON_STACK);
-    if (!ag_place_task("console", console_task, "ag_con", stack, NULL, 10, 0,
+    if (!ag_place_task("console", console_task, "ag_con", stack, NULL, AG_CON_PRIO, 0,
                        (void **)&s_task, &s_task_kind)) {
         s_ready = false;
         ag_place_free("console", mem);
@@ -1217,7 +1241,7 @@ void ag_console_place(void)
         ag_log(AG_LOG_WARN, "console", "the painter did not stop; it stays");
         return;
     }
-    if (ag_place_task("console", console_task, "ag_con", stack, NULL, 10, 0,
+    if (ag_place_task("console", console_task, "ag_con", stack, NULL, AG_CON_PRIO, 0,
                       (void **)&s_task, &s_task_kind)) {
         s_task_bytes = (uint32_t)stack;
         return;
@@ -1228,7 +1252,7 @@ void ag_console_place(void)
      * journal says why.
      */
     if (resize && ag_place_task("console", console_task, "ag_con",
-                                s_task_bytes, NULL, 10, 0, (void **)&s_task,
+                                s_task_bytes, NULL, AG_CON_PRIO, 0, (void **)&s_task,
                                 &s_task_kind)) {
         ag_log(AG_LOG_WARN, "console",
                "no room for %u bytes of stack; the old size stays",

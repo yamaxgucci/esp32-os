@@ -77,6 +77,9 @@ on its own task and core with almost all of the RAM.
 * **A cluster.** Boards wired together by UART or SPI become one machine: run a
   program on the neighbour, use its screen, speaker and card as your own. See
   [docs/user/07-cluster.md](docs/user/07-cluster.md).
+* **A music studio.** `QUILT.AXE`: songs made of scenes, two synthesizers, audio
+  tracks from the card, and MIDI tracks that play other programs and instruments.
+  See [docs/user/11-quilt.md](docs/user/11-quilt.md).
 * **A phone as screen and keyboard.** A phone joins the board's Wi-Fi and gets
   its display and input in the browser ([apps/phone](apps/phone/README.md)).
 * **A USB KVM dongle.** Plugged into a PC, the board is a keyboard, a mouse
@@ -190,6 +193,7 @@ Split licensing — details in [LICENSING.md](LICENSING.md):
   ([LICENSE.PolyForm-Noncommercial-1.0.0](LICENSE.PolyForm-Noncommercial-1.0.0)) —
   use and modify it freely for anything that is not commercial; selling it needs a
   separate licence
+- **QUILT** (`apps/quilt/`, `apps/common/daw/`): **PolyForm-Noncommercial-1.0.0** as well
 - **The synthesizer MORPH** (`apps/morph/`, `apps/common/wt/`): **PolyForm-Noncommercial-1.0.0** as well
 - **The piano** (`apps/piano/`, `apps/common/pno/`, `tools/pno/`): **PolyForm-Noncommercial-1.0.0** as well; the
   recordings it is made from are the Salamander Grand Piano of Alexander Holm, **CC-BY-3.0**

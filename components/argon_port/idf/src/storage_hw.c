@@ -10,7 +10,10 @@
 #include "driver/gpio.h"
 #include "soc/soc_caps.h"
 #include "driver/spi_common.h"
+#include "esp_heap_caps.h"
 #include "esp_littlefs.h"
+#include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
 
@@ -66,6 +69,108 @@ ag_err_t ag_port_sysfs_space(const char *label, uint64_t *total, uint64_t *used)
 /* ---------------------------------------------------------------------- */
 /* Removable media                                                        */
 /* ---------------------------------------------------------------------- */
+
+/*
+ * A SPARE BUFFER FOR WHEN DMA MEMORY HAS RUN OUT.
+ *
+ * Data for PSRAM goes through a DMA buffer that ESP-IDF allocates at every
+ * transfer: up to sixteen sectors, half as many when there is no such block, and
+ * at one sector an error - which reached programs as "I/O error" from a card with
+ * nothing wrong with it (S3-CAM, 29 Dec: QUILT beside MORPH, two to six times a
+ * minute while slots were changed).  The large buffer is still the first choice,
+ * because one command for sixteen sectors is much faster than sixteen; the spare
+ * is what is left instead of the error.
+ *
+ * Eight sectors where there is PSRAM: 128 KB with no DMA memory free is read in
+ * 142 ms, against 128 ms with plenty and 340 ms through one sector.  One sector
+ * where there is none: memory there is dear, and what programs read into is
+ * mostly reached by DMA as it is.
+ *
+ * One spare is enough and needs no lock of its own: every transfer that is not
+ * direct comes from FatFs, which holds the volume's lock.  The device node reads
+ * the card past FatFs, but into a DMA buffer, so it never gets to the spare.
+ */
+static uint8_t *s_spare; /* kept from the first mount on */
+static size_t   s_spare_bytes;
+
+esp_err_t __real_sdmmc_read_sectors(sdmmc_card_t *card, void *dst, size_t start,
+                                    size_t count);
+esp_err_t __real_sdmmc_write_sectors(sdmmc_card_t *card, const void *src,
+                                     size_t start, size_t count);
+esp_err_t __wrap_sdmmc_read_sectors(sdmmc_card_t *card, void *dst, size_t start,
+                                    size_t count);
+esp_err_t __wrap_sdmmc_write_sectors(sdmmc_card_t *card, const void *src,
+                                     size_t start, size_t count);
+
+/* The buffer to go through: *own is to be freed.  NULL: ESP-IDF needs none, or
+ * there is no spare and it is to answer for itself. */
+static void *bounce_for(sdmmc_card_t *card, const void *mem, size_t count,
+                        void **own)
+{
+    const size_t ss = (size_t)card->csd.sector_size;
+
+    *own = NULL;
+    if (count == 0 || s_spare == NULL || ss > s_spare_bytes ||
+        card->host.dma_aligned_buffer != NULL) {
+        return NULL;
+    }
+    if (card->host.check_buffer_alignment(card->host.slot, mem, ss * count)
+#if !SOC_SDMMC_PSRAM_DMA_CAPABLE
+        && !esp_ptr_external_ram(mem)
+#endif
+    ) {
+        return NULL;
+    }
+
+    size_t n = card->host.unaligned_multi_block_rw_max_chunk_size;
+    if (n > count) {
+        n = count;
+    }
+    /* a block no larger than the spare is not worth taking from others */
+    for (; n > 0 && *own == NULL && (n * ss > s_spare_bytes || n == count); n /= 2) {
+        *own = heap_caps_malloc(n * ss, MALLOC_CAP_DMA);
+    }
+    if (*own != NULL) {
+        return *own;
+    }
+
+    static bool s_said;
+    if (!s_said) {
+        s_said = true;
+        ESP_LOGW("sd", "no DMA memory for a transfer: the spare buffer is used");
+    }
+    return s_spare;
+}
+
+esp_err_t __wrap_sdmmc_read_sectors(sdmmc_card_t *card, void *dst, size_t start,
+                                    size_t count)
+{
+    void       *own;
+    void *const buf = bounce_for(card, dst, count, &own);
+    if (buf == NULL) {
+        return __real_sdmmc_read_sectors(card, dst, start, count);
+    }
+    card->host.dma_aligned_buffer = buf;
+    const esp_err_t err = __real_sdmmc_read_sectors(card, dst, start, count);
+    card->host.dma_aligned_buffer = NULL;
+    free(own);
+    return err;
+}
+
+esp_err_t __wrap_sdmmc_write_sectors(sdmmc_card_t *card, const void *src,
+                                     size_t start, size_t count)
+{
+    void       *own;
+    void *const buf = bounce_for(card, src, count, &own);
+    if (buf == NULL) {
+        return __real_sdmmc_write_sectors(card, src, start, count);
+    }
+    card->host.dma_aligned_buffer = buf;
+    const esp_err_t err = __real_sdmmc_write_sectors(card, src, start, count);
+    card->host.dma_aligned_buffer = NULL;
+    free(own);
+    return err;
+}
 
 static esp_vfs_fat_mount_config_t mount_config(bool allow_format)
 {
@@ -242,6 +347,10 @@ ag_err_t ag_port_sd_mount(const ag_port_sd_cfg_t *cfg, const char *base_path,
                               : mount_spi(cfg, base_path, allow_format, &card);
     if (err != ESP_OK) {
         return -AG_EIO;
+    }
+    if (s_spare == NULL) { /* without it the card works as it did before */
+        s_spare_bytes = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) ? 4096u : 512u;
+        s_spare = heap_caps_malloc(s_spare_bytes, MALLOC_CAP_DMA);
     }
     *out = card;
     return AG_OK;
