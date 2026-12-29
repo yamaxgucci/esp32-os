@@ -7,7 +7,7 @@
  * and has it painted a band at a time.  What the screen cannot do itself it
  * puts into `wish`.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef MORPH_UI_H
 #define MORPH_UI_H

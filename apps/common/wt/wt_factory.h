@@ -3,7 +3,7 @@
  * so each can be opened and changed; nothing here is taken from anybody's
  * collection.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef WT_FACTORY_H
 #define WT_FACTORY_H

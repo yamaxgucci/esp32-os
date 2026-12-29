@@ -1,5 +1,5 @@
 /* wt - formulas.  See wt_expr.h.
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0 */
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "wt_expr.h"
 
 #include <stddef.h>

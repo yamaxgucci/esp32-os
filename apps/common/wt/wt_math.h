@@ -7,7 +7,7 @@
  * with wt_rcp().  Errors are said with each function; host-tests/test_wt.c
  * holds them to it.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef WT_MATH_H
 #define WT_MATH_H

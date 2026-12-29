@@ -1,7 +1,7 @@
 /* wt - the sounds of the factory: SOUND(name in C, section, Russian, English,
  * text as in wt_preset.c without its first line).  Read twice by wt_factory.c.
  * The loudness (`vol`) is set by measurement: apps/morph/host/level.c.
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0 */
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #define SAWS "osc1=p:exp(-(n-1)*(1-w)^3)/n\nosc2=p:exp(-(n-1)*(1-w)^3)/n\na.pos=1000\nb.pos=1000\n"
 SOUND(growl_bass, WC_BASS, "Бас с рыком", "Growl bass",
       "osc1=p:gauss(n,2+28*w,1.5+4*w)+.6*gauss(n,7+44*w,3)+.35/n\nosc2=w:fold(sin(t)*(1+7*w))\na.pos=150\na.oct=-1\na.uni=3\na.det=180\na.width=500\ns.on=1\ns.level=700\n"

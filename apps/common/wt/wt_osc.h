@@ -1,5 +1,5 @@
 /* wt - what the files of the engine share; not for others.
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0 */
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef WT_OSC_H
 #define WT_OSC_H
 

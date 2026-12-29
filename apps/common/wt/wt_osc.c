@@ -2,7 +2,7 @@
  * wt - the inner loops: everything here runs for every sample of every voice,
  * and this file is what belongs in fast memory (hot_src in tools/apps.json).
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "wt_osc.h"
 

@@ -4,7 +4,7 @@
   python apps/morph/web/build.py [OUT.html]      build/web/morph.html if not said
 
 The compiler is any clang with wasm32 and wasm-ld beside it: $WASM_CLANG, or the one that comes with Unity's WebGL.
-Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 import base64, glob, os, shutil, subprocess, sys, tempfile
 

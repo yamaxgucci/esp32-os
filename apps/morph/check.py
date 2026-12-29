@@ -6,7 +6,7 @@
     check.py sound         measure build/morph-*.wav
     check.py log FILE      what the program said of itself
 
-Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 import glob
 import json

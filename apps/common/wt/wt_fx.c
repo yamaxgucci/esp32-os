@@ -5,7 +5,7 @@
  * The long lines lie in slow memory and are read and written a block at a
  * time; whatever is worked on sample by sample is in fast memory or short.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "wt_osc.h"
 

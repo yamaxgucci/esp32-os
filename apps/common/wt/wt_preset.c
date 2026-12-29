@@ -13,7 +13,7 @@
  * A line it does not know is passed over: a file of a later version still
  * opens.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "wt_osc.h"
 

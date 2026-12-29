@@ -6,7 +6,7 @@
  * one thread, so while a table is made the sound is asked for in between
  * (js_pump).
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include <stddef.h>
 #include <string.h>

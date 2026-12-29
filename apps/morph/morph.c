@@ -22,7 +22,7 @@
  * played goes to the sound thread through two rings, one for each who plays;
  * the numbers of the patch it simply reads (see wt.h).
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifdef WT_SMALL /* letting the card go is as old as this */
 #define AG_APP_ABI_MINOR 77u

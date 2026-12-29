@@ -1,5 +1,5 @@
 /* wt - tables and sounds it comes with.  See wt_factory.h.
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0 */
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "wt_factory.h"
 
 const wt_ftable wt_ftables[] = {

@@ -6,7 +6,7 @@
  *   gcc -O2 -Iapps/common/wt apps/morph/host/level.c apps/common/wt/wt*.c -lm -o level
  *   level [FOLDER] [from to]
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include <math.h>
 #include <stdio.h>

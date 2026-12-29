@@ -4,7 +4,7 @@
  * budget, plays all it comes with, and is shaken: whatever the knobs, it stays
  * in its memory and below full scale.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include <math.h>
 #include <stdio.h>

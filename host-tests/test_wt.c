@@ -5,7 +5,7 @@
  * there is between the harmonics, how large a step two samples ever make when
  * a key goes down or a knob is turned, how loud the loudest patch gets.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "test.h"
 

@@ -9,6 +9,7 @@ applications and the public SDK stay easy to adopt.
 | Public SDK (`sdk/`), build tools (`tools/`), sample/apps under `apps/` (unless a subdirectory says otherwise) | **Apache-2.0** | [LICENSE.Apache-2.0](LICENSE.Apache-2.0), also [sdk/LICENSE](sdk/LICENSE) |
 | The valve amplifier emulator (see the list below) | **PolyForm-Noncommercial-1.0.0** | [LICENSE.PolyForm-Noncommercial-1.0.0](LICENSE.PolyForm-Noncommercial-1.0.0) |
 | The music engine, `apps/common/musicgen/` | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-music-engine-is-noncommercial-the-program-is-not) |
+| The synthesizer MORPH: `apps/morph/`, its engine `apps/common/wt/` and their tests | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-synthesizer-morph-is-noncommercial) |
 | Vendored code (`third_party/`, some `apps/*/core`) | Their own licenses | Keep the local `LICENSE` / notices |
 | The bitmap fonts (see below) | **Public domain** | no file: nobody owns them |
 
@@ -79,6 +80,22 @@ The program includes the engine's headers and is linked with it, so a built
 noncommercial purposes only.  The source of the program alone carries no such
 limit.  As with the amplifier, nothing under `main/` or `components/` includes
 the engine.
+
+## The synthesizer MORPH is noncommercial
+
+All of it, the program as well as the engine:
+
+    apps/morph/                   the program, its page for a browser, its checks
+    apps/common/wt/               the engine, the factory tables and sounds
+    host-tests/test_wt.c          the tests that hold the engine to its numbers
+    host-tests/test_wt_small.c
+
+What it shares with other programs keeps its own licence: the font in
+`apps/musicgen/mg_font.c`, the sound output in `apps/common/pcm/`, the SDK.  A
+built `MORPH.AXE`, `MORPH32.AXE` or page may be used and passed on for
+noncommercial purposes only.  This is about the program: the licence says
+nothing of music made with it.  As with the amplifier, nothing under `main/` or
+`components/` includes the engine.
 
 ## Syscall / ABI boundary
 

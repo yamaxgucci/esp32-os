@@ -9,7 +9,7 @@
  * harmonic it holds (four in the first), which is what linear interpolation
  * needs to stay out of hearing.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef WT_TABLE_H
 #define WT_TABLE_H

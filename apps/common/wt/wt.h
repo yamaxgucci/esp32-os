@@ -14,7 +14,7 @@
  * A block is 64 frames.  Everything that moves is worked out once a block and
  * led in a straight line through it.
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef WT_H
 #define WT_H

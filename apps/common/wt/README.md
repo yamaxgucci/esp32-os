@@ -39,3 +39,7 @@ one height on a low key: -24 dB.
 `WT_SMALL` builds all of it for a chip without external memory: 70 KB instead of
 1.2 MB.  Same patches, other sizes: see `wt.h`, `wt_table.h` and the end of the
 room in `wt_fx.c`.
+
+## License
+
+PolyForm Noncommercial 1.0.0, see [LICENSE](LICENSE).

@@ -1,5 +1,5 @@
 /* MORPH - the screen.  See morph_ui.h.
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0 */
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "morph_ui.h"
 
 #include <argon/keys.h>

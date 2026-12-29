@@ -1,5 +1,5 @@
 /* wt - wavetables.  See wt_table.h.
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0 */
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "wt_table.h"
 
 #include <stddef.h>

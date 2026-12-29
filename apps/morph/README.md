@@ -166,3 +166,7 @@ as long as 40 KB are free before the threads start.  On the S3-CAM without a
 radio 23 KB stay free while it plays.  It
 works with none of it, slower.  A board without external memory wants
 MORPH32.
+
+## License
+
+PolyForm Noncommercial 1.0.0, see [LICENSE](LICENSE).

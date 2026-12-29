@@ -9,7 +9,7 @@
  *   functions   sin cos tan asin... see k_fn in wt_expr.c
  *   sums        sum(k, 1, 8, sin(k*t)/k)  - k is any free letter
  *
- * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #ifndef WT_EXPR_H
 #define WT_EXPR_H
