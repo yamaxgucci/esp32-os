@@ -318,6 +318,11 @@ void uac_src_init(uac_src_t *s, uint32_t in, uint32_t out, int16_t *h)
 
 static int16_t clip(int32_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
+void uac_src_slow(uac_src_t *s, uint32_t ppm)
+{
+    s->slow = s->out < 100u ? 0u : (uint32_t)((uint64_t)s->in * (ppm < 4000u ? ppm : 4000u) * 65536u / 1000000u);
+}
+
 uint32_t uac_src_run(uac_src_t *s, const int16_t *in, uint32_t *n_in, uint32_t in_channels, int16_t *out, uint32_t max_out)
 {
     uint32_t took = 0, made = 0;
@@ -344,5 +349,8 @@ uint32_t uac_src_run(uac_src_t *s, const int16_t *in, uint32_t *n_in, uint32_t i
         out[made * 2u + 1u] = clip(y >> 14);
         made++;
         s->at += s->in;
+        s->slow_at += s->slow;
+        s->at -= s->slow_at >> 16;
+        s->slow_at &= 0xFFFFu;
     }
 }
