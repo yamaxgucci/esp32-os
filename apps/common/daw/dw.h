@@ -322,6 +322,8 @@ typedef struct dw {
     dw_voice  v[DW_VOICES];
     dw_tstate t[DW_TRACKS];
     uint32_t  age;
+    volatile int thin; /* 0 all of it .. 4: what the sound does without, that those who play beside it have time too: voices, from 3 the room */
+    float    rmix;     /* the room fades out and in, 1 all of it */
     volatile int limit, sounding; volatile uint32_t dropped; /* notes there was no voice for */
 
     /* two at once */

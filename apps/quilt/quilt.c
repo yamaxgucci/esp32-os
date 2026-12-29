@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "ag_pcm.h"
+#include "ag_mixpos.h"
 #include "dw.h"
 #include "ql_ui.h"
 
@@ -106,6 +107,42 @@ static void input_turn(void)
     for (int32_t i = 0; i < n; i++) if (s_in.wr - s_in.rd < INRING) { s_in.ring[s_in.wr % INRING] = (int16_t)((in[2 * i] + in[2 * i + 1]) / 2); FENCE(); s_in.wr++; }
 }
 
+/* Where in the mixer's sound the frames of the song are, for the notes given to
+ * other programs (ag_mixpos.h), and what is kept ready there. */
+static int               s_mixed;      /* the output is the mixer, which tells */
+static volatile uint32_t s_place;      /* the place of a frame less its number */
+static volatile int      s_placed, s_leads; /* the place is known; notes go to a program: it has to be let hear of them in time */
+static volatile int32_t  s_holds;      /* of ours in it after a turn, us, evened out */
+static volatile int32_t  s_push;       /* kept ready beyond what was at first, us; less than 0: so much was lost and is not made up yet */
+static volatile uint32_t s_holes, s_low = ~0u, s_high; /* pieces of silence the mixer put in for us; frames of ours in it, least and most */
+static int32_t           s_leadus = 75000; /* kept in the ring when a program is led: what it keeps itself (46 ms), its block, its looking for notes */
+#define PUSH_US 90000  /* and no more than this for it: a key played here is heard later by as much */
+/* `notes`: which notes were given away and the places they were meant for. */
+static struct { uint32_t at; uint8_t key; } s_given[256];
+static volatile uint32_t s_nnote;
+static int               s_notes;
+
+/* To do without something before the sound breaks, ours or another's.  Beside other
+ * programs a turn that has always been in time may wait for its core for four:
+ * so it is looked at what is left in the mixer, not at how long a turn takes,
+ * and at how often anybody there had nothing.  A quarter of a second at a time. */
+static int thin_wait = 40; /* so many looks without a reason before one thing is given back: more every time that was too soon */
+static void thin_look(uint32_t left, uint32_t dry)
+{
+    static uint32_t least = ~0u, had, back;
+    static int      n, calm;
+    if (left < least) least = left;
+    if (++n < 22) return;
+    const uint32_t want = (uint32_t)(s_ahead * (int32_t)s_turn + (s_push > 0 ? s_push : 0)) / 1000u * s_rate / 1000u;
+    const int      bad = (had && dry != had) || least < want * 2 / 5;
+    had = dry; n = 0; least = ~0u; back++;
+    if (bad) {
+        if (s_d->thin < 4) s_d->thin++;
+        if (back < 40 && thin_wait < 480) thin_wait += thin_wait / 2;
+        calm = 0;
+    } else if (++calm > thin_wait && s_d->thin) { s_d->thin--; calm = 0; back = 0; }
+}
+
 static volatile uint32_t s_looked; /* when all there was to paint was last painted */
 /* What is late is made up out of what the output holds.  Voices go only when
  * that is being spent and it is still getting later, and come back by one. */
@@ -114,6 +151,16 @@ static void sound_turn(void)
     static int      calm, mean, turns, roof = 88, sure; /* how full a turn may be, in percent: less after every gap, for another program comes in blows */
     static uint32_t gave;       /* when the screen was last let in */
     static uint32_t give = ~0u; /* what handing a turn over costs when nothing is waited for */
+    static uint32_t left, gone; /* of ours in the mixer after the last turn, and the place then */
+    static int      mild;       /* the first, evened out, in sixteenths */
+    uint32_t        at = 0, held = 0;
+    if (s_mixed && ag_mixpos_next(&s_out, &at, &held)) {
+        /* What has left the mixer and was not ours was silence in our place. */
+        const int32_t hole = (int32_t)(at - gone);
+        if (s_placed && hole > 0 && hole < (int32_t)s_rate) { s_holes++; s_push -= (int32_t)((uint32_t)hole * 1000u / s_rate * 1000u); }
+        s_place = at - s_d->frame; FENCE();
+        s_placed = 1;
+    }
     const ag_time_t t = ag_micros();
     if (s_hold) { s_held = 1; memset(s_pcm, 0, sizeof s_pcm); } /* the song is being changed for another */
     else { s_held = 0; clock_turn(s_d->frame, t); dw_render(s_d, s_pcm); }
@@ -141,17 +188,40 @@ static void sound_turn(void)
     mean += ((int)((us + (sent < give ? sent : give)) * 1600u / s_turn) - mean) / 3;
     s_sends = sent > s_sends ? sent : s_sends;
     s_turns++;
-    if (sent > give + s_turn / 2 && ag_micros() > s_out.next_due) s_out.next_due = ag_micros(); /* it had to wait: the output is full */
+    /* It had to wait.  An output that is full forgives the time; in the mixer it
+     * may have been another program that was waited for, and then nothing is
+     * ready, and to forgive would leave it so. */
+    int full = sent > give + s_turn / 2;
+    if (s_placed && ag_mixpos_next(&s_out, &gone, &left)) {
+        full = left > 8192 / 4; /* half the ring */
+        if (left < s_low) s_low = left;
+        if (left > s_high) s_high = left;
+        mild += ((int)left * 16 - mild) / 8;
+        s_holds = (int32_t)((uint32_t)mild * 62500u / s_rate);
+        ag_audio_stats_t st;
+        if (s_placed && ag_dev_ioctl(s_out.fd, AG_IOC_AUDIO_GETSTATS, &st, sizeof st) == AG_OK) thin_look(left, st.eagain_events);
+    }
+    if (full && ag_micros() > s_out.next_due) s_out.next_due = ag_micros();
+    const int32_t keep = s_ahead * (int32_t)s_turn + (s_push > 0 ? s_push : 0);
     /* All that was kept ready is spent: this sound is broken already.  The core
      * is let go of for a moment, and what is lost is not run after. */
-    if (behind > (int32_t)((uint32_t)s_ahead * s_turn)) { s_gaps++; sure = 0; if (roof > 60) roof -= 7; ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; }
+    if (behind > keep) { if (s_placed) s_push = -s_ahead * (int32_t)s_turn; s_gaps++; sure = 0; if (roof > 60) roof -= 7; ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; }
     /* Late as it is, and the screen has stood still behind it: it could not even be
      * stopped.  It is painted below the sound, and a sound that is too much for its
      * core leaves it nothing. */
-    if (behind > (int32_t)((uint32_t)s_ahead * s_turn / 2) && ag_millis() - s_looked > 150 && ag_millis() - gave > 100) { ag_delay(25); gave = ag_millis(); s_out.next_due = ag_micros(); s_gaps++; return; }
+    if (behind > keep / 2 && ag_millis() - s_looked > 150 && ag_millis() - gave > 100) { ag_delay(25); gave = ag_millis(); s_out.next_due = ag_micros(); s_gaps++; return; }
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
     if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
+    /* What was lost is made up, an eighth of a turn at a time.  A program that is
+     * led must hear of its notes before their place comes, so our ring is kept
+     * fuller than it would be, for as long as that is so. */
+    if (!s_placed || behind) return;
+    const int32_t step = (int32_t)s_turn / 8, floor = -s_ahead * (int32_t)s_turn, had = s_holds; /* us */
+    if (s_push < floor) s_push = floor;
+    const int dir = s_push < 0 ? 1 : !s_leads ? (s_push >= step ? -1 : 0) : had < s_leadus ? s_push < PUSH_US : had > s_leadus + 30000 && s_push >= step ? -1 : 0;
+    s_out.next_due -= dir * step; s_push += dir * step;
+    s_d->late = (uint32_t)((s_ahead + 1) * DW_CHUNK) + (s_push > 0 ? (uint32_t)s_push / 1000u * s_rate / 1000u : 0);
 }
 /* Two threads, one a core: one makes the sound, the other helps it, and they
  * can change places between two turns.  The sound goes to the applications'
@@ -221,8 +291,14 @@ static ag_midiout_to_t s_who[8];
 static int         s_nwho;
 static volatile uint32_t s_wired, s_wirelate; /* events given out; the latest of them, us */
 
+static volatile uint8_t s_knows[DW_TRACKS]; /* who plays that track holds a note for its place (ag_mixpos.h) */
+static uint8_t          s_asked[DW_TRACKS]; /* so many times */
 static void heard(const uint8_t *m)
 {
+    if (m[0] == AG_MIXPOS_HELLO) { /* an answer: from whom */
+        for (int i = 0; i < DW_TRACKS; i++) if (s_ready[i] && (s_to[i] == AG_MIDIOUT_ALL || (s_to[i] & 16383) == (uint32_t)(m[1] << 7 | m[2]))) s_knows[i] = 1;
+        return;
+    }
     const int t = s_d->live, a = m[1] & 127, b = m[2] & 127;
     switch (m[0] & 0xF0) {
     case 0x80: (void)dw_send(s_d, 1, DC_NOTE, t, a, 0); break;
@@ -260,15 +336,34 @@ static void midi_thread(void *arg)
         if (n) {
             const int64_t now = (int64_t)ag_micros();
             int           left = 0;
+            /* A program that knows no places plays a note behind what it has ready
+             * itself, some 29 ms: so much before ours it is to have it. */
+            const int64_t later = s_placed && s_holds > 29000 ? s_holds - 29000 : 0;
             (void)ag_mutex_lock(s_wirelock, 1000);
             for (int i = 0; i < n; i++) {
                 /* an instrument outside hears it at once, what sounds here lies in the output for a while first */
                 const int     t = wait[i].m.tr, all = t >= DW_TRACKS;
-                const int64_t due = wait[i].due + (!all && (s_to[t] & AG_MIDIOUT_OUTSIDE) ? (int64_t)((uint32_t)s_ahead * s_turn) : 0);
+                const int     out = !all && (s_to[t] & AG_MIDIOUT_OUTSIDE);
+                /* notes and the pedal are held for their place; a knob turns when it comes */
+                const int     st = wait[i].m.st & 0xF0, held = st == 0x80 || st == 0x90 || (st == 0xB0 && (wait[i].m.d1 == 64 || wait[i].m.d1 == 120 || wait[i].m.d1 == 123));
+                const int     soon = !all && !out && held && s_placed && s_knows[t];
+                const int64_t due = wait[i].due + (out ? (int64_t)((uint32_t)s_ahead * s_turn) + (s_push > 0 ? s_push : 0) : all || soon ? 0 : later);
                 if (due > now) { wait[left++] = wait[i]; continue; }
                 const uint8_t e[4] = { wait[i].m.st, wait[i].m.d1, wait[i].m.d2, 0 };
                 if ((uint32_t)(now - due) > s_wirelate && now - due < 1000000) s_wirelate = (uint32_t)(now - due);
-                if (!all) { if (s_ready[t]) { (void)ag_dev_write(s_cord[t], e, 4); s_wired++; } continue; }
+                if (!all) {
+                    if (!s_ready[t]) continue;
+                    s_wired++;
+                    if (!soon) { (void)ag_dev_write(s_cord[t], e, 4); continue; }
+                    /* and the place in the sound it is meant for */
+                    const uint32_t at = s_place + wait[i].m.frame + s_s->tr[t].delay * s_rate / 1000u;
+                    uint8_t        two[8];
+                    ag_mixpos_put(two, at);
+                    memcpy(two + 4, e, 4);
+                    (void)ag_dev_write(s_cord[t], two, 8);
+                    if (s_notes && (e[0] & 0xF0) == 0x90 && e[2]) { s_given[s_nnote % 256].at = at; s_given[s_nnote % 256].key = e[1]; s_nnote++; }
+                    continue;
+                }
                 for (int k = 0; k < DW_TRACKS; k++) if (s_ready[k]) { /* the clock: once to each */
                     int had = 0;
                     for (int j = 0; j < k; j++) had |= s_ready[j] && s_to[j] == s_to[k];
@@ -298,7 +393,7 @@ static void cords(void)
 {
     int any = 0;
     for (int t = 0; t < DW_TRACKS; t++) any |= (t < s_s->ntr && s_s->tr[t].kind == DK_MIDI) || s_cord[t] >= 0;
-    if (!any || s_nocord) return;
+    if (!any || s_nocord) { s_leads = 0; return; }
     who_plays();
     for (int t = 0; t < DW_TRACKS; t++) {
         const int want = t < s_s->ntr && s_s->tr[t].kind == DK_MIDI;
@@ -327,11 +422,14 @@ static void cords(void)
             s_ready[t] = 0; s_to[t] = ~0u;
             continue;
         }
-        if (id == s_to[t] && s_ready[t]) continue;
+        if (id == s_to[t] && s_ready[t]) { if (!s_knows[t] && s_mixed && !(id & AG_MIDIOUT_OUTSIDE) && s_asked[t] < 40) { s_asked[t]++; ag_mixpos_ask(s_cord[t]); } continue; }
         if (ag_dev_ioctl(s_cord[t], AG_IOC_MIDIOUT_TO, &id, sizeof id) < 0) { s_ready[t] = 0; continue; }
-        s_to[t] = id; s_ready[t] = 1;
+        s_to[t] = id; s_knows[t] = 0; s_asked[t] = 0; s_ready[t] = 1;
         (void)dw_send(s_d, 0, DC_TELL, t, 0, 0); /* it does not know the sound and the volume yet */
     }
+    int leads = 0;
+    for (int t = 0; t < DW_TRACKS; t++) leads |= s_ready[t] && s_knows[t];
+    s_leads = leads && s_d->playing;
 }
 static void keyboards(int on) /* mine alone while I am in front: I pass them on */
 {
@@ -883,6 +981,7 @@ static int mixdown(const char *path) /* 1 done, 0 not, -1 stopped by the person 
     const uint32_t all = (uint32_t)((uint64_t)bars * 600 * s_rate / (DW_PPQ * (uint32_t)s_s->tempo)) + s_rate * 3;
     hold(1); /* the card's thread stands still as well: it is all done here */
     dw_forget(s_d);
+    s_d->thin = 0; s_d->rmix = 1; s_d->limit = DW_VOICES - DW_SPARE; /* a file is made of all there is, however long it takes */
     s_s->loop = 0;
     memset(w, 0, sizeof w);
     (void)to_file(&k, w, 44);
@@ -1260,12 +1359,12 @@ static int sound_open(int chosen)
 }
 static int program(int argc, char **argv)
 {
-    int         quit = 0, log = 0, ahead = 23, rate = DW_RATE, example = 0, lang = -1, chosen = 0, wav = 0, checks = 0, begin = 0, from = 1, code = 0;
+    int         quit = 0, log = 0, ahead = 23, lead = 75, rate = DW_RATE, example = 0, lang = -1, chosen = 0, wav = 0, checks = 0, begin = 0, from = 1, code = 0;
     const char *open_ = NULL;
     (void)ag_power_declare(AG_POWER_FIT_FULL_ONLY, "plays music");
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
-        if (value(a, "quit", &quit) || value(a, "log", &log) || value(a, "ahead", &ahead) || value(a, "rate", &rate) || value(a, "demo", &example)) continue;
+        if (value(a, "quit", &quit) || value(a, "log", &log) || value(a, "ahead", &ahead) || value(a, "lead", &lead) || value(a, "rate", &rate) || value(a, "demo", &example)) continue;
         if (value(a, "from", &from)) { begin = 1; continue; }
         if (same(a, "en") || same(a, "ru")) { lang = same(a, "en"); continue; }
         if (same(a, "check")) { checks = 1; continue; }
@@ -1273,6 +1372,7 @@ static int program(int argc, char **argv)
         if (same(a, "all")) { s_all = 1; continue; }
         if (same(a, "blind")) { s_blind = 1; continue; }
         if (same(a, "tour")) { s_tour = 1; continue; }
+        if (same(a, "notes")) { s_notes = 1; continue; }
         if (ends(a, ".qlt") || ends(a, ".mid")) { open_ = a; continue; }
         if (ends(a, ".wav")) wav = 1;
         else if (!same(a, "null") && (a[0] | 32) != 'p' && a[0] != '/' && !same(a, "mix")) {
@@ -1284,6 +1384,7 @@ static int program(int argc, char **argv)
     }
     s_rate = (uint32_t)(rate < 22050 ? 22050 : rate > 48000 ? 48000 : rate);
     const int mute = wav || checks;
+    s_leadus = (lead < 23 ? 23 : lead > 90 ? 90 : lead) * 1000;
     /* the output first: a USB sound card wants its buffers from the same fast memory as the rest */
     if (!mute && !sound_open(chosen)) { ag_printf("quilt: cannot open the sound output\n"); return 1; }
     s_turn = (uint32_t)(DW_CHUNK * 1000000ull / s_rate);
@@ -1340,6 +1441,7 @@ static int program(int argc, char **argv)
 
     s_midi = ag_dev_open("/dev/midi");
     ag_thread_t wire = 0, disk = 0;
+    for (const char *q = s_out.path; *q; q++) if (!strncmp(q, "pcmmix", 6)) s_mixed = 1;
     s_run = 1;
     s_go = ag_sem_create(0, 1);
     streams(); while (instruments()) ag_heartbeat();
@@ -1381,6 +1483,8 @@ static int program(int argc, char **argv)
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - turns) * DW_CHUNK * 100000u / s_rate / (now - told));
             turns = n; told = now;
             ag_printf("quilt: gave %u%% of the time in sound, gaps %u, card late %u; load %d%%, worst turn %u%%, %u ms late, longest write %u us, card read %u us, voices %d of %d, not had %u, loudest %u%%, scene %d, midi %u, late %u us\n", (unsigned)gave, (unsigned)s_gaps, (unsigned)s_d->starved, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), (unsigned)s_sends, (unsigned)s_slowest, s_d->sounding, s_d->limit, (unsigned)s_d->dropped, (unsigned)s_heard, s_d->scene + 1, (unsigned)s_wired, (unsigned)s_wirelate);
+            if (s_placed) ag_printf("quilt: holes %u, in the mixer %u-%u ms, %d ms more than at first, left out %d\n", (unsigned)s_holes, (unsigned)(s_low == ~0u ? 0 : s_low * 1000 / s_rate), (unsigned)(s_high * 1000 / s_rate), (int)(s_push / 1000), s_d->thin);
+            s_low = ~0u; s_high = 0;
             const uint32_t *w = s_d->spent, *c = s_d->cost;
             #define PM(x) ((unsigned)((x) / (s_turn * 240 / 1000))) /* thousandths of a turn, at 240 MHz */
             ag_printf("quilt: of a turn, 1/1000: notes %u, tracks %u, waiting %u, after %u; each track %u %u %u %u %u %u %u %u\n", PM(w[0]), PM(w[1]), PM(w[2]), PM(w[3]), PM(c[0]), PM(c[1]), PM(c[2]), PM(c[3]), PM(c[4]), PM(c[5]), PM(c[6]), PM(c[7]));
@@ -1406,6 +1510,7 @@ static int program(int argc, char **argv)
     (void)dw_send(s_d, 0, DC_CUT, 0, 0, 0);
     ag_delay(80);
     if (rev != last || s_ui->rev != rev) { last_write(); }
+    for (uint32_t i = s_nnote > 90 ? s_nnote - 90 : 0; s_notes && i < s_nnote; i++) ag_printf("QN%u_%u;%s", s_given[i % 256].key, (unsigned)s_given[i % 256].at, i % 6 == 5 || i + 1 == s_nnote ? "\n" : " ");
 stop:
     s_run = 0; s_wire = 0;
     sound_end();

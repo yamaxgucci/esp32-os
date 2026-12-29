@@ -434,7 +434,7 @@ void dw_init(dw *d, dw_song *s, uint32_t rate, void *slow, void *room)
     d->dl = slow;
     d->dcap = echo_cap(rate);
     d->rl = room;
-    d->lg = 1; d->lneed = 1; d->gr = 1;
+    d->lg = 1; d->lneed = 1; d->gr = 1; d->rmix = 1;
     for (int t = 0; t < DW_TRACKS; t++) { d->t[t].line = d->dl + d->dcap * 2 + t * LINE; d->t[t].mono = -1; memset(d->t[t].ovp, DW_NONE, DW_LANES); d->t[t].clip = DW_NONE; }
 }
 void dw_forget(dw *d)

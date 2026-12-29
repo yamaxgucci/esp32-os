@@ -83,8 +83,9 @@ static void cut(dw *d, int off, int i)
 }
 /* The one to go: of those let go the quietest, else the oldest of this track,
  * else the oldest.  It fades in a block beside the new one, which is what the
- * spare voices are for. */
-static dw_voice *voice(dw *d, int t, int off)
+ * spare voices are for.  -1: none can go. */
+static const uint8_t k_most[5] = { DW_VOICES, 8, 6, 5, 4 }; /* by dw.thin */
+static int least_of(const dw *d, int t, int *sound, int *none)
 {
     int on = 0, best = -1, free_ = -1;
     float least = 1e9f;
@@ -97,7 +98,22 @@ static dw_voice *voice(dw *d, int t, int off)
         const float w = v->on == 3 ? v->g : 10.0f + (v->tr == t ? 0 : 1000.0f) + (float)(v->age & 0xFFFFF) * 1e-4f;
         if (w < least) { least = w; best = i; }
     }
-    if (on >= d->limit && best >= 0) cut(d, off, best);
+    *sound = on; *none = free_;
+    return best;
+}
+/* Held notes too, one a turn: those that sound already are what has to be less. */
+static void fewer(dw *d)
+{
+    int on, none;
+    if (!d->thin) return;
+    const int best = least_of(d, -1, &on, &none);
+    if (on > k_most[d->thin] && best >= 0) cut(d, 0, best);
+}
+static dw_voice *voice(dw *d, int t, int off)
+{
+    int       on, free_;
+    const int best = least_of(d, t, &on, &free_);
+    if (on >= (d->limit < k_most[d->thin] ? d->limit : k_most[d->thin]) && best >= 0) cut(d, off, best);
     if (free_ < 0) { d->dropped++; return NULL; }
     dw_voice *v = &d->v[free_];
     const uint32_t rnd = v->rnd;
@@ -452,6 +468,7 @@ static void tell(dw *d, int t)
 void dwi_seq(dw *d)
 {
     for (int t = 0; t < DW_TRACKS; t++) { d->t[t].nev = 0; d->t[t].nrq = 0; memcpy(d->t[t].p, d->s->tr[t].p, DP_N); }
+    fewer(d);
     take(d);
     for (int t = 0; t < d->s->ntr; t++) if (d->s->tr[t].kind == DK_MIDI) tell(d, t);
     if (d->playing) song(d);

@@ -63,7 +63,8 @@ static void room(dw *d, float *l, float *r, const float *in)
         for (int i = 0; i < 8; i++) d->rg[i] = dw_exp2(-9.966f * (float)d->rlen[4 + i] * 2 * d->per * dw_rcp(rt)) * .35355339f;
     }
     for (int i = 0; i < 12; i++) { line[i] = m; m += k_len[i]; }
-    const float c = 1 - (float)s->g[DG_RDAMP] * (.8f / 127);
+    const float c = 1 - (float)s->g[DG_RDAMP] * (.8f / 127), gd = ((d->thin > 2 ? 0.0f : 1.0f) - d->rmix) * (1.0f / 8); /* gone or back in eight turns */
+    float       gm = d->rmix;
     float       ol = d->rol, or_ = d->ror;
     d->rph += .7f * DW_CHUNK * d->per;
     if (d->rph >= 1) d->rph -= 1;
@@ -92,11 +93,13 @@ static void room(dw *d, float *l, float *r, const float *in)
             d->rpos[4 + k] = p + 1 < d->rlen[4 + k] ? p + 1 : 0;
         }
         const float nl = (d->rz[0] - d->rz[2] + d->rz[4] - d->rz[6]) * .8f, nr = (d->rz[1] - d->rz[3] + d->rz[5] - d->rz[7]) * .8f;
-        l[2 * i] += (ol + nl) * .5f; l[2 * i + 1] += nl;
-        r[2 * i] += (or_ + nr) * .5f; r[2 * i + 1] += nr;
+        gm += gd * (1.0f / HALF);
+        l[2 * i] += (ol + nl) * .5f * gm; l[2 * i + 1] += nl * gm;
+        r[2 * i] += (or_ + nr) * .5f * gm; r[2 * i + 1] += nr * gm;
         ol = nl; or_ = nr;
     }
     d->rol = ol; d->ror = or_;
+    d->rmix = gm;
 }
 
 /* Loudness for a block is chosen a block ahead: both ends of the way it goes
@@ -148,7 +151,10 @@ void dwi_after(dw *d, int16_t *o)
     dw_lane *y = &d->lane[0];
     if (!d->inc) d->inc = ((uint64_t)d->s->tempo * DW_PPQ << 32) / (600u * d->rate);
     echo(d, y->l, y->r, y->d);
-    room(d, y->l, y->r, y->s);
+    if (d->thin < 3 || d->rmix > .002f) room(d, y->l, y->r, y->s);
+    else if (d->rmix != 0) { /* silent now: when it comes back it begins empty */
+        d->rmix = 0; memset(d->rl, 0, dw_room_size()); memset(d->rz, 0, sizeof d->rz); d->rol = d->ror = 0;
+    }
     if (d->click) { d->clenv = .35f; d->clph = 0; }
     if (d->clenv > 1e-3f) {
         const float g = d->s->g[DG_CLICK] ? (float)d->s->g[DG_CLICK] * (1.0f / 80) : .8f;

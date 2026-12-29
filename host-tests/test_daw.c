@@ -644,13 +644,37 @@ static void edits(void)
     AG_CHECK_INT(s.ntr, t - 1); AG_CHECK_INT(dw_song_ok(&s), 0);
 }
 
+/* what is left out that others have time: fewer voices, the room fades and comes back, and nothing jumps */
+static void thins(void)
+{
+    plain(DK_VA);
+    s.tr[0].p[DP_REV] = 127; s.tr[0].p[DP_AA] = 60; s.tr[0].p[DP_AS] = 127;
+    dw_clip *c = clip(0, 0, 384);
+    for (int i = 0; i < 12; i++) (void)dw_note_add(&s, c, 0, 380, 48 + i, 60);
+    s.sc[0].rep = 1;
+    fresh(44100);
+    (void)dw_send(d, 0, DC_PLAY, 0, 1, 0);
+    int over = 0, all = 0, jump = 0, was = 0;
+    for (int i = 0; i < CHUNKS(9); i++) {
+        d->thin = i > CHUNKS(1) && i < CHUNKS(6) ? 4 : 0;
+        turn();
+        if (i == CHUNKS(1.9)) AG_CHECK(d->rmix == 0);
+        if (i > CHUNKS(2.3) && i < CHUNKS(6)) { int n = 0; for (int k = 0; k < DW_VOICES; k++) n += d->v[k].on == 1 || d->v[k].on == 2; all++; over += n > 4; }
+        for (int k = 0; k < DW_CHUNK * 2; k += 2) { const int j = abs(pcm[k] - was); if (j > jump) jump = j; was = pcm[k]; }
+    }
+    AG_CHECK(d->rmix > .99f);
+    AG_CHECK(all > 100 && over < all / 5); /* twelve begin at once every two seconds, and one goes a turn */
+    AG_CHECK(jump < 9000);
+    printf("thins: more than four voices in %d turns of %d, the greatest step %d\n", over, all, jump);
+}
+
 int main(void)
 {
     math();
     times(1200, 0, 44100); times(1173, 66, 44100); times(3000, 100, 22050); times(200, 0, 48000);
     order(); clock_out(); wire();
     clicks(); waves(); loudest(); demos();
-    files(); sfz(); hands(); edits();
+    files(); sfz(); hands(); edits(); thins();
 #ifndef DW_SMALL
     pairs(); audio();
 #endif
