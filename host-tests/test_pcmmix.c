@@ -30,7 +30,7 @@ int ag_test_failures;
 
 /* ---- threads that take turns, and time ---------------------------------------- */
 
-enum { MOST = 5 };
+enum { MOST = 5, PROGS_MAX = 4 };
 typedef struct {
     pthread_t      th;
     pthread_cond_t go;
@@ -80,7 +80,14 @@ static void take(void)
 static void give(void) { if (s_cur >= 0) { s_owner = -1; } }
 
 int64_t ag_port_us(void) { return s_now; }
-void    ag_port_task_delay(ag_port_ticks_t t) { sleep_us((int64_t)t * 1000); }
+static int64_t s_heldat[PROGS_MAX]; /* the next time it is kept from the processor */
+static int     s_held[PROGS_MAX];   /* and for how many ms, inside the mixer; 0 never */
+void ag_port_task_delay(ag_port_ticks_t t)
+{
+    int64_t us = (int64_t)t * 1000;
+    if (s_cur >= 0 && s_cur < PROGS_MAX && s_held[s_cur] && s_now >= s_heldat[s_cur]) { us += s_held[s_cur] * 1000; s_heldat[s_cur] = s_now + 400000; }
+    sleep_us(us);
+}
 void   *ag_port_alloc(size_t n, unsigned caps) { (void)caps; return malloc(n); }
 void    ag_port_free(void *p) { free(p); }
 void    ag_dev_call_let_go(ag_device_t *dev) { (void)dev; give(); }
@@ -264,6 +271,11 @@ int main(void)
         /* one that cannot keep up (7 ms of work for 5.8 ms of sound) spoils its own sound and nobody else's */
         s_p[0] = QUILT; s_p[1] = P(.piece = 256, .lead = 23, .work = 7000); run("music + a slow one", 2, c, 5000); whole(0, 1300); AG_CHECK(s_k.dry <= 2); AG_CHECK(s_k.out > (long)k_rate * 49 / 10); AG_CHECK(s_p[0].late < 12000); AG_CHECK(s_k.heard[1] > (long)k_rate * 39 / 10);
         s_p[0] = PCMPLAY; s_p[1] = P(.piece = 256, .lead = 23, .work = 7000); run("a player + a slow one", 2, c, 5000); whole(0, 4096); AG_CHECK(s_k.dry <= 2); AG_CHECK(s_k.out > (long)k_rate * 49 / 10); AG_CHECK(s_k.heard[1] > (long)k_rate * 39 / 10);
+
+        /* the one that feeds the sink is kept from the processor in the middle of it: the other feeds */
+        s_held[1] = 98; s_heldat[1] = 1500000;
+        s_p[0] = QUILT; s_p[1] = TONE; run("music + one kept waiting", 2, c, 5000); whole(0, 1300); AG_CHECK(s_k.dry <= 1); AG_CHECK(s_p[0].late < 12000);
+        s_held[1] = 0;
 
         /* short ones beside the music: heard whole though they close at once, and the music does not stumble */
         s_p[0] = QUILT; s_p[1] = P(.piece = 512, .lead = -1, .from = 1003, .pieces = 4); run("music + a beep of 46 ms", 2, c, 3000); whole(0, 1300); whole(1, 0); AG_CHECK_INT(s_k.dry, 0);

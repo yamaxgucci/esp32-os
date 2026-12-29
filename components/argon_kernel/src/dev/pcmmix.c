@@ -46,6 +46,10 @@
 #define PCMMIX_PERIOD      256u /* frames per mix tick */
 #define PCMMIX_LOOK_MS     2u   /* how often one that waits for room looks */
 #define PCMMIX_GONE_US     100000 /* not seen for so long: it is not coming back */
+/* The one feeding the sink looks at it every millisecond.  Not seen for this
+ * long, it has not been given the processor (a busy program runs a step lower,
+ * budget.h), and whoever writes next feeds instead: the sink has 85 ms. */
+#define PCMMIX_STUCK_US    12000
 #define PCMMIX_WAIT_MS     500u /* and how long at most */
 
 typedef struct pcmmix_client {
@@ -583,7 +587,7 @@ static void mix_drain(ag_device_t *dev, pcmmix_state_t *st, pcmmix_client_t *me,
     int            guard = 32;
     uint32_t       mixed = 0;
     int64_t        full_us = 0;
-    if (st->busy != NULL && st->busy != me && ag_port_us() - st->busy_us < PCMMIX_GONE_US) {
+    if (st->busy != NULL && st->busy != me && ag_port_us() - st->busy_us < PCMMIX_STUCK_US) {
         return;
     }
     st->busy = me;

@@ -1072,6 +1072,9 @@ static void present(q_rect r)
         qui_band(s_ui, s_band, q);
         const ag_blit_t b = { .px = s_band, .stride = (uint32_t)q.w * 2, .surf_w = (uint16_t)s_ui->w, .surf_h = (uint16_t)s_ui->h, .x = (uint16_t)q.x, .y = (uint16_t)q.y, .w = (uint16_t)q.w, .h = (uint16_t)q.h };
         if (!s_blind) (void)ag_gfx_present(&b);
+        /* The sound's second thread is on this core and no higher than I am: a
+         * page drawn in one go doubled its turns.  While it is late, it goes on. */
+        for (int i = 0; s_live && s_sing && i < 4 && ag_micros() > s_out.next_due; i++) ag_delay(1);
     }
 }
 static void turn(uint32_t wait)

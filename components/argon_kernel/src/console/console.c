@@ -443,10 +443,11 @@ static void sink_to_transport(void *ctx, const char *data, size_t len)
 }
 
 /* Caller holds the lock. */
-/* Reading above the programs; painting below them, or beside them where there
- * is one core and a program that never sleeps would keep the screen still. */
+/* Reading above the programs; painting below them, and below AG_BUDGET_FAIR_LOW
+ * too, where a program that makes much sound is put.  Beside them where there is
+ * one core and a program that never sleeps would keep the screen still. */
 #define AG_CON_PRIO       10u
-#define AG_CON_PRIO_PAINT (ag_sysinfo()->app_core != 0 ? 4u : 5u)
+#define AG_CON_PRIO_PAINT (ag_sysinfo()->app_core != 0 ? 3u : 5u)
 
 void ag_console_painting(bool low)
 {
