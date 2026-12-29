@@ -126,6 +126,12 @@ def program(con, host, port, line, name, probe):
     text = ask(con, "midi", "0 notes held")
     ok = "0 notes held" in text
     note(ok, name + " lets them go", "" if ok else text[-900:])
+    if name == "PIANO":
+        con.send(ALT % 1)
+        time.sleep(1.5)
+        con.buf = b""
+        kb.sendall(bytes([0xC0, 1]))
+        seen(con, "now piano 1", "a program change has another piano sound", 15)
     kb.close()
     for _ in range(3):          # nor does an Esc wait for a slow switch
         con.send(ALT % 1)
@@ -166,7 +172,7 @@ def main():
                 break
         seen(con, "autoload on boot", drv.upper() + ".SYS installs", 1)
     if args.piano:
-        program(con, args.host, args.midi, r"run a:\piano.axe pcmnull", "PIANO", False)
+        program(con, args.host, args.midi, r"run a:\piano.axe pcmnull log=60", "PIANO", False)
         return verdict()
     listen(con, args.host, args.midi)
     program(con, args.host, args.midi, r"run a:\dx7.axe pcmnull", "DX7", True)

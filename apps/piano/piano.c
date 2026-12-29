@@ -158,6 +158,7 @@ static void knobs(void)
 {
     const pui *u = s_ui;
     s_p->single = s_least > 1 || (s_least && s_p->nhit > 3);
+    if (s_p->voice != u->voice) pno_voice(s_p, u->voice);
     static int16_t at[PK_N + 1]; /* the rest only when somebody has turned something: beside two other programs every turn counts */
     int            same_as = at[PK_N] == s_least + 1;
     for (int i = 0; i < PK_N; i++) if (at[i] != u->knob[i]) { at[i] = (int16_t)u->knob[i]; same_as = 0; }
@@ -167,7 +168,6 @@ static void knobs(void)
     s_p->gain = v * v * 1.1f;
     s_p->bright = (float)(u->knob[PK_TONE] - 50) * .02f;
     s_p->answer = s_least < 2 ? (float)u->knob[PK_STRINGS] * (float)u->knob[PK_STRINGS] * 4e-4f : 0; /* in the middle as it is, at the end 12 dB more */
-    if (s_p->voice != u->voice) pno_voice(s_p, u->voice);
     if (s_p->pad) {
         const float l = (float)u->knob[PK_PAD] * .01f;
         s_p->pad->level = l * l * .2f; /* in the middle about as loud as the piano half a second after a blow */
@@ -599,13 +599,14 @@ static int program(int argc, char **argv)
 
     const uint32_t t0 = ag_millis();
     uint32_t       told = t0, had = 0, began = t0;
-    int            playing = 0;
+    int            playing = 0, heard = s_p->voice, changes = 0;
     while (!s_quit) {
         turn(6);
         const uint32_t now = ag_millis();
         if (hard) heavy((int)((now - t0) / 87));
         if (s_ui->demo && !playing) { playing = 1; began = now; }
         if (playing) { if (s_ui->demo) piece((int)(now - began)); else { playing = 0; piece(-1); } }
+        if (log && heard != s_p->voice) { heard = s_p->voice; ag_printf("piano: change %d, now piano %d\n", ++changes, heard); } /* what sounds, not what the button says */
         if (log && now - told > (uint32_t)log * 1000u) {
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - had) * s_turn / 10 / (now - told));
             had = n; told = now;

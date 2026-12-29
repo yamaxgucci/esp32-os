@@ -121,6 +121,8 @@ def shots(port):
     tap(270, 112); shot("high")
     tap(74, 86); tap(74, 86); shot("lower")
     tap(150, 86); shot("bright")          # the other piano, and the pad's knobs
+    key("f1"); time.sleep(3)               # and back, and again, with no knob touched in between: see log()
+    key("f1"); time.sleep(3)
     tap(90, 10); shot("pad")
     drag(40, 40, 80, 20)
     tap(20, 10)
@@ -166,6 +168,8 @@ def log(path):
     note(max(loud or [0]) > 3, "what was played by hand was heard: loudest %s%%" % max(loud or [0]))
     note(not re.search(r"Guru|panic|fault|abort|not enough memory|damaged", t), "nothing fell")
     note(re.search(r"\(pid \d+\)\s+returned 0", t), "it was left by Esc")
+    turns = [b for a, b in sorted(set((int(a), int(b)) for a, b in re.findall(r"change (\d+), now piano (\d)", t)))]  # numbered: a console shows its lines again when it is drawn anew
+    note(turns == [1, 0, 1], "the button and F1 change the piano that sounds: %s" % turns)
     note("shots: ok" in t, "every picture was made")
 
 
