@@ -230,6 +230,8 @@ static void heard(const uint8_t *m)
     default: break;
     }
 }
+static volatile int s_wire, s_wiring; /* the program's first thread is wanted here; it is here */
+static int          s_first;           /* it is free for that: ag_main */
 static void midi_thread(void *arg)
 {
     static struct { int64_t due; dw_midi m; } wait[128];
@@ -1319,9 +1321,10 @@ static int program(int argc, char **argv)
     streams(); while (instruments()) ag_heartbeat();
     clock_turn(0, ag_micros());
     if (!sound_begin(two)) { ag_printf("quilt: no memory for the sound thread\n"); code = 1; goto stop; }
-    wire = ag_thread_create(midi_thread, NULL, "qltmidi", 4096, 5, AG_THREAD_APP_CORE);
+    if (s_first) s_wire = 1; else wire = ag_thread_create(midi_thread, NULL, "qltmidi", 4096, 5, AG_THREAD_APP_CORE);
+    if (!s_first && !wire) ag_printf("quilt: the MIDI thread did not start\n");
     disk = ag_thread_create(disk_thread, NULL, "qltdisk", 6144, 4, AG_THREAD_APP_CORE);
-    if (!disk) ag_printf("quilt: no memory for the card's thread: no audio tracks\n");
+    if (!disk) ag_printf("quilt: the card's thread did not start: no audio tracks\n");
     cords();
     keyboards(1);
     ag_printf("quilt: %s, sound to %s, %u ms ahead, %s; MIDI in %s, out %s\n", s_s->name, s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), s_play.th[1] && two ? "two cores" : "one core", s_midi >= 0 ? "yes" : "no", s_nocord ? "no" : "yes");
@@ -1367,9 +1370,11 @@ static int program(int argc, char **argv)
     ag_delay(80);
     if (rev != last || s_ui->rev != rev) { last_write(); }
 stop:
-    s_run = 0;
+    s_run = 0; s_wire = 0;
     sound_end();
     if (wire) (void)ag_thread_join(wire, 1000);
+    FENCE();
+    for (int i = 0; i < 500 && s_wiring; i++) ag_delay(2);
     if (disk) (void)ag_thread_join(disk, 3000);
     keyboards(0);
     for (int i = 0; i < DW_TRACKS; i++) if (s_cord[i] >= 0) (void)ag_dev_close(s_cord[i]);
@@ -1390,8 +1395,18 @@ static void main_thread(void *arg) { (void)arg; s_main.code = program(s_main.arg
 int ag_main(int argc, char **argv)
 {
     s_main.argc = argc; s_main.argv = argv;
+    s_first = 1;
     const ag_thread_t t = ag_thread_create(main_thread, NULL, "qltmain", 16 * 1024, 3, AG_THREAD_APP_CORE);
-    if (!t) return program(argc, argv);
-    while (ag_thread_join(t, 1000) != AG_OK) ag_heartbeat();
+    if (!t) { s_first = 0; return program(argc, argv); }
+    /* A program may have four threads beside its first (AG_THREAD_MAX_PER_PROC),
+     * and they are two for the sound, the card's and qltmain: MIDI is read here. */
+    while (ag_thread_join(t, 50) != AG_OK) {
+        ag_heartbeat();
+        s_wiring = 1;
+        FENCE();
+        if (s_wire) midi_thread(NULL);
+        FENCE();
+        s_wiring = 0;
+    }
     return s_main.code;
 }

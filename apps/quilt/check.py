@@ -178,6 +178,7 @@ def said(t):
 
 def fell(t):
     note(not seek(r"Guru|panic|fault|abort|not enough memory|out of memory", t), "nothing fell")
+    note(not seek(r"did not start|already has \d+ threads|no audio tracks", t), "every thread was given")
 
 
 def files(t, where, other):
@@ -202,6 +203,7 @@ def play(t, where, other):
     if not r:
         return
     note(max(x[10] for x in r) > 5, "it is heard")
+    note(max(x[6] for x in r) > 0, "the card is read for the audio track: %d us at most" % max(x[6] for x in r))
     note(r[-1][1] == 0 and r[-1][2] == 0, "gaps %d, card late %d" % (r[-1][1], r[-1][2]))
     note(min(x[0] for x in r[1:]) >= 98, "sound for %d%% of the time at least" % min(x[0] for x in r[1:]))
 
