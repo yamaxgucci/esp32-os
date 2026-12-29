@@ -499,10 +499,12 @@ static void audio(void)
         for (int k = 0; k < 32; k++) AG_CHECK(fabs(b[2 * k] - 16383 * sin(2 * M_PI * 220 * (100 + k) / 48000)) < (i ? 3 : 260) && fabs(b[2 * k + 1] - (ch == 2 ? .5 : 1) * b[2 * k]) < (i ? 3 : 300));
     }
     /* 10 s of two sides at 48 kHz, a piece of it in a clip that goes round; the
-     * card answers at once, then with pauses, then not at all */
+     * card answers at once, then with pauses, then not at all, then not for a second and
+     * after that as the program asks it: once in a turn, which is more frames than
+     * may be missed - it has to catch up and not be too late again every time */
     put_wav(480000, 48000, 2, 16);
     AG_CHECK(dw_wav_open(&w, &f));
-    for (int how = 0; how < 3; how++) {
+    for (int how = 0; how < 4; how++) {
         plain(DK_AUDIO);
         s.tempo = 1200;
         s.tr[0].p[DP_VOL] = 100;
@@ -522,6 +524,7 @@ static void audio(void)
         for (int i = 0; i < n; i++) {
             uint32_t file, from, m; int16_t *to;
             if (how == 0 || (how == 1 && i % 50 == 49)) for (int k = 0; k < 2; k++) while (dw_stream_wants(&st[k], &file, &from, &m, &to)) { const int32_t g = dw_wav_read(&w, &f, from, to, (int32_t)m, 2, tmp, sizeof tmp); if (g <= 0) break; dw_stream_got(&st[k], (uint32_t)g); }
+            if (how == 3 && (i < 44100 / 4 / DW_CHUNK || i > 44100 * 3 / 2 / DW_CHUNK)) for (int k = 0; k < 2; k++) if (dw_stream_wants(&st[k], &file, &from, &m, &to)) { const int32_t g = dw_wav_read(&w, &f, from, to, (int32_t)m, 2, tmp, sizeof tmp); if (g > 0) dw_stream_got(&st[k], (uint32_t)g); }
             turn();
             memcpy(take + i * DW_CHUNK * 2, pcm, sizeof pcm);
         }
@@ -536,6 +539,9 @@ static void audio(void)
             double e = 0, a = 0;
             for (int i = 0; i < 2000; i++) { const double at = 44100 * 2.0 + i; const double x = sin(2 * M_PI * 220 * (at / 44100 + 1000 / 48000.0)); a += take[2 * ((int)at + DW_B)] * x; e += take[2 * ((int)at + DW_B)] * (double)take[2 * ((int)at + DW_B)]; }
             AG_CHECK(a / sqrt(e * 1000) > .995);
+        } else if (how == 3) {
+            AG_CHECK(d->starved > 4000 && d->starved < 44100 * 3 / 2);
+            AG_CHECK(top(44100 * 2, 44100 * 5 / 2) > 4000); /* it is heard again */
         } else {
             AG_CHECK(d->starved > 44100); /* counted, and the head was heard */
             AG_CHECK(top(4000, 12000) > 4000); AG_CHECK(top(30000, 40000) < 60);

@@ -89,6 +89,20 @@ static void shot(const char *name)
     if (n) { printf("  %s DIFFERS when painted anew: %d points\n", name, n); bad++; }
     overlaps(name);
 }
+/* A finger quicker than the painter: the second touch is of what the first has brought. */
+static void hurry(void)
+{
+    static const int at[2][2] = { { 277, 72 }, { 300, 40 } }; /* the examples, and their X: Song: NAME lies under it */
+    if (W != 320 || H != 240) return;
+    u.page = QP_FILE;
+    run(1);
+    for (int i = 0; i < 2; i++) {
+        qui_down(&u, 0, at[i][0], at[i][1]); qui_up(&u, 0); /* and nothing painted between */
+        if (!i && u.over == QO_NONE) { printf("  a quick finger: no list came\n"); bad++; }
+    }
+    if (u.over != QO_NONE) { printf("  a quick finger: the X was not hit, over %d\n", u.over); bad++; }
+    u.over = QO_NONE; u.page = QP_SCENES; run(1);
+}
 static int next(uint32_t *r) { *r = *r * 1664525u + 1013904223u; return (int)(*r >> 8); }
 static void demo(int i) { u.wish = QW_DEMO; u.arg = i; run(1); }
 int main(int argc, char **argv)
@@ -103,6 +117,7 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "fuzz")) {
         fuzz = atoi(argv[2]);
         demo(0);
+        hurry();
         uint32_t r = 12345;
         #define RND(n) (next(&r) % (n))
         int x[Q_FINGERS] = { 0 }, y[Q_FINGERS] = { 0 };

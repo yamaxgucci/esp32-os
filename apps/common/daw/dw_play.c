@@ -465,8 +465,11 @@ int dw_stream_wants(dw_stream *s, uint32_t *file, uint32_t *from, uint32_t *n, i
         if (s->gen != g) return 0; /* another asked meanwhile: next time */
         s->have = g;
     }
-    const uint32_t read = s->read_to, at = s->filled;
-    if (at + 64 < read) { s->filled = read; return 0; } /* too late for all this: from where it is now */
+    const uint32_t read = s->read_to;
+    /* Too late for what was next: from where it is now, and at once.  Asked again
+     * later it would be too late again, and so to the end of the piece. */
+    if (s->filled + 64 < read) s->filled = read;
+    const uint32_t at = s->filled;
     const uint32_t kept = at > read ? at - read : 0, room = s->cap - 256 > kept ? s->cap - 256 - kept : 0, edge = s->cap - (at & (s->cap - 1));
     if (room < s->cap / 16) return 0;
     *file = s->file_; *from = at; *to = s->ring + (at & (s->cap - 1)) * 2;

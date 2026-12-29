@@ -1258,7 +1258,7 @@ void qui_down(qui *u, int k, int x, int y)
 {
     if (k < 0 || k >= Q_FINGERS) return;
     if (u->f[k].on) qui_up(u, k);
-    if (!u->n) layout(u);
+    look(u); /* where things are by now, painted or not: the touch before may have changed the page */
     const q_item *i = hit(u, x, y);
     memset(&u->f[k], 0, sizeof u->f[k]);
     u->f[k].key = -1;

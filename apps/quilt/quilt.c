@@ -56,7 +56,9 @@ static uint16_t    *s_band;
 static char         s_sink[AG_PATH_MAX], s_path[AG_PATH_MAX], s_new[AG_PATH_MAX];
 static uint32_t     s_rate = DW_RATE, s_turn;
 static volatile int s_run, s_sing, s_live, s_hold, s_held, s_diskheld = 1;
-static int          s_ahead, s_screen, s_quit, s_blind, s_nocord, s_all;
+static int          s_ahead, s_screen, s_quit, s_blind, s_nocord, s_all, s_tour;
+/* `tour`: a finger put to page after page by itself, and how long each took from the touch in the queue to all of it on the screen */
+static struct { ag_time_t asked, next; uint32_t n, sum, worst; int want; } s_page;
 static ag_gfxinfo_t s_info;
 static ag_sem_t     s_go;
 static ag_mutex_t   s_lock, s_wirelock;
@@ -104,11 +106,13 @@ static void input_turn(void)
     for (int32_t i = 0; i < n; i++) if (s_in.wr - s_in.rd < INRING) { s_in.ring[s_in.wr % INRING] = (int16_t)((in[2 * i] + in[2 * i + 1]) / 2); FENCE(); s_in.wr++; }
 }
 
+static volatile uint32_t s_looked; /* when all there was to paint was last painted */
 /* What is late is made up out of what the output holds.  Voices go only when
  * that is being spent and it is still getting later, and come back by one. */
 static void sound_turn(void)
 {
     static int      calm, mean, turns, roof = 88, sure; /* how full a turn may be, in percent: less after every gap, for another program comes in blows */
+    static uint32_t gave;       /* when the screen was last let in */
     static uint32_t give = ~0u; /* what handing a turn over costs when nothing is waited for */
     const ag_time_t t = ag_micros();
     if (s_hold) { s_held = 1; memset(s_pcm, 0, sizeof s_pcm); } /* the song is being changed for another */
@@ -141,21 +145,26 @@ static void sound_turn(void)
     /* All that was kept ready is spent: this sound is broken already.  The core
      * is let go of for a moment, and what is lost is not run after. */
     if (behind > (int32_t)((uint32_t)s_ahead * s_turn)) { s_gaps++; sure = 0; if (roof > 60) roof -= 7; ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; }
+    /* Late as it is, and the screen has stood still behind it: it could not even be
+     * stopped.  It is painted below the sound, and a sound that is too much for its
+     * core leaves it nothing. */
+    if (behind > (int32_t)((uint32_t)s_ahead * s_turn / 2) && ag_millis() - s_looked > 150 && ag_millis() - gave > 100) { ag_delay(25); gave = ag_millis(); s_out.next_due = ag_micros(); s_gaps++; return; }
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
     if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
 }
 /* Two threads, one a core: one makes the sound, the other helps it, and they
- * can change places between two turns.  The sound begins on the system's core,
- * where the screen is not painted.  But another program that plays has its
- * thread there too, and with two of them it is full while the other core rests:
- * whoever finds gaps moves across. */
+ * can change places between two turns.  The sound goes to the applications'
+ * core at once: the screen is painted there, but below it, and on the system's
+ * core another program that plays has its own.  With MORPH beside it that core
+ * was at 90 ms of every 100, the other at 20, and a line printed to a console
+ * was enough for a gap (S3-CAM, 29 Dec 2026).  Whoever finds gaps moves across. */
 static struct { ag_thread_t th[2]; volatile int at, want; } s_play; /* 0 the system's core, 1 the applications' */
 static void sound_thread(void *arg)
 {
     static const int16_t none[DW_CHUNK * 2];
     const int            me = (int)(intptr_t)arg;
-    if (!me) {
+    if (me == s_play.at) {
         for (int i = 0; i < s_ahead; i++) (void)ag_pcm_write(&s_out, none, DW_CHUNK); /* so much to be late in */
         ag_pcm_pace_start(&s_out);
     }
@@ -168,11 +177,12 @@ static void sound_thread(void *arg)
 static int sound_begin(uint32_t *two)
 {
     s_sing = 1; s_live = 1;
-    if (s_go) s_play.th[1] = ag_thread_create(sound_thread, (void *)1, "qltmate", 6144, 5, AG_THREAD_APP_CORE);
-    if (s_play.th[1] && two) dw_pair(s_d, wake, NULL, rest, two);
-    s_play.th[0] = ag_thread_create(sound_thread, (void *)0, "qltsound", 6144, 5, AG_THREAD_SYS_CORE);
-    if (!s_play.th[0]) s_live = 0;
-    return s_play.th[0] != 0;
+    s_play.at = s_play.want = 1;
+    if (s_go) s_play.th[0] = ag_thread_create(sound_thread, (void *)0, "qltmate", 6144, 5, AG_THREAD_SYS_CORE);
+    if (s_play.th[0] && two) dw_pair(s_d, wake, NULL, rest, two);
+    s_play.th[1] = ag_thread_create(sound_thread, (void *)1, "qltsound", 6144, 5, AG_THREAD_APP_CORE);
+    if (!s_play.th[1]) s_live = 0;
+    return s_play.th[1] != 0;
 }
 static void sound_end(void)
 {
@@ -189,7 +199,7 @@ static void sound_place(uint32_t now) /* from time to time */
     const uint32_t n = s_gaps - had;
     had = s_gaps;
     few = n > 2 ? 2 : n ? few + 1 : 0;
-    if (few < 2 || !s_play.th[1] || (moved && now - moved < 20000)) return; /* not a chance blow */
+    if (few < 2 || !s_play.th[0] || (moved && now - moved < 20000)) return; /* not a chance blow */
     moved = now; few = 0;
     s_play.want = !s_play.want;
     ag_printf("quilt: %u gaps in half a second, the sound goes to core %d\n", (unsigned)n, s_play.want);
@@ -344,11 +354,14 @@ static void join(char *to, const char *a, const char *b, const char *c) /* to[AG
     to[n] = 0;
 }
 static const char *const k_dir[2] = { "A:\\QUILT\\", "C:\\QUILT\\" };
+static volatile int s_refusal; /* what the card said the last time it gave nothing */
 static int32_t from_file(void *arg, uint32_t at, void *to, int32_t n)
 {
     const ag_handle_t h = *(ag_handle_t *)arg;
-    if (ag_seek(h, at, AG_SEEK_SET) < 0) return 0;
+    const int32_t p = (int32_t)ag_seek(h, at, AG_SEEK_SET);
+    if (p < 0) { s_refusal = p; return 0; }
     const int32_t k = ag_read(h, to, (size_t)n);
+    if (k <= 0) s_refusal = k;
     return k < 0 ? 0 : k;
 }
 typedef struct { ag_handle_t h; int n, bad; uint32_t all; uint8_t b[1024]; } sink;
@@ -370,6 +383,7 @@ static volatile int s_filesgen;      /* raised when the song has changed */
 static uint8_t     *s_tmp;
 static uint32_t     s_use;
 static volatile uint32_t s_slowest; /* one reading of the card, us */
+static volatile uint32_t s_refused; /* readings the card gave nothing for */
 
 static int file_open(int i)
 {
@@ -379,6 +393,7 @@ static int file_open(int i)
     if (n >= OPEN) { (void)ag_close(s_f[old].h); s_f[old].h = -1; }
     s_f[i].h = ag_open(s_f[i].path, AG_O_RDONLY);
     s_f[i].used = ++s_use;
+    if (s_f[i].h < 0) { s_refused++; s_refusal = (int)s_f[i].h; }
     return s_f[i].h >= 0;
 }
 static int32_t file_read(int i, uint32_t from, int16_t *to, int32_t n, int sides)
@@ -389,6 +404,8 @@ static int32_t file_read(int i, uint32_t from, int16_t *to, int32_t n, int sides
     const int32_t   k = dw_wav_read(&s_f[i].w, &f, from, to, n, sides, s_tmp, TMP);
     const uint32_t  us = (uint32_t)(ag_micros() - t);
     if (us > s_slowest) s_slowest = us;
+    /* A file that has failed once fails ever after, the card being well again or not: opened anew. */
+    if (k <= 0 && from < s_f[i].w.frames) { s_refused++; (void)ag_close(s_f[i].h); s_f[i].h = -1; }
     return k;
 }
 static void head_free(int i) /* when nobody plays it any more */
@@ -1111,6 +1128,12 @@ static void turn(uint32_t wait)
     /* a rectangle at a time, and the fingers in between: a key must not wait for a whole page */
     if (s_screen && ag_focused()) { if (qui_take(s_ui, &r)) present(r); }
     else while (qui_take(s_ui, &r)) if (s_blind) present(r);
+    if (!s_ui->nd) s_looked = ag_millis();
+    if (s_page.asked && s_ui->page == s_page.want && !s_ui->nd) {
+        const uint32_t us = (uint32_t)(ag_micros() - s_page.asked);
+        s_page.asked = 0; s_page.n++; s_page.sum += us;
+        if (us > s_page.worst) s_page.worst = us;
+    }
 }
 
 /* ---- every example written and read back ------------------------------------------------- */
@@ -1249,6 +1272,7 @@ static int program(int argc, char **argv)
         if (same(a, "play")) { begin = 1; continue; }
         if (same(a, "all")) { s_all = 1; continue; }
         if (same(a, "blind")) { s_blind = 1; continue; }
+        if (same(a, "tour")) { s_tour = 1; continue; }
         if (ends(a, ".qlt") || ends(a, ".mid")) { open_ = a; continue; }
         if (ends(a, ".wav")) wav = 1;
         else if (!same(a, "null") && (a[0] | 32) != 'p' && a[0] != '/' && !same(a, "mix")) {
@@ -1323,11 +1347,12 @@ static int program(int argc, char **argv)
     if (!sound_begin(two)) { ag_printf("quilt: no memory for the sound thread\n"); code = 1; goto stop; }
     if (s_first) s_wire = 1; else wire = ag_thread_create(midi_thread, NULL, "qltmidi", 4096, 5, AG_THREAD_APP_CORE);
     if (!s_first && !wire) ag_printf("quilt: the MIDI thread did not start\n");
-    disk = ag_thread_create(disk_thread, NULL, "qltdisk", 6144, 4, AG_THREAD_APP_CORE);
+    /* On the system's core: the applications' has the sound and the screen. */
+    disk = ag_thread_create(disk_thread, NULL, "qltdisk", 6144, 3, AG_THREAD_SYS_CORE);
     if (!disk) ag_printf("quilt: the card's thread did not start: no audio tracks\n");
     cords();
     keyboards(1);
-    ag_printf("quilt: %s, sound to %s, %u ms ahead, %s; MIDI in %s, out %s\n", s_s->name, s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), s_play.th[1] && two ? "two cores" : "one core", s_midi >= 0 ? "yes" : "no", s_nocord ? "no" : "yes");
+    ag_printf("quilt: %s, sound to %s, %u ms ahead, %s; MIDI in %s, out %s\n", s_s->name, s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), s_play.th[0] && two ? "two cores" : "one core", s_midi >= 0 ? "yes" : "no", s_nocord ? "no" : "yes");
 
     const uint32_t t0 = ag_millis();
     uint32_t       turns = 0, told = t0, looked = t0, changed = t0, rev = s_ui->rev, last = rev;
@@ -1359,7 +1384,19 @@ static int program(int argc, char **argv)
             const uint32_t *w = s_d->spent, *c = s_d->cost;
             #define PM(x) ((unsigned)((x) / (s_turn * 240 / 1000))) /* thousandths of a turn, at 240 MHz */
             ag_printf("quilt: of a turn, 1/1000: notes %u, tracks %u, waiting %u, after %u; each track %u %u %u %u %u %u %u %u\n", PM(w[0]), PM(w[1]), PM(w[2]), PM(w[3]), PM(c[0]), PM(c[1]), PM(c[2]), PM(c[3]), PM(c[4]), PM(c[5]), PM(c[6]), PM(c[7]));
+            if (s_refused) ag_printf("quilt: the card gave nothing %u times, the last said %d\n", (unsigned)s_refused, s_refusal);
+            if (s_page.n) ag_printf("quilt: %u pages, on the screen in %u ms, %u at worst\n", (unsigned)s_page.n, (unsigned)(s_page.sum / s_page.n / 1000), (unsigned)(s_page.worst / 1000));
+            s_page.n = s_page.sum = s_page.worst = 0;
             s_worst = s_deepest = s_heard = s_sends = s_slowest = s_wirelate = 0;
+        }
+        if (s_tour && s_screen && ag_focused() && !s_page.asked && ag_micros() > s_page.next) {
+            ag_event_t e = { .type = AG_EV_POINTER_DOWN };
+            s_page.want = (s_ui->page + 1) % QP_N;
+            e.ptr.x = (int16_t)((2 * s_page.want + 1) * s_ui->w / (2 * QP_N)); e.ptr.y = (int16_t)(s_ui->h - 14);
+            s_page.asked = ag_micros(); s_page.next = s_page.asked + 700000;
+            (void)ag_inject_event(&e);
+            e.type = AG_EV_POINTER_UP;
+            (void)ag_inject_event(&e);
         }
         if (s_blind) { const int p = (int)((now - t0) / 1500 % QP_N); if (p != s_ui->page) s_ui->page = p; }
         if (quit && now - t0 > (uint32_t)quit * 1000u) s_quit = 1;
@@ -1390,13 +1427,16 @@ stop:
  * who has done little is lifted (budget.h), a page drawn on coming to the front
  * was 30 ms of the core without a pause, and there sound is made too: mine, or
  * another program's (29 Dec 2026). */
+/* One step below and no more.  Files are opened for a new scene here, and at 3,
+ * beside MORPH, that came too late: the audio track lost half a million frames in
+ * a minute, and a page took 109 ms instead of 61 (S3-CAM, 29 Dec 2026). */
 static struct { int argc, code; char **argv; } s_main;
 static void main_thread(void *arg) { (void)arg; s_main.code = program(s_main.argc, s_main.argv); }
 int ag_main(int argc, char **argv)
 {
     s_main.argc = argc; s_main.argv = argv;
     s_first = 1;
-    const ag_thread_t t = ag_thread_create(main_thread, NULL, "qltmain", 16 * 1024, 3, AG_THREAD_APP_CORE);
+    const ag_thread_t t = ag_thread_create(main_thread, NULL, "qltmain", 16 * 1024, 4, AG_THREAD_APP_CORE);
     if (!t) { s_first = 0; return program(argc, argv); }
     /* A program may have four threads beside its first (AG_THREAD_MAX_PER_PROC),
      * and they are two for the sound, the card's and qltmain: MIDI is read here. */
