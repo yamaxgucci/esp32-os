@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "ag_pcm.h"
+#include "ag_pcm_stock.h"
 #include "piano_ui.h"
 #include "pno.h"
 #include "wt_math.h"
@@ -65,7 +66,8 @@ static char      s_sink[AG_PATH_MAX];
 static uint32_t  s_rate = RATE, s_turn;
 static int       s_chunk, s_ahead, s_screen, s_quit, s_blind, s_least; /* s_least: how much is left out, 0 nothing .. 7 */
 static volatile int s_run, s_live, s_load, s_soft;
-static volatile uint32_t s_holes, s_low = ~0u; /* pieces of silence the mixer put in; frames it held of ours at the least */
+static ag_pcm_stock_t s_stock;
+static volatile uint32_t s_low = ~0u, s_high; /* frames the mixer held of ours, the least and the most */
 static volatile uint32_t s_worst, s_deepest, s_heard, s_turns, s_sends, s_left;
 static ag_gfxinfo_t s_info;
 static ag_handle_t  s_midi = -1;
@@ -123,21 +125,10 @@ static void knobs(void)
     static const float k[8] = { 1e-4f, 2.5e-4f, 6e-4f, 1.2e-3f, 2.5e-3f, 5e-3f, 1e-2f, 2e-2f };
     s_p->least = k[s_least]; s_p->single = s_least > 1 || (s_least && s_p->nhit > 3); s_p->strings = s_least > 1 ? 4 : 16;
 }
-/* What the mixer holds of ours.  It plays on without a program that is late, and
- * says so only of all together; ours is known by its having sent more than it
- * took from us. */
-static int held(uint32_t *frames, uint32_t *sent, uint32_t *short_of)
-{
-    ag_audio_stats_t st;
-    if (s_out.fd < 0 || ag_dev_ioctl(s_out.fd, AG_IOC_AUDIO_GETSTATS, &st, sizeof st) != AG_OK || !st.ring_cap) return 0;
-    *frames = st.ring_used / 4; *sent = (uint32_t)(st.bytes_sent / 4); *short_of = st.eagain_events;
-    return st.ring_used > st.ring_cap / 2 ? 2 : 1;
-}
 static void sound_turn(void)
 {
-    static uint32_t left, gone;     /* of ours in the mixer after the last turn, and what it had sent */
     static uint32_t looked, had, own; /* once in half a second: what had been sent, and how often somebody had nothing */
-    static int32_t  owe;            /* so much of what was kept ready is spent, us */
+    const int32_t   ahead = s_ahead * (int32_t)s_turn;
     static int      mean, calm, rest = 60;
     static uint32_t give = ~0u, turns; /* what handing a turn over costs when nothing is waited for */
     const ag_time_t t = ag_micros();
@@ -165,19 +156,13 @@ static void sound_turn(void)
         calm = 0;
     } else if (s_least && calm > rest && mean < 50 * 16) { s_least--; calm = 0; }
     else if (!s_least && calm > 2000) rest = 60;
-    uint32_t  now = 0, sent_now = 0, wants = 0;
-    const int known = held(&now, &sent_now, &wants);
-    if (known && s_turns) {
-        const int32_t hole = (int32_t)(sent_now - gone) - (int32_t)(left - now);
-        if (now < s_low) s_low = now;
-        if (hole > 0 && hole < (int32_t)s_rate) { s_holes++; own++; owe += (int32_t)((uint32_t)hole * 1000u / s_rate * 1000u); }
-    }
+    const int known = ag_pcm_stock_before(&s_out, &s_stock);
     /* The others: whoever is short of time beside a piano is helped by a thinner
      * one.  Short every time is one that rests, and not at all is as it should be. */
     if (known && s_turns % 60 == 0) {
-        const int32_t n = (int32_t)(wants - had - own), of = (int32_t)(sent_now - looked) / 256;
+        const int32_t n = (int32_t)(s_stock.wants - had - (s_stock.holes - own)), of = (int32_t)(s_stock.sent - looked) / 256;
         if (s_turns && n > 0 && n * 2 < of && s_least < 5) { s_least++; calm = 0; if (rest < 900) rest += rest / 2; }
-        looked = sent_now; had = wants; own = 0;
+        looked = s_stock.sent; had = s_stock.wants; own = s_stock.holes;
     }
     const ag_time_t w = ag_micros();
     (void)ag_pcm_write(&s_out, s_pcm, s_chunk);
@@ -188,15 +173,14 @@ static void sound_turn(void)
     s_turns++;
     /* It had to wait because the output is full, or because another program was
      * at it: then nothing is ready, and to forgive the time would leave it so. */
-    const int full = held(&left, &gone, &wants);
-    if ((full ? full == 2 : sent > give + s_turn / 2) && ag_micros() > s_out.next_due) s_out.next_due = ag_micros();
-    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); if (known) owe = s_ahead * (int32_t)s_turn; return; } /* lost already: not run after */
+    const int full = ag_pcm_stock_after(&s_out, &s_stock, ahead);
+    if (full >= 0) { if (s_stock.left < s_low) s_low = s_stock.left; if (s_stock.left > s_high) s_high = s_stock.left; }
+    if ((full >= 0 ? full : sent > give + s_turn / 2) && ag_micros() > s_out.next_due) s_out.next_due = ag_micros();
+    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); if (known) s_stock.owe = ahead; return; } /* lost already: not run after */
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
     if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
-    /* What was spent is made anew, an eighth of a block at a time */
-    if (owe > s_ahead * (int32_t)s_turn) owe = s_ahead * (int32_t)s_turn;
-    if (owe > 0 && !behind) { s_out.next_due -= s_turn / 8; owe -= (int32_t)(s_turn / 8); }
+    ag_pcm_stock_pace(&s_out, &s_stock, ahead, behind != 0);
 }
 static void sound_thread(void *arg)
 {
@@ -531,11 +515,11 @@ static int program(int argc, char **argv)
         if (log && now - told > (uint32_t)log * 1000u) {
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - had) * s_turn / 10 / (now - told));
             had = n; told = now;
-            ag_printf("piano: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, notes %d, tones %d, modes %d, left out %d, holes %u, least held %u, loudest %u%%, stacks never used %u %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_ui->notes, s_p->nt, s_p->nm, s_least, (unsigned)s_holes, (unsigned)s_low, (unsigned)s_heard, (unsigned)ag_stack_left(), (unsigned)s_left);
+            ag_printf("piano: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, notes %d, tones %d, modes %d, left out %d, holes %u, in the mixer %u-%u ms, loudest %u%%, stacks never used %u %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_ui->notes, s_p->nt, s_p->nm, s_least, (unsigned)s_stock.holes, (unsigned)(s_low > s_high ? 0 : s_low * 1000 / s_rate), (unsigned)(s_high * 1000 / s_rate), (unsigned)s_heard, (unsigned)ag_stack_left(), (unsigned)s_left);
 #ifdef PNO_TIME
             ag_printf("piano k:"); for (int i = 0; i < 7; i++) { ag_printf(" %u-%u", (unsigned)(pno_low[i] / 1000), (unsigned)(pno_time[i] / 344 / 1000)); pno_time[i] = 0; pno_low[i] = ~0u; } ag_printf(" end\n");
 #endif
-            s_worst = s_deepest = s_heard = s_sends = 0; s_low = ~0u;
+            s_worst = s_deepest = s_heard = s_sends = 0; s_low = ~0u; s_high = 0;
         }
         if (quit && now - t0 > (uint32_t)quit * 1000u) s_quit = 1;
     }
