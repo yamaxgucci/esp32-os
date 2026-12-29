@@ -1,7 +1,7 @@
 # Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Разбор ноты: гармоники -> 1..3 затухающих моды, общие полюса для всех слоёв и обоих каналов
 from lib import *
-import sys, pickle
+import lib, sys, pickle
 from scipy.optimize import least_squares
 LAY=(2,4,6,8,10,12,14,16); BUILD=(2,6,12,16) # слои скачанные и те, что идут в инструмент
 def onset(x):
@@ -9,7 +9,7 @@ def onset(x):
 _off={}
 def offs(k):
     # начало слоя 12 по порогу, остальные совмещены с ним по корреляции
-    if k in _off: return _off[k]
+    if (lib.DIR,k) in _off: return _off[lib.DIR,k]
     X={v:load(k,v) for v in LAY}; o={12:max(0,onset(X[12])-44)}; N=int(.35*FS); ref=X[12][o[12]:o[12]+N]; Q={}
     prev=12
     for v in (10,8,6,4,2,14,16):
@@ -18,7 +18,7 @@ def offs(k):
         c=sum(ss.correlate(s[:,c],ref[:,c],'valid') for c in (0,1)); e=np.sqrt(np.convolve((s**2).sum(1),np.ones(N),'valid')*(ref**2).sum())
         c=c/e; d=np.abs(np.arange(len(c))-W); i=int(np.argmax(c-d*.0004)); o[v]=c0+i-W; Q[v]=c[i]
         ref=pad[o[v]+W:o[v]+W+N]
-    _off[k]=(o,Q); return _off[k]
+    _off[lib.DIR,k]=(o,Q); return _off[lib.DIR,k]
 def take(k,v):
     x=load(k,v); o=offs(k)[0][v]; return x[o:] if o>=0 else np.pad(x,((-o,0),(0,0)))
 def f0B(k,x):

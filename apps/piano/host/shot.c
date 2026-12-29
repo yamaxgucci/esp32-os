@@ -50,6 +50,7 @@ static void shot(const char *dir, const char *name)
 int main(int argc, char **argv)
 {
     pui_init(&u);
+    u.voices = 2;
     u.note = note;
     if (argc > 2) {
         srand(7);
@@ -70,7 +71,7 @@ int main(int argc, char **argv)
     pui_down(&u, 0, 40, 220); pui_down(&u, 1, 87, 220); pui_down(&u, 2, 135, 150); u.lift = 100; u.foot = 1; u.sel = 2; u.knob[2] = 70;
     u.wire[1] |= 1u << (36 - 32);
     shot(argv[1], "chord");
-    pui_down(&u, 3, 90, 8); pui_up(&u, 3); u.knob[PK_PAD] = 50; u.sel = PK_FILTER;
+    pui_down(&u, 3, 90, 8); pui_up(&u, 3); u.voice = 1; u.knob[PK_PAD] = 50; u.sel = PK_FILTER;
     shot(argv[1], "pad");
     pui_down(&u, 3, 20, 8); pui_up(&u, 3);
     u.knobs = 4; pui_all(&u); u.demo = 1; pui_up(&u, 0); pui_up(&u, 1); pui_up(&u, 2); pui_down(&u, 0, 310, 110);

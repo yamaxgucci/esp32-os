@@ -157,10 +157,17 @@ static void ui_pedal(void *arg, int down) { (void)arg; send(0, EV_PEDAL, 0, down
 static void knobs(void)
 {
     const pui *u = s_ui;
+    s_p->single = s_least > 1 || (s_least && s_p->nhit > 3);
+    static int16_t at[PK_N + 1]; /* the rest only when somebody has turned something: beside two other programs every turn counts */
+    int            same_as = at[PK_N] == s_least + 1;
+    for (int i = 0; i < PK_N; i++) if (at[i] != u->knob[i]) { at[i] = (int16_t)u->knob[i]; same_as = 0; }
+    if (same_as) return;
+    at[PK_N] = (int16_t)(s_least + 1);
     const float v = (float)u->knob[PK_VOLUME] * .01f;
     s_p->gain = v * v * 1.1f;
     s_p->bright = (float)(u->knob[PK_TONE] - 50) * .02f;
-    s_p->answer = s_least < 4 ? (float)u->knob[PK_STRINGS] * (float)u->knob[PK_STRINGS] * 4e-4f : 0; /* in the middle as it is, at the end 12 dB more */
+    s_p->answer = s_least < 2 ? (float)u->knob[PK_STRINGS] * (float)u->knob[PK_STRINGS] * 4e-4f : 0; /* in the middle as it is, at the end 12 dB more */
+    if (s_p->voice != u->voice) pno_voice(s_p, u->voice);
     if (s_p->pad) {
         const float l = (float)u->knob[PK_PAD] * .01f;
         s_p->pad->level = l * l * .2f; /* in the middle about as loud as the piano half a second after a blow */
@@ -172,7 +179,7 @@ static void knobs(void)
     /* what nobody misses first: the quietest tones, the second of two
      * recordings (in a thick chord, then always), other strings, the room */
     static const float k[8] = { 1e-4f, 2.5e-4f, 6e-4f, 1.2e-3f, 2.5e-3f, 5e-3f, 1e-2f, 2e-2f };
-    s_p->least = k[s_least]; s_p->single = s_least > 1 || (s_least && s_p->nhit > 3); s_p->strings = s_least > 1 ? 4 : 16;
+    s_p->least = k[s_least]; s_p->strings = s_least > 1 ? 4 : 16;
 }
 static void sound_turn(void)
 {
@@ -269,6 +276,7 @@ static void midi(const uint8_t *m)
         send(1, EV_NOTE, a, on ? b : 0);
         break;
     }
+    case 0xC0: if (a < s_ui->voices) s_ui->voice = a; break;
     case 0xB0:
         if (a == 7) s_ui->knob[PK_VOLUME] = b * 100 / 127;
         else if (a == 64) send(1, EV_PEDAL, 0, b);
@@ -488,12 +496,13 @@ static const char *const k_name[PK_N] = { "volume", "touch", "tone", "strings", 
 
 static int program(int argc, char **argv)
 {
-    int sec = 20, quit = 0, log = 0, ahead = AHEAD_MS, rate = RATE, lang = -1, chosen = 0, wav = 0, measure = 0, demo = 0, hard = 0, left = 0, slow = 0;
+    int sec = 20, quit = 0, log = 0, ahead = AHEAD_MS, rate = RATE, lang = -1, voice = -1, chosen = 0, wav = 0, measure = 0, demo = 0, hard = 0, left = 0, slow = 0;
     (void)ag_power_declare(AG_POWER_FIT_FULL_ONLY, "plays music");
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (value(a, "sec", &sec) || value(a, "quit", &quit) || value(a, "log", &log) || value(a, "ahead", &ahead) || value(a, "rate", &rate) || value(a, "left", &left)) continue;
         if (same(a, "en") || same(a, "ru")) { lang = same(a, "en"); continue; }
+        if (same(a, "warm") || same(a, "bright") || same(a, "clear")) { voice = same(a, "bright") ? 1 : same(a, "clear") ? 2 : 0; continue; }
         if (same(a, "bench")) { measure = 1; continue; }
         if (same(a, "demo")) { demo = 1; continue; }
         if (same(a, "slow")) { slow = 1; continue; }
@@ -501,7 +510,7 @@ static int program(int argc, char **argv)
         if (same(a, "blind")) { s_blind = 1; continue; }
         if (ends(a, ".wav")) wav = 1;
         else if (!same(a, "null") && (a[0] | 32) != 'p' && a[0] != '/' && !same(a, "mix")) {
-            ag_printf("piano [demo] [en|ru] [ahead=MS] [rate=44100|22050] [pcm0|pcmmix|pcmnull] [quit=SEC] [log=SEC]\n      OUT.WAV [sec=N] | bench\n");
+            ag_printf("piano [demo] [warm|bright] [en|ru] [ahead=MS] [rate=44100|22050] [pcm0|pcmmix|pcmnull] [quit=SEC] [log=SEC]\n      OUT.WAV [sec=N] | bench\n");
             return 2;
         }
         ag_strlcpy(s_sink, a, sizeof s_sink);
@@ -547,12 +556,15 @@ static int program(int argc, char **argv)
 #endif
     s_ui->en = lang >= 0 ? lang : ag_setting_get_int("english", 1) != 0;
     for (int i = 0; i < PK_N; i++) s_ui->knob[i] = wt_clampi(ag_setting_get_int(k_name[i], s_ui->knob[i]), 0, 100);
+    s_ui->voices = pno_voices(s_p);
+    s_ui->voice = wt_clampi(voice >= 0 ? voice : ag_setting_get_int("piano", 0), 0, s_ui->voices - 1);
+    const int which = s_ui->voice;
     s_ui->note = ui_note; s_ui->pedal = ui_pedal; s_ui->demo = demo;
     int kept[PK_N];
     for (int i = 0; i < PK_N; i++) kept[i] = s_ui->knob[i];
     const int en = s_ui->en;
     knobs();
-    ag_printf("piano: made from the Salamander Grand Piano by Alexander Holm, CC BY 3.0, changed\n");
+    ag_printf("piano: made from the Salamander Grand Piano by Alexander Holm, CC BY 3.0,\n       and the Headroom Piano by Bengt Nilsson, CC BY 4.0; both changed\n");
     ag_printf("piano: engine %u B in %s memory, instrument %u KB, %u Hz\n", (unsigned)sizeof *s_p, fast ? "fast" : "ordinary", (unsigned)(bytes / 1024), (unsigned)s_rate);
     code = 0;
     s_least = left > 7 ? 7 : left;
@@ -609,6 +621,7 @@ static int program(int argc, char **argv)
     ag_delay(300); /* it dies away, it is not cut */
     /* only now: a write to flash holds up what plays */
     for (int i = 0; i < PK_N; i++) if (s_ui->knob[i] != kept[i]) { const int k = s_ui->knob[i]; const char v[4] = { (char)(k > 99 ? '1' : k > 9 ? '0' + k / 10 : '0' + k), (char)(k > 99 ? '0' : k > 9 ? '0' + k % 10 : 0), (char)(k > 99 ? '0' : 0), 0 }; (void)ag_setting_set(k_name[i], v); }
+    if (s_ui->voice != which) { const char v[2] = { (char)('0' + s_ui->voice), 0 }; (void)ag_setting_set("piano", v); }
     if (s_ui->en != en) (void)ag_setting_set("english", s_ui->en ? "1" : "0");
 stop:
     s_run = 0;

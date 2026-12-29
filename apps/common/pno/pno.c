@@ -79,6 +79,33 @@ static void tables(pno *p)
     for (int i = 0; i < 8; i++) p->up[i] *= sum;
 }
 
+int pno_voices(const pno *p)
+{
+    int n = 1;
+    if (p->head->first) for (uint32_t i = p->head->first; i < p->head->zones; i++) n += p->zone[i].key <= p->zone[i - 1].key;
+    return n;
+}
+static void nearest(pno *p)
+{
+    const int n = (int)p->head->zones, m = pno_voices(p) > 1 ? (int)p->head->first : n;
+    for (int k = 0, z = 0; k < 88; k++) {
+        while (z + 1 < m && wt_abs((float)((int)p->zone[z + 1].key - k - 21)) < wt_abs((float)((int)p->zone[z].key - k - 21))) z++;
+        p->near[k] = (uint8_t)z;
+        for (int i = m, v = 0; i < n && p->voice; i++) {
+            const int d = (int)p->zone[i].key - k - 21;
+            v += p->zone[i].key <= p->zone[i - 1].key;
+            if (v == p->voice && d >= -1 && d <= 1) p->near[k] = (uint8_t)i;
+        }
+    }
+}
+void pno_voice(pno *p, int which)
+{
+    which = wt_clampi(which, 0, pno_voices(p) - 1);
+    if (which == p->voice) return;
+    p->voice = which;
+    p->swap = 1;
+}
+
 void pno_init(pno *p, const void *data, pno_t *t, int nt, pno_m *m, pno_c *c, int nm, pno_hall *hall)
 {
     zero(p, sizeof *p);
@@ -90,10 +117,7 @@ void pno_init(pno *p, const void *data, pno_t *t, int nt, pno_m *m, pno_c *c, in
     p->gain = .4f; p->floor = LOW; p->lim = 1; p->seed = 1; p->answer = 1; p->strings = 16; p->least = 1e-4f; p->hall = hall;
     if (hall) zero(hall, sizeof *hall);
     for (int k = 0; k < 88; k++) p->amount[k] = k + 21 >= FREE_FROM ? 0 : 1;
-    for (int k = 0, z = 0; k < 88; k++) {
-        while (z + 1 < (int)p->head->zones && wt_abs((float)((int)p->zone[z + 1].key - k - 21)) < wt_abs((float)((int)p->zone[z].key - k - 21))) z++;
-        p->near[k] = (uint8_t)z;
-    }
+    nearest(p);
     for (int k = 0; k < 160; k++) p->phase[k] = wt_sin1((float)k * (1.0f / 128));
     tables(p);
 }
@@ -433,8 +457,9 @@ void pno_render(pno *p, int16_t *out, int twice)
     /* louder than fits: turned down within the block, and back up over a second */
     const float to = top > .9f ? .9f * wt_rcp(top) : 1, g0 = p->lim * p->gain;
     p->lim = to < p->lim ? to : p->lim + (to - p->lim) * .01f;
-    const float d = (p->lim * p->gain - g0) * (1.0f / PNO_B);
-    float       g = g0;
+    const int   swap = p->swap; /* another piano: out, and in again */
+    const float d = (swap == 1 ? -g0 : swap == 2 ? p->lim * p->gain : p->lim * p->gain - g0) * (1.0f / PNO_B);
+    float       g = swap == 2 ? 0 : g0;
     for (int i = 0; i < PNO_B; i++, g += d) {
         for (int c = 0; c < 2; c++) {
             const float *x = &in[8 + i][c < PNO_CH ? c : 0];
@@ -444,4 +469,11 @@ void pno_render(pno *p, int16_t *out, int twice)
             out[i * 4 + c] = whole(*x * g, &p->seed); out[i * 4 + 2 + c] = whole(y * g, &p->seed);
         }
     }
+    p->swap = 0;
+    if (swap != 1) return;
+    p->nt = p->nm = p->nhit = 0; p->whose = 0; p->loud = 0;
+    for (int i = 0; i < PNO_HITS; i++) { p->hit[i].on = 0; p->ring[i].key = 0; }
+    for (int i = 0; i < PNO_B; i++) for (int c = 0; c < PNO_CH; c++) p->tail[i][c] = 0;
+    nearest(p);
+    p->swap = 2;
 }

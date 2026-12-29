@@ -64,7 +64,9 @@ static void instrument(void)
     const uint32_t *n = (const uint32_t *)(z + h->zones);
     uint32_t        tones = 0, modes = 0;
     for (uint32_t i = 0; i < h->zones; i++) {
-        CHECK(z[i].key == 21 + 3 * i && z[i].tone == tones && z[i].mode == modes);
+        static uint32_t from;
+        if (i == 0 || (h->first && i >= h->first && z[i].key <= z[i - 1].key)) from = i; /* another piano begins with the lowest key again */
+        CHECK(z[i].key == 21 + 3 * (i - from) && z[i].tone == tones && z[i].mode == modes);
         for (uint32_t k = 0; k < z[i].ntone; k++) {
             CHECK(n[(tones + k) * 2 + 1] >= 1 && n[(tones + k) * 2 + 1] <= 3);
             if (k) CHECK(((const float *)n)[(tones + k) * 2] >= ((const float *)n)[(tones + k) * 2 - 2]); /* the answer of other strings relies on it */
@@ -288,6 +290,42 @@ static void padded(void)
     pno_pedal(p, 1); pno_on(p, 60, 100, 0); (void)run(30); pno_off(p, 60); (void)run(60); CHECK(pad.sounds == 1);
     pno_quiet(p); (void)run(60); CHECK(pad.sounds == 0);
 }
+/* another piano: no click on the way to it, every key sounds, the high ones are the first one's */
+static void others(void)
+{
+    static int16_t pcm[PNO_B * 2];
+    const int      n = pno_voices(p);
+    for (int v = 1; v < n; v++) {
+        double worst = 0, was = -200;
+        fresh();
+        uint8_t first[88];
+        memcpy(first, p->near, sizeof first);
+        pno_pedal(p, 1);
+        for (int k = 0; k < 4; k++) pno_on(p, 36 + 7 * k, 90, 0);
+        for (int i = 0; i < 60; i++) pno_render(p, pcm, 0);
+        int before = 0, after = 0, last = pcm[PNO_B * 2 - 2];
+        for (int i = 0; i < PNO_B; i++) { const int d = abs(pcm[i * 2] - (i ? pcm[i * 2 - 2] : pcm[0])); if (d > before) before = d; }
+        pno_voice(p, v);
+        for (int b = 0; b < 3; b++) { pno_render(p, pcm, 0); for (int i = 0; i < PNO_B; i++) { const int d = abs(pcm[i * 2] - last); last = pcm[i * 2]; if (d > after) after = d; } }
+        CHECK(after <= before * 2 + 8);
+        CHECK(p->nt == 0 && p->voice == v && p->swap == 0);
+        int own = 0;
+        for (int k = 0; k < 88; k++) { own += p->near[k] != first[k]; if (k + 21 > 70) CHECK(p->near[k] == first[k]); CHECK(abs((int)p->zone[p->near[k]].key - k - 21) <= 1); }
+        CHECK(own > 40);
+        for (int key = 21; key <= 75; key++) {
+            fresh(); p->answer = 0; pno_voice(p, v); pno_render(p, pcm, 0); pno_render(p, pcm, 0);
+            pno_on(p, key, 90, 0);
+            const double x = run(46); /* .4 s */
+            if (key > 21 && fabs(x - was) > worst) worst = fabs(x - was);
+            was = x;
+        }
+        printf("  piano %d: %d keys of its own, a step of a key at most %.1f dB\n", v, own, worst);
+        CHECK(worst < 5);
+        pno_voice(p, 0); pno_render(p, pcm, 0); pno_render(p, pcm, 0);
+        CHECK(memcmp(first, p->near, sizeof first) == 0);
+    }
+    pno_voice(p, 99); CHECK(p->voice == n - 1);
+}
 static void shaken(void)
 {
     static int16_t pcm[PNO_B * 4];
@@ -305,6 +343,7 @@ static void shaken(void)
             case 6: pno_pedal(p, (float)(rand() % 5) * .3f - .1f); break;
             default: p->single = rand() % 2; pad.level = (float)(rand() % 6) * .1f; pad.cut = (float)(rand() % 11) * .1f; pad.attack = (float)(rand() % 5) * .2f; pad.release = (float)(rand() % 5) * .3f; p->bright = (float)(rand() % 21 - 10) * .1f; if (rand() % 40 == 0) pno_quiet(p);
             }
+            if (i % 370 == 369) pno_voice(p, i % 4);
             pno_render(p, pcm, i % 3 != 0);
             CHECK(whole());
             for (int k = 0; k < PNO_B * (i % 3 ? 4 : 2); k++) { const int a = abs(pcm[k]); if (a > peak) peak = a; }
@@ -327,7 +366,7 @@ int main(int argc, char **argv)
     fclose(f);
     p = malloc(sizeof *p); t = malloc(sizeof *t * TONES + GUARD); m = malloc(sizeof *m * MODES + GUARD); c = malloc(sizeof *c * MODES + GUARD); hall = malloc(sizeof *hall);
     printf("  engine %u B, instrument %u KB\n", (unsigned)sizeof *p, bytes / 1024);
-    instrument(); exact(); seams(); steps(); pedal(); opened(); again(); padded(); shaken();
+    instrument(); exact(); seams(); steps(); pedal(); opened(); again(); padded(); others(); shaken();
     printf("pno: %d checks, %d failed\n", checks, wrong);
     return wrong != 0;
 }

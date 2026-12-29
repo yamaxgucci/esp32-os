@@ -40,7 +40,7 @@ typedef struct {
     uint32_t magic, words, zones, tones, modes, sum;
     float    vel[PNO_LAYERS];   /* the velocity each layer was struck with */
     uint32_t bits;              /* of a code: middle | side << 8 */
-    uint32_t spare;
+    uint32_t first;             /* zones of the first piano; the rest are others', each from the lowest key on, without high ones of their own */
 } pno_head;                     /* then zones */
 typedef struct {
     uint32_t key, tone, ntone, mode; /* first of its tones and modes */
@@ -133,6 +133,7 @@ typedef struct {
     int      whose;
     uint16_t hist[PNO_LOUD];    /* modes that sound, by loudness: 3 dB a step down from +6 */
     uint8_t  near[88];          /* the zone of a key */
+    int      voice, swap;       /* which piano; on the way to it: 1 goes out, 2 comes in */
     float    phase[160];        /* sine of 128 places and a quarter more */
 } pno;
 
@@ -143,6 +144,8 @@ void pno_on(pno *p, int key, float vel, int at);     /* 21..108, 1..127, sample 
 void pno_off(pno *p, int key);
 void pno_pedal(pno *p, float lift);                  /* 0 down on the strings .. 1 off them */
 void pno_quiet(pno *p);
+int  pno_voices(const pno *p);                       /* how many pianos there are */
+void pno_voice(pno *p, int which);                   /* another piano: what sounds is taken down within a block */
 void pno_block(pno *p, float out[PNO_B][PNO_CH]);    /* 22050 Hz */
 void pno_render(pno *p, int16_t *out, int twice);    /* PNO_B frames, or twice as many at 44100; always two sides */
 int  pno_strings(const pno *p);                      /* how many sound */

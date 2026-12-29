@@ -53,6 +53,7 @@ void pno_pad_quiet(pno_pad *q) { for (int i = 0; i < PNO_PADS; i++) q->v[i].held
 
 void pno_pad_mix(pno_pad *q, float (*restrict out)[PNO_CH])
 {
+    if (q->level <= 0 && q->at_level <= 0 && !q->sounds && q->rest <= 0) return; /* turned off */
     float s[PNO_CH][PNO_B];
     int   any = 0;
     const float up = BLOCK * wt_rcp(wt_max(q->attack, .005f)), down = BLOCK * wt_rcp(wt_max(q->release, .02f));

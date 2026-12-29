@@ -48,6 +48,7 @@ int main(int argc, char **argv)
     if (argc > 9) pad.cut = (float)atof(argv[9]);
     if (argc > 10) pad.attack = (float)atof(argv[10]);
     if (argc > 11) pad.release = (float)atof(argv[11]);
+    if (getenv("VOICE")) pno_voice(&p, atoi(getenv("VOICE")));
     f = fopen(argv[2], "wb");
     uint32_t h[11] = { 0x46464952, 0, 0x45564157, 0x20746D66, 16, 0x00020001, 44100, 176400, 0x00100004, 0x61746164, 0 };
     fwrite(h, 1, 44, f);

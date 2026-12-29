@@ -27,6 +27,7 @@ typedef struct pui {
     int       en, knob[PK_N], knobs, page;     /* 0..100; knobs: how many of the piano's there are to turn; page: 0 its own, 1 the pad's */
     int       demo, quit;                      /* asked for by the buttons */
     int       foot;                            /* the pedal of the screen */
+    int       voice, voices;                   /* which piano; how many there are */
     /* told by the owner */
     uint32_t  rings[3];                        /* strings that sound, from key 21 */
     int       lift, load, notes;               /* percent, percent, how many */
@@ -37,7 +38,7 @@ typedef struct pui {
     uint32_t  down[4], wire[4];                /* keys held here; by MIDI: written by the owner */
     struct { uint8_t on, what; int8_t id; int16_t x, y, v0, key; } f[PUI_FINGERS];
     uint8_t   kbd[256], whole;
-    uint32_t  shown[40];                       /* what each piece looked like when it was painted */
+    uint32_t  shown[44];                       /* what each piece looked like when it was painted */
     uint32_t  ms, tapat; int tapid;
     uint8_t   ka[32][32], kc[32][32];
 } pui;

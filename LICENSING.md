@@ -127,8 +127,13 @@ Piano V3** by **Alexander Holm** (a Yamaha C5), taken from
 [Creative Commons Attribution 3.0 Unported License](http://creativecommons.org/licenses/by/3.0/).
 What was changed: four of the sixteen layers; the first tenths of a second of
 each note at 22 kHz in 2 or 3 bits a sample, the rest as a table of decaying
-tones.  Whoever passes the instrument or a built `PIANO.AXE` on has to name the
-author, as this paragraph does; the program names him when
+tones.  The second piano in them, for the keys up to F#4, is made in the same
+way from the **Headroom Piano** by **Bengt Nilsson** (a Yamaha C3, four of its five
+layers, the close microphones), taken from
+<https://github.com/sfzinstruments/BengtNilsson.HeadroomPiano>, licensed under the
+[Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/).
+Whoever passes the instrument or a built `PIANO.AXE` on has to name both
+authors, as this section does; the program names them when
 it starts, and so does `docs/user/13-piano.md`.
 
 The program borrows arithmetic from `apps/common/wt/wt_math.*` (the licence of

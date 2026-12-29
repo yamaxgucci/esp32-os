@@ -210,6 +210,8 @@ def main():
                     help="build just these output names")
     ap.add_argument("--warnings", action="store_true",
                     help="append -Wall -Wextra to every image")
+    ap.add_argument("--cflags", default="",
+                    help="append these to every image: --cflags=-DPNO_OWN")
     ap.add_argument("--list", action="store_true", help="print the list and stop")
     ap.add_argument("--gcc", default=None,
                     help="compiler for every image, overriding both the target "
@@ -254,7 +256,7 @@ def main():
 
     os.makedirs(os.path.join(ROOT, "build", "apps"), exist_ok=True)
 
-    extra = "-Wall -Wextra" if args.warnings else ""
+    extra = (("-Wall -Wextra " if args.warnings else "") + args.cflags).strip()
     failed = []
     over_arena = []
     started = time.time()

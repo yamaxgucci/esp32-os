@@ -109,21 +109,25 @@ def shots(port):
     g.move(150, 230); g.press(BTN_LEFT)      # a key, held
     shot("key")
     g.release(BTN_LEFT)
-    tap(40, 86); shot("pedal", 0.4)          # the pedal down, and strings that go on ringing
+    tap(30, 86); shot("pedal", 0.4)          # the pedal down, and strings that go on ringing
     for c in "zcbmq":                        # five notes by the keys of a computer
         key(c, True, False)
         time.sleep(0.1)
         key(c, False, True)
     shot("chord", 0.4)
-    tap(40, 86)
+    tap(30, 86)
     drag(96, 40, 130, 20); shot("touch")
     drag(160, 40, 185, 20); shot("tone")
     tap(270, 112); shot("high")
-    tap(100, 86); tap(100, 86); shot("lower")
-    tap(190, 86); shot("demo", 6)
-    tap(190, 86)
-    tap(240, 86); shot("ru")
-    tap(240, 86)
+    tap(74, 86); tap(74, 86); shot("lower")
+    tap(150, 86); shot("bright")          # the other piano, and the pad's knobs
+    tap(90, 10); shot("pad")
+    drag(40, 40, 80, 20)
+    tap(20, 10)
+    tap(210, 86); shot("demo", 6)
+    tap(210, 86)
+    tap(254, 86); shot("ru")
+    tap(254, 86)
     for _ in range(3):                       # one is enough; a lost connection takes a key with it, and the shell minds none
         key("esc")
         time.sleep(3)

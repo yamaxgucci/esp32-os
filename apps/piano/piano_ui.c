@@ -105,13 +105,13 @@ static int cull(const band *b, pui_rect r) { return r.x >= b->r.x + b->r.w || r.
 
 /* ---- the pieces ---------------------------------------------------------- */
 
-enum { S_HEAD, S_KNOB, S_BTN = S_KNOB + PK_N, S_STRIP = S_BTN + 6, S_KEYS, S_END = S_KEYS + WHITES };
-enum { B_PEDAL, B_LOW, B_HIGH, B_DEMO, B_LANG, B_QUIT };
+enum { S_HEAD, S_KNOB, S_BTN = S_KNOB + PK_N, S_STRIP = S_BTN + 7, S_KEYS, S_END = S_KEYS + WHITES };
+enum { B_PEDAL, B_LOW, B_HIGH, B_VOICE, B_DEMO, B_LANG, B_QUIT };
 
 static int slot(const pui *u, int k) { return u->page ? k - PK_PIANO : k < u->knobs ? k : -1; } /* where on the page, or less than 0 */
 static pui_rect place(const pui *u, int i)
 {
-    static const int16_t btn[6][2] = { { 2, 74 }, { 78, 38 }, { 118, 38 }, { 158, 62 }, { 222, 40 }, { 264, 54 } };
+    static const int16_t btn[7][2] = { { 2, 56 }, { 60, 28 }, { 90, 28 }, { 120, 60 }, { 182, 56 }, { 240, 28 }, { 270, 48 } };
     if (i == S_HEAD) return R(0, 0, PUI_W, 22);
     if (i < S_BTN) { const int k = slot(u, i - S_KNOB), n = u->page ? PK_N - PK_PIANO : u->knobs; return k >= 0 && k < n ? R(k * PUI_W / n, 23, (k + 1) * PUI_W / n - k * PUI_W / n, 50) : R(0, 0, 0, 0); }
     if (i < S_STRIP) return R(btn[i - S_BTN][0], 75, btn[i - S_BTN][1], 24);
@@ -130,7 +130,7 @@ static uint32_t looks(const pui *u, int i) /* a number made of all that a piece 
     uint32_t h = mix(2166136261u, (uint32_t)u->en + 1);
     if (i == S_HEAD) { h = mix(mix(h, (uint32_t)u->notes), (uint32_t)u->load); h = mix(mix(h, (uint32_t)u->midi), (uint32_t)u->page); }
     else if (i < S_BTN) h = mix(mix(mix(h, (uint32_t)u->knob[i - S_KNOB]), u->sel == i - S_KNOB), (uint32_t)u->page);
-    else if (i < S_STRIP) { if (i == S_BTN + B_PEDAL) h = mix(mix(h, (uint32_t)u->foot), (uint32_t)u->lift / 5); if (i == S_BTN + B_DEMO) h = mix(h, (uint32_t)u->demo); }
+    else if (i < S_STRIP) { if (i == S_BTN + B_PEDAL) h = mix(mix(h, (uint32_t)u->foot), (uint32_t)u->lift / 5); if (i == S_BTN + B_DEMO) h = mix(h, (uint32_t)u->demo); if (i == S_BTN + B_VOICE) h = mix(h, (uint32_t)u->voice); }
     else if (i == S_STRIP) { for (int k = 0; k < 3; k++) h = mix(h, u->rings[k]); for (int k = 0; k < 4; k++) h = mix(h, u->down[k] | u->wire[k]); h = mix(h, (uint32_t)u->oct); }
     else { const int w = white(u, i - S_KEYS); for (int k = w - 1; k <= w + 1; k++) h = mix(h, (uint32_t)(lit(u, k) * 2 + rings(u, k))); h = mix(h, (uint32_t)u->oct); }
     return h | 1; /* never 0 */
@@ -204,7 +204,7 @@ static void paint_strip(const pui *u, const band *b)
 void pui_band(pui *u, uint16_t *px, pui_rect r)
 {
     const band  bb = { px, r }, *b = &bb;
-    static const char *const btn[6][2] = { { "педаль", "pedal" }, { 0, 0 }, { 0, 0 }, { "пример", "demo" }, { "EN", "RU" }, { "выход", "quit" } };
+    static const char *const btn[7][2] = { { "педаль", "pedal" }, { 0, 0 }, { 0, 0 }, { "тёплый", "warm" }, { "пример", "demo" }, { "EN", "RU" }, { "выход", "quit" } };
     char        s[40];
     fill(b, r.x, r.y, r.w, r.h, BG);
     for (int i = 0; i < S_END; i++) {
@@ -221,7 +221,7 @@ void pui_band(pui *u, uint16_t *px, pui_rect r)
         } else if (i < S_BTN) knob(u, b, i - S_KNOB, q);
         else if (i < S_STRIP) {
             const int k = i - S_BTN;
-            button(b, q, btn[k][u->en], (k == B_PEDAL && u->foot) || (k == B_DEMO && u->demo));
+            button(b, q, k == B_VOICE && u->voice == 1 ? L("яркий", "bright") : k == B_VOICE && u->voice ? L("ясный", "clear") : btn[k][u->en], (k == B_PEDAL && u->foot) || (k == B_DEMO && u->demo));
             if (k == B_PEDAL) fill(b, q.x + 3, q.y + q.h - 4, (q.w - 6) * u->lift / 100, 2, GOLD); /* where it is */
             if (k == B_LOW || k == B_HIGH) for (int j = 0; j < 6; j++) fill(b, k == B_HIGH ? q.x + q.w / 2 + 2 - j : q.x + q.w / 2 - 3 + j, q.y + q.h / 2 - j, 1, 2 * j + 1, TEXT);
         } else if (i == S_STRIP) paint_strip(u, b);
@@ -274,6 +274,7 @@ static void press(pui *u, int b)
     case B_PEDAL: u->foot = !u->foot; if (u->pedal) u->pedal(u->arg, u->foot); break;
     case B_LOW: if (u->oct > 0) u->oct--; break;
     case B_HIGH: if (u->oct < 7) u->oct++; break;
+    case B_VOICE: u->voice = (u->voice + 1) % u->voices; break;
     case B_DEMO: u->demo = !u->demo; break;
     case B_LANG: u->en = !u->en; break;
     default: u->quit = 1; break;
@@ -329,6 +330,7 @@ int pui_key(pui *u, int code, int repeat)
     if (code == AG_KEY_SPACE) { if (!repeat) press(u, B_PEDAL); return 0; }
     if (code == AG_KEY_PAGEUP) { press(u, B_HIGH); return 0; }
     if (code == AG_KEY_PAGEDOWN) { press(u, B_LOW); return 0; }
+    if (code == AG_KEY_F1) { if (!repeat) press(u, B_VOICE); return 0; }
     if (code == AG_KEY_TAB) { if (!repeat) pui_page(u, !u->page); return 0; }
     if (code == AG_KEY_LEFT || code == AG_KEY_RIGHT) { /* from one page into the other */
         const int d = code == AG_KEY_RIGHT ? 1 : PK_N - 1;
@@ -360,7 +362,7 @@ void pui_init(pui *u)
 {
     uint8_t *z = (uint8_t *)u;
     for (unsigned i = 0; i < sizeof *u; i++) z[i] = 0;
-    u->oct = 3; u->sel = -1; u->whole = 1; u->knobs = PK_PIANO;
+    u->oct = 3; u->sel = -1; u->whole = 1; u->knobs = PK_PIANO; u->voices = 1;
     u->knob[PK_VOLUME] = 70; u->knob[PK_TOUCH] = u->knob[PK_TONE] = u->knob[PK_STRINGS] = 50; u->knob[PK_ROOM] = 25;
     u->knob[PK_FILTER] = u->knob[PK_RELEASE] = 50; u->knob[PK_ATTACK] = 45; /* and no pad */
     /* how far round the ring every point is, 0..250 from lower left over the
