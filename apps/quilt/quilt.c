@@ -1233,7 +1233,7 @@ static int sound_open(int chosen)
     ag_pcm_set_chunk(&s_out, DW_CHUNK);
     return 1;
 }
-int ag_main(int argc, char **argv)
+static int program(int argc, char **argv)
 {
     int         quit = 0, log = 0, ahead = 23, rate = DW_RATE, example = 0, lang = -1, chosen = 0, wav = 0, checks = 0, begin = 0, from = 1, code = 0;
     const char *open_ = NULL;
@@ -1379,4 +1379,19 @@ stop:
     if (s_ui->en != en && lang < 0) (void)ag_setting_set("english", s_ui->en ? "1" : "0");
     if (s_screen) ag_gfx_release();
     return code;
+}
+
+/* All but the sound, on a thread of its own below it.  Beside it, or above, for
+ * who has done little is lifted (budget.h), a page drawn on coming to the front
+ * was 30 ms of the core without a pause, and there sound is made too: mine, or
+ * another program's (29 Dec 2026). */
+static struct { int argc, code; char **argv; } s_main;
+static void main_thread(void *arg) { (void)arg; s_main.code = program(s_main.argc, s_main.argv); }
+int ag_main(int argc, char **argv)
+{
+    s_main.argc = argc; s_main.argv = argv;
+    const ag_thread_t t = ag_thread_create(main_thread, NULL, "qltmain", 16 * 1024, 3, AG_THREAD_APP_CORE);
+    if (!t) return program(argc, argv);
+    while (ag_thread_join(t, 1000) != AG_OK) ag_heartbeat();
+    return s_main.code;
 }
