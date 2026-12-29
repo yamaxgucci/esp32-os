@@ -34,6 +34,7 @@ foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH
 $card = 'build\miditest'
 New-Item -ItemType Directory -Force "$card\h" | Out-Null
 foreach ($app in 'DX7', 'GRAIN', 'SYNTH', 'MORPH', 'PIANO') { Copy-Item "build\sd_card\$app.AXE" "$card\h\" }
+foreach ($drv in 'MIDIVIRT', 'PCMVIRT') { Copy-Item "build\sd_card\$drv.SYS" "$card\h\" } # and it lost these too, 29 Dec 2026
 $python = if ($env:ARGON_PYTHON) { $env:ARGON_PYTHON } else {
     (Get-Command python -ErrorAction Stop).Source
 }

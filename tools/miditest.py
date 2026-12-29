@@ -159,9 +159,9 @@ def main():
          "" if "no musical" in text else text[-500:])
     # SYNTH will not start on a machine with nowhere for sound to go.
     for drv in ("midivirt", "pcmvirt"):
-        for _ in range(5):      # H: comes up when it comes up
+        for _ in range(5):      # the card comes up when it comes up
             con.buf = b""
-            con.send(r"drv install h:\%s.sys" % drv)
+            con.send(r"drv install a:\%s.sys" % drv)
             if con.wait("autoload on boot", 25 if con.wait("sys/drv", 5) else 1):
                 break
         seen(con, "autoload on boot", drv.upper() + ".SYS installs", 1)
