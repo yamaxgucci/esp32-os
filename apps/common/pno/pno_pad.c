@@ -26,6 +26,7 @@ void pno_pad_init(pno_pad *q)
             x += wt_sin1((float)(k * i % T) * (1.0f / T)) * wt_rcp((float)k) * (1 - w * w);
         }
         q->t[l][i] = (int16_t)(x * 15000);
+        if (!i) q->t[l][T] = q->t[l][0];
     }
 }
 void pno_pad_on(pno_pad *q, int key, float vel)
@@ -68,21 +69,7 @@ void pno_pad_mix(pno_pad *q, float (*restrict out)[PNO_CH])
         const float g0 = x0 * x0 * v->vel * l0, g1 = v->x * v->x * v->vel * lv;
         v->slow += BLOCK * (.31f + .03f * (float)i); if (v->slow >= 1) v->slow -= 1;
         const float wave = wt_sin1(v->slow) * .0011f;
-        const int16_t *restrict t = q->t[v->tab];
-        for (int o = 0; o < 2; o++) {
-            float *restrict to_ = s[PNO_CH == 2 ? o : 0];
-            const uint32_t  d = (uint32_t)(v->step * (o ? 1.0029f - wave : .9971f + wave));
-            uint32_t        ph = v->ph[o];
-            const float     part = (PNO_CH == 1 && o ? .55f : 1) * (1.0f / 32768); /* into one speaker: two as loud would silence one another now and then */
-            float           g = g0 * part;
-            const float     dg = (g1 - g0) * part * (1.0f / PNO_B);
-            for (int n = 0; n < PNO_B; n++, ph += d, g += dg) {
-                const uint32_t k = ph >> (32 - PNO_PAD_BITS);
-                const int32_t  a = t[k], b = t[(k + 1) & (T - 1)];
-                to_[n] += (float)(a + ((b - a) * (int32_t)(ph >> (32 - PNO_PAD_BITS - 12) & 4095) >> 12)) * g;
-            }
-            v->ph[o] = ph;
-        }
+        pno_pad_saws(q->t[v->tab], v->ph, (uint32_t)(v->step * (.9971f + wave)), (uint32_t)(v->step * (1.0029f - wave)), g0 * (1.0f / 32768), (g1 - g0) * (4.0f / 32768 / PNO_B), s);
     }
     q->sounds = any;
     if (!any && q->rest <= 0) return;
@@ -92,15 +79,7 @@ void pno_pad_mix(pno_pad *q, float (*restrict out)[PNO_CH])
     q->at_cut += (q->cut - q->at_cut) * .15f;
     const float w = wt_min(120 * wt_exp2(6.06f * q->at_cut), 8000) * (.5f / PNO_RATE);
     const float g = wt_sin1(w) * wt_rcp(wt_sin1(w + .25f)), r = 1.1f, h = wt_rcp(1 + g * (g + r));
-    for (int c = 0; c < PNO_CH; c++) {
-        float a = q->a[c], b = q->b[c];
-        for (int n = 0; n < PNO_B; n++) {
-            const float e = s[c][n] - b, band = (a + g * e) * h, low = b + g * band;
-            a = 2 * band - a; b = 2 * low - b;
-            s[c][n] = low;
-        }
-        q->a[c] = wt_abs(a) < 1e-12f ? 0 : a; q->b[c] = wt_abs(b) < 1e-12f ? 0 : b;
-    }
+    for (int c = 0; c < PNO_CH; c++) pno_pad_low(s[c], q->a + c, q->b + c, g, h);
 #if PNO_CH == 2
     for (int n = 0; n < PNO_B; n++) { out[n][0] += s[0][n] + .3f * s[1][n]; out[n][1] += s[1][n] + .3f * s[0][n]; }
 #else

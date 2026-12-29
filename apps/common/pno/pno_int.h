@@ -33,4 +33,6 @@ void pno_pad_on(pno_pad *q, int key, float vel);
 void pno_pad_off(pno_pad *q, int key);
 void pno_pad_quiet(pno_pad *q);
 void pno_pad_mix(pno_pad *q, float (*restrict out)[PNO_CH]);
+void pno_pad_saws(const int16_t *t, uint32_t ph[2], uint32_t d0, uint32_t d1, float g, float dg, float s[PNO_CH][PNO_B]);
+void pno_pad_low(float x[PNO_B], float *pa, float *pb, float g, float h);
 #endif

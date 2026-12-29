@@ -78,7 +78,7 @@ typedef struct {
     float    lift, at_level, at_cut, a[PNO_CH], b[PNO_CH];
     int      sounds, rest;
     pno_padv v[PNO_PADS];
-    int16_t  t[PNO_PAD_L][PNO_PAD_T];
+    int16_t  t[PNO_PAD_L][PNO_PAD_T + 1];
 } pno_pad;
 void pno_pad_init(pno_pad *q);
 

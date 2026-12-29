@@ -279,3 +279,33 @@ void pno_room(pno_hall *h, float (*restrict io)[PNO_CH], float much, float *rest
     }
 }
 #endif
+
+/* ---- the pad, see pno_pad.c ---- */
+
+/* Two strings into two sides; the loudness goes in steps of four samples. */
+void pno_pad_saws(const int16_t *restrict t, uint32_t ph[2], uint32_t d0, uint32_t d1, float g, float dg, float s[PNO_CH][PNO_B])
+{
+#define SH (32 - PNO_PAD_BITS)
+#define READ(p) (t[(p) >> SH] + ((t[((p) >> SH) + 1] - t[(p) >> SH]) * (int32_t)((p) >> (SH - 12) & 4095) >> 12))
+    uint32_t p0 = ph[0], p1 = ph[1];
+    float   *restrict x = s[0], *restrict y = s[PNO_CH - 1];
+    for (int n = 0; n < PNO_B; n += 4, g += dg) for (int j = n; j < n + 4; j++) {
+        const int32_t a = READ(p0), b = READ(p1);
+        p0 += d0; p1 += d1;
+        if (PNO_CH == 2) { x[j] += (float)a * g; y[j] += (float)b * g; }
+        else x[j] += (float)(a + (b * 9 >> 4)) * g; /* into one speaker: two as loud would silence one another now and then */
+    }
+    ph[0] = p0; ph[1] = p1;
+#undef READ
+#undef SH
+}
+void pno_pad_low(float x[PNO_B], float *pa, float *pb, float g, float h)
+{
+    float a = *pa, b = *pb;
+    for (int n = 0; n < PNO_B; n++) {
+        const float e = x[n] - b, band = (a + g * e) * h, low = b + g * band;
+        a = 2 * band - a; b = 2 * low - b;
+        x[n] = low;
+    }
+    *pa = wt_abs(a) < 1e-12f ? 0 : a; *pb = wt_abs(b) < 1e-12f ? 0 : b;
+}
