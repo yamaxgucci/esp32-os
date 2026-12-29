@@ -7,10 +7,10 @@
 
 /* With -DPNO_TIME: how many turns of the processor each part takes. */
 #ifdef PNO_TIME
-extern uint32_t pno_time[8], pno_top[8];
+extern uint32_t pno_time[8], pno_top[8], pno_low[8];
 static inline uint32_t pno_now(void) { uint32_t c; __asm__ volatile("rsr %0, ccount" : "=a"(c)); return c; }
 #define TIC uint32_t tic_ = pno_now()
-#define TOC(k) do { const uint32_t n_ = pno_now(), d_ = n_ - tic_; pno_time[k] += d_; if (d_ > pno_top[k]) pno_top[k] = d_; tic_ = n_; } while (0)
+#define TOC(k) do { const uint32_t n_ = pno_now(), d_ = n_ - tic_; pno_time[k] += d_; if (d_ > pno_top[k]) pno_top[k] = d_; if (d_ < pno_low[k]) pno_low[k] = d_; tic_ = n_; } while (0)
 #else
 #define TIC
 #define TOC(k)

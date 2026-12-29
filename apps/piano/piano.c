@@ -12,6 +12,8 @@
  *   pcm0 | pcmmix | pcmnull | ... where it sounds
  *   blind                         no screen is looked for, but all is painted: for a test
  *   en | ru, quit=SEC, log=SEC
+ *   left=0..7                     begin with so much left out, as when the time is short: for `bench`
+ *   slow                          the engine in the memory outside, as when another program has the fast one
  *
  * Threads: one makes sound and owns the engine; the first one listens to MIDI;
  * the third paints and reads the fingers.  What is played goes to the sound
@@ -63,6 +65,7 @@ static char      s_sink[AG_PATH_MAX];
 static uint32_t  s_rate = RATE, s_turn;
 static int       s_chunk, s_ahead, s_screen, s_quit, s_blind, s_least; /* s_least: how much is left out, 0 nothing .. 7 */
 static volatile int s_run, s_live, s_load, s_soft;
+static volatile uint32_t s_holes, s_low = ~0u; /* pieces of silence the mixer put in; frames it held of ours at the least */
 static volatile uint32_t s_worst, s_deepest, s_heard, s_turns, s_sends, s_left;
 static ag_gfxinfo_t s_info;
 static ag_handle_t  s_midi = -1;
@@ -113,15 +116,29 @@ static void knobs(void)
     const float v = (float)u->knob[PK_VOLUME] * .01f;
     s_p->gain = v * v * 1.1f;
     s_p->bright = (float)(u->knob[PK_TONE] - 50) * .02f;
-    s_p->answer = s_least < 5 ? (float)u->knob[PK_STRINGS] * .02f : 0;
-    s_p->room = s_least < 6 ? (float)u->knob[PK_ROOM] * .01f : 0;
-    /* what nobody misses first: the quietest tones, then the second of two recordings */
-    static const float k[8] = { 1e-4f, 2e-4f, 4e-4f, 8e-4f, 1.5e-3f, 3e-3f, 6e-3f, 1.2e-2f };
-    s_p->least = k[s_least]; s_p->single = s_least > 1; s_p->strings = s_least > 2 ? 6 : 16;
+    s_p->answer = s_least < 4 ? (float)u->knob[PK_STRINGS] * .02f : 0;
+    s_p->room = s_least < 5 ? (float)u->knob[PK_ROOM] * .01f : 0;
+    /* what nobody misses first: the quietest tones, the second of two
+     * recordings (in a thick chord, then always), other strings, the room */
+    static const float k[8] = { 1e-4f, 2.5e-4f, 6e-4f, 1.2e-3f, 2.5e-3f, 5e-3f, 1e-2f, 2e-2f };
+    s_p->least = k[s_least]; s_p->single = s_least > 1 || (s_least && s_p->nhit > 3); s_p->strings = s_least > 1 ? 4 : 16;
+}
+/* What the mixer holds of ours.  It plays on without a program that is late, and
+ * says so only of all together; ours is known by its having sent more than it
+ * took from us. */
+static int held(uint32_t *frames, uint32_t *sent, uint32_t *short_of)
+{
+    ag_audio_stats_t st;
+    if (s_out.fd < 0 || ag_dev_ioctl(s_out.fd, AG_IOC_AUDIO_GETSTATS, &st, sizeof st) != AG_OK || !st.ring_cap) return 0;
+    *frames = st.ring_used / 4; *sent = (uint32_t)(st.bytes_sent / 4); *short_of = st.eagain_events;
+    return st.ring_used > st.ring_cap / 2 ? 2 : 1;
 }
 static void sound_turn(void)
 {
-    static int      mean, calm;
+    static uint32_t left, gone;     /* of ours in the mixer after the last turn, and what it had sent */
+    static uint32_t looked, had, own; /* once in half a second: what had been sent, and how often somebody had nothing */
+    static int32_t  owe;            /* so much of what was kept ready is spent, us */
+    static int      mean, calm, rest = 60;
     static uint32_t give = ~0u, turns; /* what handing a turn over costs when nothing is waited for */
     const ag_time_t t = ag_micros();
     take();
@@ -137,12 +154,31 @@ static void sound_turn(void)
     if (s_out.sink == AG_PCM_SINK_WAV) { (void)ag_pcm_write(&s_out, s_pcm, s_chunk); return; }
     const int32_t late = (int32_t)(ag_micros() - s_out.next_due), behind = late > 0 ? late : 0;
     if ((uint32_t)behind > s_deepest) s_deepest = (uint32_t)behind;
-    /* The time is short when the output's store is being eaten and it is our
-     * own work that eats it; a pause made by somebody else is not cured by a
-     * thinner piano. */
+    /* The time is short when more than a block of the output's store is eaten,
+     * by whomever: two programs on one core are both late, and one that knows
+     * how to do with less must.  A single pause is over by the next look.  To
+     * go back is tried later each time it was too soon. */
     calm++;
-    if (behind > (int32_t)s_turn * 2 / 3 && mean > 60 * 16 && calm > 2) { if (s_least < 7) s_least++; calm = 0; }
-    else if (s_least && behind < (int32_t)s_turn / 2 && mean < 50 * 16 && calm > 60) { s_least--; calm = 0; }
+    if (behind > (int32_t)s_turn + (int32_t)(us / 4) && mean > 12 * 16 && calm > 1) {
+        if (s_least < 7) s_least++;
+        if (calm < 60 && rest < 900) rest += rest / 2;
+        calm = 0;
+    } else if (s_least && calm > rest && mean < 50 * 16) { s_least--; calm = 0; }
+    else if (!s_least && calm > 2000) rest = 60;
+    uint32_t  now = 0, sent_now = 0, wants = 0;
+    const int known = held(&now, &sent_now, &wants);
+    if (known && s_turns) {
+        const int32_t hole = (int32_t)(sent_now - gone) - (int32_t)(left - now);
+        if (now < s_low) s_low = now;
+        if (hole > 0 && hole < (int32_t)s_rate) { s_holes++; own++; owe += (int32_t)((uint32_t)hole * 1000u / s_rate * 1000u); }
+    }
+    /* The others: whoever is short of time beside a piano is helped by a thinner
+     * one.  Short every time is one that rests, and not at all is as it should be. */
+    if (known && s_turns % 60 == 0) {
+        const int32_t n = (int32_t)(wants - had - own), of = (int32_t)(sent_now - looked) / 256;
+        if (s_turns && n > 0 && n * 2 < of && s_least < 5) { s_least++; calm = 0; if (rest < 900) rest += rest / 2; }
+        looked = sent_now; had = wants; own = 0;
+    }
     const ag_time_t w = ag_micros();
     (void)ag_pcm_write(&s_out, s_pcm, s_chunk);
     const uint32_t sent = (uint32_t)(ag_micros() - w);
@@ -150,11 +186,17 @@ static void sound_turn(void)
     mean += ((int)((us + (sent < give ? sent : give)) * 1600u / s_turn) - mean) / 3;
     if (sent > s_sends) s_sends = sent;
     s_turns++;
-    if (sent > give + s_turn / 2 && ag_micros() > s_out.next_due) s_out.next_due = ag_micros(); /* it had to wait: the output is full */
-    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); return; } /* lost already: not run after */
+    /* It had to wait because the output is full, or because another program was
+     * at it: then nothing is ready, and to forgive the time would leave it so. */
+    const int full = held(&left, &gone, &wants);
+    if ((full ? full == 2 : sent > give + s_turn / 2) && ag_micros() > s_out.next_due) s_out.next_due = ag_micros();
+    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); if (known) owe = s_ahead * (int32_t)s_turn; return; } /* lost already: not run after */
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
     if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
+    /* What was spent is made anew, an eighth of a block at a time */
+    if (owe > s_ahead * (int32_t)s_turn) owe = s_ahead * (int32_t)s_turn;
+    if (owe > 0 && !behind) { s_out.next_due -= s_turn / 8; owe -= (int32_t)(s_turn / 8); }
 }
 static void sound_thread(void *arg)
 {
@@ -273,6 +315,9 @@ static void turn(uint32_t wait)
 #define PIECE_FOOT (s_ui->foot ? 127 : 0)
 #include "piano_piece.h"
 
+#ifdef PNO_TIME
+extern uint32_t pno_time[8], pno_top[8], pno_low[8];
+#endif
 /* ---- what it costs --------------------------------------------------------- */
 
 static void heavy(int step) /* a step is 87 ms: a chord of ten every fourth, and the pedal is never let go */
@@ -285,9 +330,6 @@ static void heavy(int step) /* a step is 87 ms: a chord of ten every fourth, and
     const int c = step / 4 * 5 % 12, was = (step / 4 + 11) * 5 % 12;
     if (step % 4 == 0) for (int j = 0; j < 10; j++) { if (step) send(0, EV_NOTE, k[j] + was, 0); send(0, EV_NOTE, k[j] + c, 120); }
 }
-#ifdef PNO_TIME
-extern uint32_t pno_time[8], pno_top[8];
-#endif
 static void line(const char *name, int blocks, void (*each)(int))
 {
     uint64_t all = 0;
@@ -385,14 +427,15 @@ static const char *const k_name[PK_N] = { "volume", "touch", "tone", "strings", 
 
 static int program(int argc, char **argv)
 {
-    int sec = 20, quit = 0, log = 0, ahead = AHEAD_MS, rate = RATE, lang = -1, chosen = 0, wav = 0, measure = 0, demo = 0, hard = 0;
+    int sec = 20, quit = 0, log = 0, ahead = AHEAD_MS, rate = RATE, lang = -1, chosen = 0, wav = 0, measure = 0, demo = 0, hard = 0, left = 0, slow = 0;
     (void)ag_power_declare(AG_POWER_FIT_FULL_ONLY, "plays music");
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
-        if (value(a, "sec", &sec) || value(a, "quit", &quit) || value(a, "log", &log) || value(a, "ahead", &ahead) || value(a, "rate", &rate)) continue;
+        if (value(a, "sec", &sec) || value(a, "quit", &quit) || value(a, "log", &log) || value(a, "ahead", &ahead) || value(a, "rate", &rate) || value(a, "left", &left)) continue;
         if (same(a, "en") || same(a, "ru")) { lang = same(a, "en"); continue; }
         if (same(a, "bench")) { measure = 1; continue; }
         if (same(a, "demo")) { demo = 1; continue; }
+        if (same(a, "slow")) { slow = 1; continue; }
         if (same(a, "heavy")) { hard = 1; continue; }
         if (same(a, "blind")) { s_blind = 1; continue; }
         if (ends(a, ".wav")) wav = 1;
@@ -417,7 +460,7 @@ static int program(int argc, char **argv)
     /* the engine wants fast memory, as long as enough is left for others */
     ag_meminfo_t have;
     ag_meminfo(&have);
-    int fast = have.fast_free > sizeof *s_p + SPARE;
+    int fast = !slow && have.fast_free > sizeof *s_p + SPARE;
     s_p = fast ? ag_malloc_caps(sizeof *s_p, AG_MEM_FAST) : NULL;
     if (!s_p) { fast = 0; s_p = get(sizeof *s_p); }
     pno_t    *t = get(sizeof *t * TONES);
@@ -446,7 +489,9 @@ static int program(int argc, char **argv)
     ag_printf("piano: made from the Salamander Grand Piano by Alexander Holm, CC BY 3.0, changed\n");
     ag_printf("piano: engine %u B in %s memory, instrument %u KB, %u Hz\n", (unsigned)sizeof *s_p, fast ? "fast" : "ordinary", (unsigned)(bytes / 1024), (unsigned)s_rate);
     code = 0;
-    if (measure) { bench(); goto free_all; }
+    s_least = left > 7 ? 7 : left;
+    if (measure) {
+        knobs(); bench(); goto free_all; }
     if (wav) {
         const uint32_t turns = (uint32_t)(sec < 1 ? 1 : sec > 600 ? 600 : sec) * PNO_RATE / PNO_B;
         uint64_t       all = 0;
@@ -486,8 +531,11 @@ static int program(int argc, char **argv)
         if (log && now - told > (uint32_t)log * 1000u) {
             const uint32_t n = s_turns, gave = (uint32_t)((uint64_t)(n - had) * s_turn / 10 / (now - told));
             had = n; told = now;
-            ag_printf("piano: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, notes %d, tones %d, modes %d, left out %d, loudest %u%%, stacks never used %u %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_ui->notes, s_p->nt, s_p->nm, s_least, (unsigned)s_heard, (unsigned)ag_stack_left(), (unsigned)s_left);
-            s_worst = s_deepest = s_heard = s_sends = 0;
+            ag_printf("piano: gave %u%% of the time in sound, longest write %u us; load %d%%, worst turn %u%%, %u ms late, notes %d, tones %d, modes %d, left out %d, holes %u, least held %u, loudest %u%%, stacks never used %u %u\n", (unsigned)gave, (unsigned)s_sends, s_load / 16, (unsigned)(s_worst * 100 / s_turn), (unsigned)(s_deepest / 1000), s_ui->notes, s_p->nt, s_p->nm, s_least, (unsigned)s_holes, (unsigned)s_low, (unsigned)s_heard, (unsigned)ag_stack_left(), (unsigned)s_left);
+#ifdef PNO_TIME
+            ag_printf("piano k:"); for (int i = 0; i < 7; i++) { ag_printf(" %u-%u", (unsigned)(pno_low[i] / 1000), (unsigned)(pno_time[i] / 344 / 1000)); pno_time[i] = 0; pno_low[i] = ~0u; } ag_printf(" end\n");
+#endif
+            s_worst = s_deepest = s_heard = s_sends = 0; s_low = ~0u;
         }
         if (quit && now - t0 > (uint32_t)quit * 1000u) s_quit = 1;
     }

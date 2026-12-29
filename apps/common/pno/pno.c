@@ -8,7 +8,7 @@
 #define LOW (1.0f / 45000)
 
 #ifdef PNO_TIME
-uint32_t pno_time[8], pno_top[8]; /* room for tones, bloom, answers, tones, transform, blows, room */
+uint32_t pno_time[8], pno_top[8], pno_low[8]; /* room for tones, bloom, answers, tones, transform, blows, room */
 #endif
 static void zero(void *a, uint32_t n) { uint32_t *w = a; for (n /= 4; n; n--) *w++ = 0; }
 
