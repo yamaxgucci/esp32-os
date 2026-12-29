@@ -41,11 +41,11 @@ away there. Sounds that are saved stay in that browser.
 
 | | core | |
 |---|---|---|
-| sound | system | owns the engine; 256 frames a turn |
-| mate | application | half of the voices of every block |
-| MIDI | application | `/dev/midi`, or `/dev/midivirt` on an older system |
+| sound | system | owns the engine; 256 frames a turn; the effects of the block before, and voices when it has time left |
+| mate | application | voices, at the same time |
 | maker | application | tables; below all the others, or a heavy sound broke off for 40 ms while one was made |
-| the first one | application | screen, fingers, files |
+| main | application | screen, fingers, files; below the sound of every program |
+| the first one | application | `/dev/midi`, or `/dev/midivirt` on an older system |
 
 A key goes to the sound thread through a ring, one for each side that plays, so
 there are no locks and no atomics (on the S3 those do not work in external
@@ -82,10 +82,16 @@ writing by the block instead of by the point changed nothing.
 clock.  What a USB card really got is in the command `usb`: *ran dry* must not
 grow while MORPH plays.
 
-On the S3-CAM with a USB card all 33 sounds, 5 s of the demo each: 0 gaps, at
-most 61 % of the two cores (28 December 2026). The heaviest of
-them then sound with 4 to 6 voices (Titan and Wall of saws 4, Drift 5, Choir 6);
-of a chord that is too much for the cores some notes fade out.
+On the S3-CAM with a USB card at 44.1 kHz all 33 sounds, 5 s of the demo each: 0 gaps, at most 77 % of a turn (29 December 2026).
+The heaviest then sound with few voices: of a chord that is too much for the
+cores some notes fade out.  Titan keeps 2 to 4, Hoover 1, Wall of saws 1 or 2,
+Warm pad 4.
+
+The mixer keeps the rate of whoever opened it first, and MORPH takes what it is
+given.  Beside a program that plays at 22050 it plays at 22050 as well, at half
+the load - so the line with the rate at the start is to be read before the
+numbers are.  Those of 28 December were most likely taken so: Titan took 58 %
+then, and today it takes 51 % at 22050 and over 80 % at 44100.
 
 ### How it compares
 

@@ -292,6 +292,10 @@ typedef struct wt {
     wt_lane         lane[2];
     int             lanes;
     volatile uint32_t job, done;
+#ifndef WT_SMALL
+    float           before[2][WT_B];     /* two cores: the voices of the block before, for the effects */
+    int             lean;               /* two cores: what the effects weigh, in sixteenths of a voice */
+#endif
     void          (*call)(void *); void *callarg;
     void          (*rest)(void);      /* the caller's to set, may be 0: give the core away for a moment */
     float           bus[2][WT_B], late[2][WT_B], lgain, lpeak, vol, nothing[WT_B];

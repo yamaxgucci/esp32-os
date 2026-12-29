@@ -761,13 +761,35 @@ static void block(wt *s)
         if (on <= (s->limit < 1 ? 1 : s->limit)) break;
         old->st = 3;
     }
-    /* who plays where: each to the core that has less to do */
+    /* Who plays where: each to the core that has less to do.  With two, the first
+     * works on the effects of the block before while the second plays: a room is
+     * three voices' worth, and done after the voices it left the second core with
+     * nothing to do (S3-CAM, 29 Dec 2026: one voice of Titan was all there was
+     * time for, and the other core idle).  It costs a block, 1.5 ms.  What the
+     * effects weigh is learnt from who has to wait for whom. */
+#ifdef WT_SMALL
     int n = 0, load[2] = { 0, 0 };
-    for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st) { n += s->v[i].st != 3; const int k = s->lanes > 1 && load[1] < load[0]; s->v[i].lane = (uint8_t)k; load[k]++; }
+    const int ahead = 0;
+#else
+    int n = 0, load[2] = { s->lanes > 1 ? s->lean : 0, 0 };
+    const int ahead = s->lanes > 1;
+#endif
+    for (int i = 0; i < WT_VOICES; i++) if (s->v[i].st) { n += s->v[i].st != 3; const int k = s->lanes > 1 && load[1] < load[0]; s->v[i].lane = (uint8_t)k; load[k] += 16; }
     s->sounding = n;
     const int both = load[1] > 0;
+    float    *l = s->bus[0], *r = s->bus[1];
     if (both) { __sync_synchronize(); s->job++; s->call(s->callarg); }
+#ifndef WT_SMALL
+    if (ahead) {
+        for (int i = 0; i < WT_B; i++) { l[i] = s->before[0][i]; r[i] = s->before[1][i]; }
+        wt_fx_run(s, l, r);
+        l = s->before[0]; r = s->before[1];
+    }
+#endif
     lane_run(s, 0);
+#ifndef WT_SMALL
+    if (ahead) { if (!both || s->done == s->job) s->lean += s->lean < 16 * WT_VOICES; else s->lean -= s->lean > 0; }
+#endif
     if (both) {
         /* The other half takes as long as this one.  If it is not there long after,
          * its core has other business, and that may be waiting for this one. */
@@ -783,10 +805,9 @@ static void block(wt *s)
     for (int i = 0; i < 3; i++) s->env_now[i] = v->st ? v->env[i].v : 0;
     for (int o = 0; o < 2; o++) s->pos_now[o] = v->st && !v->o[o].fresh && s->seen[o] && s->seen[o]->frames > 1 ? v->o[o].pos * wt_rcp((float)(s->seen[o]->frames - 1)) : s->base[WP_A_POS + o * WT_OSCP];
 
-    float *l = s->bus[0], *r = s->bus[1];
     for (int i = 0; i < WT_B; i++) { l[i] = s->lane[0].dry[0][i]; r[i] = s->lane[0].dry[1][i]; }
     if (both) for (int i = 0; i < WT_B; i++) { l[i] += s->lane[1].dry[0][i]; r[i] += s->lane[1].dry[1][i]; }
-    wt_fx_run(s, l, r);
+    if (!ahead) wt_fx_run(s, l, r);
     if (WT_SIDES == 1) for (int i = 0; i < WT_B; i++) r[i] = l[i];
     s->blocks++;
 }

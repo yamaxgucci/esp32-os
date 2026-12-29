@@ -801,11 +801,12 @@ static int program(int argc, char **argv)
     wt_init(s_s, slow, s_rate);
     uint32_t kept[2] = { 0, 0 };
     const int lanes = measure || wav ? 1 : 2;
-    for (int i = 0; i < lanes; i++) for (uint32_t n = 48; n >= 8 && !cache[i]; n -= 8) {
+    /* the second core first: the first has the effects, and most voices are not on it */
+    for (int k = 0; k < lanes; k++) for (uint32_t i = (uint32_t)(lanes - 1 - k), n = 48; n >= 8 && !cache[i]; n -= 8) {
         ag_meminfo_t m;
         ag_meminfo(&m);
         if (m.fast_free < n * 1024u + 40u * 1024) continue;
-        if ((cache[i] = ag_malloc_caps(n * 1024u, AG_MEM_FAST)) != NULL) { kept[i] = n; wt_cache_give(s_s, i, cache[i], n * 1024u); }
+        if ((cache[i] = ag_malloc_caps(n * 1024u, AG_MEM_FAST)) != NULL) { kept[i] = n; wt_cache_give(s_s, (int)i, cache[i], n * 1024u); }
     }
 #endif
     wt_preset_init(&s_t);

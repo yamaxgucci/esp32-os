@@ -491,10 +491,44 @@ static void test_room(void)
     free(x);
 }
 
+/* Two cores play what one plays, a block later: every factory sound, with a
+ * helper that is there at once and with one that comes when it is waited for. */
+static int  s_lazy, s_called;
+static void pair_call(void *a) { (void)a; s_called++; if (!s_lazy) wt_help(s_s); }
+static void pair_rest(void) { wt_help(s_s); }
+static void test_pair(void)
+{
+    enum { N = 64 * 200 };
+    static wt_preset p;
+    static int16_t   one[2 * N];
+    static void     *second;
+    if (!second) second = malloc(65536);
+    for (int i = 0; i < wt_nfpresets; i++) {
+        AG_CHECK(wt_fpreset_get(i, 1, &p));
+        for (int o = 0; o < 2; o++) table(o, p.osc[o].text, p.osc[o].kind == WTS_PARTIALS);
+        for (int way = 0; way < 3; way++) {
+            fresh(); s_s->p = p.p; take(0, 64 * 40);
+            if (way) { wt_cache_give(s_s, 1, second, 65536); s_s->rest = pair_rest; s_lazy = way == 2; s_called = 0; wt_pair(s_s, pair_call, NULL); }
+            /* the effects have a clock of their own, and with two cores it is a block ahead of the voices:
+             * by that a moving knob differs (-53 dB in Riser, the rest under -60) */
+            else { float l[64] = { 0 }, r[64] = { 0 }; wt_fx_run(s_s, l, r); }
+            for (int k = 0; k < 3; k++) wt_note_on(s_s, 45 + 7 * k, 100);
+            take(0, N);
+            if (!way) { memcpy(one, s_pcm, sizeof one); continue; }
+            double off = 0, all = 0;
+            for (int k = 0; k < 2 * (N - 64); k++) { const double d = s_pcm[k + 128] - one[k]; off += d * d; all += (double)one[k] * one[k]; }
+            if (off > all * 1e-5) printf("  wt: %s, two cores %d: off by %.1f dB\n", p.name, way, 10 * log10(off / all));
+            AG_CHECK(off <= all * 1e-5); AG_CHECK(s_called > 0);
+            for (int k = 0; k < 128; k++) AG_CHECK_INT(s_pcm[k], 0);
+        }
+    }
+    free(second); second = 0;
+}
+
 /* in parts, so that they can also be run beside each other */
 int wt_test_part(int i)
 {
-    static void (*const k[])(void) = { test_math, test_expr, test_table, test_wav, test_alias, test_clicks, test_filter, test_matrix, test_voices, test_preset, test_any, test_factory, test_room };
+    static void (*const k[])(void) = { test_math, test_expr, test_table, test_wav, test_alias, test_clicks, test_filter, test_matrix, test_voices, test_preset, test_any, test_factory, test_room, test_pair };
     if (i >= (int)(sizeof k / sizeof k[0])) return 0;
     ready();
     k[i]();
