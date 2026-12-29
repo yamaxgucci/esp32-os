@@ -608,6 +608,8 @@ static int cmd_flash(int argc, char **argv)
                           "%u KB\n",
                           (mr > 0u || ag_port_flash_mirrored())
                               ? "mirrored in RAM"
+                          : ag_port_flash_mapped()
+                              ? "mapped - reads stop nobody"
                               : "NOT mirrored - reads go to the chip",
                           (unsigned)mr, (unsigned)(mb / 1024u));
     }

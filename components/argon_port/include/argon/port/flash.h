@@ -179,6 +179,16 @@ uint32_t ag_port_flash_violations(const char **who);
  * changes.
  */
 bool     ag_port_flash_mirror(const char *label);
+/*
+ * And without any memory: the partition mapped, and read as constants are -
+ * through the cache, which then has no reason to go off (29 Dec 2026: a
+ * synthesizer looking through the directories of C: took 19 ms from another's
+ * sound).  Writes go to the chip as ever, and the port has the cache forget what
+ * they changed.  False where there is no address space for it (the ESP32 has
+ * 4 MB for all constants) or it does not read back the same.
+ */
+bool     ag_port_flash_map(const char *label);
+bool     ag_port_flash_mapped(void);
 uint32_t ag_port_flash_mirror_reads(uint32_t *bytes);
 bool     ag_port_flash_mirrored(void);
 

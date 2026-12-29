@@ -339,6 +339,42 @@ bool ag_port_flash_mirror(const char *label)
 
 bool ag_port_flash_mirrored(void) { return s_mirror != NULL; }
 
+static const uint8_t         *s_map;
+static const esp_partition_t *s_map_part;
+
+bool ag_port_flash_map(const char *label)
+{
+#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
+    if (s_map != NULL) {
+        return true;
+    }
+    const esp_partition_t *const part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, label);
+    const void                 *at = NULL;
+    esp_partition_mmap_handle_t h;
+    if (part == NULL || part->encrypted ||
+        esp_partition_mmap(part, 0, part->size, ESP_PARTITION_MMAP_DATA, &at, &h) != ESP_OK) {
+        return false;
+    }
+    uint8_t a[64];
+    if (__real_esp_partition_read(part, 0, a, sizeof(a)) != ESP_OK ||
+        memcmp(a, at, sizeof(a)) != 0) {
+        esp_partition_munmap(h);
+        return false;
+    }
+    s_map_part = part;
+    s_map = (const uint8_t *)at;
+    ESP_LOGI("flash", "%s mapped, %u KB: reads no longer stop the cores", label,
+             (unsigned)(part->size / 1024u));
+    return true;
+#else
+    (void)label;
+    return false;
+#endif
+}
+
+bool ag_port_flash_mapped(void) { return s_map != NULL; }
+
 
 void ag_port_flash_hold(bool on) { s_hold = on; }
 
@@ -421,9 +457,15 @@ uint32_t ag_port_flash_mirror_reads(uint32_t *bytes)
 }
 
 /* True when the read was answered from RAM and the flash was not touched. */
+/* Without the chip being asked: from the copy, or from where it is mapped. */
 static bool mirror_read(const esp_partition_t *part, size_t off, void *dst,
                         size_t size)
 {
+    if (s_mirror == NULL && s_map != NULL && part == s_map_part &&
+        off <= part->size && size <= part->size - off) {
+        memcpy(dst, s_map + off, size);
+        return true;
+    }
     if (s_mirror == NULL || part != s_mirror_part) {
         return false;
     }
