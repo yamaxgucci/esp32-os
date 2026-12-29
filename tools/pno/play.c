@@ -18,6 +18,7 @@
 static pno   p;
 static pno_t t[TONES];
 static pno_m m[MODES];
+static pno_c c[MODES];
 
 #define PIECE_NOTE(key, vel) ((vel) ? pno_on(&p, key, (float)(vel), 0) : pno_off(&p, key))
 #define PIECE_PEDAL(at) pno_pedal(&p, (float)((at) - 20) * (1.0f / 80))
@@ -36,7 +37,7 @@ int main(int argc, char **argv)
     if (fread(d, 1, (size_t)n, f) != (size_t)n || !pno_good(d, (uint32_t)n)) { fprintf(stderr, "not an instrument\n"); return 1; }
     fclose(f);
     static pno_hall hall;
-    pno_init(&p, d, t, TONES, m, MODES, &hall);
+    pno_init(&p, d, t, TONES, m, c, MODES, &hall);
     if (argc > 3) p.gain = (float)atof(argv[3]);
     if (argc > 4) p.least = (float)atof(argv[4]);
     if (argc > 5) p.single = atoi(argv[5]);

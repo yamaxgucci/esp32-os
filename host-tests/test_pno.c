@@ -27,18 +27,19 @@ static uint32_t  bytes;
 static pno      *p;
 static pno_t    *t;
 static pno_m    *m;
+static pno_c    *c;
 static pno_hall *hall;
 static float     out[PNO_B][PNO_CH];
 
 static void fresh(void)
 {
-    memset(t + TONES, 0xA5, GUARD); memset(m + MODES, 0xA5, GUARD);
-    pno_init(p, data, t, TONES, m, MODES, PNO_CH == 2 ? hall : NULL);
+    memset(t + TONES, 0xA5, GUARD); memset(m + MODES, 0xA5, GUARD); memset(c + MODES, 0xA5, GUARD);
+    pno_init(p, data, t, TONES, m, c, MODES, PNO_CH == 2 ? hall : NULL);
     p->least = 0;
 }
 static int whole(void)
 {
-    for (int i = 0; i < GUARD; i++) if (((uint8_t *)(t + TONES))[i] != 0xA5 || ((uint8_t *)(m + MODES))[i] != 0xA5) return 0;
+    for (int i = 0; i < GUARD; i++) if (((uint8_t *)(t + TONES))[i] != 0xA5 || ((uint8_t *)(m + MODES))[i] != 0xA5 || ((uint8_t *)(c + MODES))[i] != 0xA5) return 0;
     return p->nt >= 0 && p->nt <= TONES && p->nm >= 0 && p->nm <= MODES;
 }
 static double run(int blocks) /* how loud, in dB */
@@ -87,25 +88,27 @@ static void exact(void)
         for (int b = 0; b < 8; b++) {
             const int nt = p->nt, nm = p->nm;
             static pno_m was[MODES];
+            static pno_c by[MODES];
             static pno_t of[TONES];
-            memcpy(was, m, sizeof *m * (size_t)nm); memcpy(of, t, sizeof *t * (size_t)nt); /* each as it is at the start of the block to come */
+            memcpy(was, m, sizeof *m * (size_t)nm); memcpy(by, c, sizeof *c * (size_t)nm); memcpy(of, t, sizeof *t * (size_t)nt); /* each as it is at the start of the block to come */
             pno_block(p, out);
             if (p->nt != nt) continue; /* one has died away, and is not in this frame */
             double e = 0, s = 0;
-            for (int i = 0; i < PNO_B; i++) for (int c = 0; c < PNO_CH; c++) {
+            for (int i = 0; i < PNO_B; i++) for (int side = 0; side < PNO_CH; side++) {
                 const double w = 0.5 - 0.5 * cos(3.14159265358979 * i / PNO_B);
                 double       y = 0;
                 const pno_m *q = was;
+                const pno_c *v = by;
                 for (int j = 0; j < nt; j++) {
                     const double f = 2 * 3.14159265358979 * ((of[j].bin + 2 - 0.5) + (of[j].row + 0.5) / PNO_ROWS) / PNO_N;
                     double       ar = 0, ai = 0, br = 0, bi = 0;
-                    for (int g = 0; g < of[j].n; g++, q++) {
-                        const double lr = c ? q->rr : q->lr, li = c ? q->ri : q->li, xr = q->zr * lr - q->zi * li, xi = q->zr * li + q->zi * lr;
-                        ar += xr; ai += xi; br += xr * q->cr - xi * q->ci; bi += xr * q->ci + xi * q->cr;
+                    for (int g = 0; g < of[j].n; g++, q++, v++) {
+                        const double lr = (side ? v->rr : v->lr) / 127.0, li = (side ? v->ri : v->li) / 127.0, xr = q->zr * lr - q->zi * li, xi = q->zr * li + q->zi * lr;
+                        ar += xr; ai += xi; br += xr * v->cr - xi * v->ci; bi += xr * v->ci + xi * v->cr;
                     }
                     y += (1 - w) * (ar * cos(f * i) - ai * sin(f * i)) + w * (br * cos(f * (i - PNO_B)) - bi * sin(f * (i - PNO_B)));
                 }
-                e += (y - out[i][c]) * (y - out[i][c]); s += y * y;
+                e += (y - out[i][side]) * (y - out[i][side]); s += y * y;
             }
             if (!(e < s * 1e-5)) printf("key %d: %.1f dB\n", keys[k], 10 * log10(e / s));
             CHECK(e < s * 1e-5); /* 50 dB under it */
@@ -237,7 +240,7 @@ int main(int argc, char **argv)
     data = malloc(bytes);
     if (fread(data, 1, bytes, f) != bytes) return 1;
     fclose(f);
-    p = malloc(sizeof *p); t = malloc(sizeof *t * TONES + GUARD); m = malloc(sizeof *m * MODES + GUARD); hall = malloc(sizeof *hall);
+    p = malloc(sizeof *p); t = malloc(sizeof *t * TONES + GUARD); m = malloc(sizeof *m * MODES + GUARD); c = malloc(sizeof *c * MODES + GUARD); hall = malloc(sizeof *hall);
     printf("  engine %u B, instrument %u KB\n", (unsigned)sizeof *p, bytes / 1024);
     instrument(); exact(); seams(); steps(); pedal(); again(); shaken();
     printf("pno: %d checks, %d failed\n", checks, wrong);

@@ -7,6 +7,9 @@
 #define FREE_FROM 90 /* keys from here on have no dampers */
 #define LOW (1.0f / 45000)
 
+#ifdef PNO_TIME
+uint32_t pno_time[8], pno_top[8]; /* room for tones, bloom, answers, tones, transform, blows, room */
+#endif
 static void zero(void *a, uint32_t n) { uint32_t *w = a; for (n /= 4; n; n--) *w++ = 0; }
 
 int pno_good(const void *data, uint32_t bytes)
@@ -76,17 +79,22 @@ static void tables(pno *p)
     for (int i = 0; i < 8; i++) p->up[i] *= sum;
 }
 
-void pno_init(pno *p, const void *data, pno_t *t, int nt, pno_m *m, int nm, pno_hall *hall)
+void pno_init(pno *p, const void *data, pno_t *t, int nt, pno_m *m, pno_c *c, int nm, pno_hall *hall)
 {
     zero(p, sizeof *p);
     p->data = data; p->head = data;
     p->zone = (const pno_zone *)(p->head + 1);
     p->tone = (const float *)(p->zone + p->head->zones);
     p->mode = (const pno_mode *)(p->tone + 2 * p->head->tones);
-    p->t = t; p->m = m; p->tmax = nt; p->mmax = nm;
+    p->t = t; p->m = m; p->c = c; p->tmax = nt; p->mmax = nm;
     p->gain = .4f; p->floor = LOW; p->lim = 1; p->seed = 1; p->answer = 1; p->strings = 16; p->least = 1e-4f; p->hall = hall;
     if (hall) zero(hall, sizeof *hall);
     for (int k = 0; k < 88; k++) p->amount[k] = k + 21 >= FREE_FROM ? 0 : 1;
+    for (int k = 0, z = 0; k < 88; k++) {
+        while (z + 1 < (int)p->head->zones && wt_abs((float)((int)p->zone[z + 1].key - k - 21)) < wt_abs((float)((int)p->zone[z].key - k - 21))) z++;
+        p->near[k] = (uint8_t)z;
+    }
+    for (int k = 0; k < 160; k++) p->phase[k] = wt_sin1((float)k * (1.0f / 128));
     tables(p);
 }
 
@@ -105,7 +113,7 @@ static void rest(pno *p, int key) /* the damper of a key is where it should be *
     const float want = key >= FREE_FROM || p->held[k] ? 0 : (1 - p->lift) * (1 - p->lift) * (1 - p->lift), d = want - p->amount[k];
     if (d == 0) return;
     p->amount[k] = want;
-    pno_m *m = p->m;
+    pno_c *m = p->c;
     for (int i = 0; i < p->nt; m += p->t[i].n, i++) if (p->t[i].key == key) {
         const float g = wt_exp2(-d * p->t[i].damp);
         for (int j = 0; j < p->t[i].n; j++) { m[j].cr *= g; m[j].ci *= g; }
@@ -127,7 +135,7 @@ void pno_quiet(pno *p)
     for (int k = 0; k < 88; k++) p->held[k] = 0;
     for (int k = 21; k <= 108; k++) rest(p, k);
     for (int k = FREE_FROM; k <= 108; k++) { /* these have none: they are held by hand */
-        pno_m *m = p->m;
+        pno_c *m = p->c;
         for (int i = 0; i < p->nt; m += p->t[i].n, i++) if (p->t[i].key == k) for (int j = 0; j < p->t[i].n; j++) { m[j].cr *= .6f; m[j].ci *= .6f; }
     }
 }
@@ -158,8 +166,8 @@ void pno_on(pno *p, int key, float vel, int at)
         int32_t best = 0x7FFFFFFF;
         for (int i = 0; i < PNO_HITS; i++) { const int32_t left = (int32_t)p->zone[p->hit[i].zone].start - p->hit[i].out; if (left < best) { best = left; h = &p->hit[i]; } }
     }
-    int z = 0, l = 0;
-    while (z + 1 < (int)hd->zones && wt_abs((float)((int)p->zone[z + 1].key - key)) < wt_abs((float)((int)p->zone[z].key - key))) z++;
+    const int z = p->near[key - 21];
+    int       l = 0;
     while (l < PNO_LAYERS - 2 && vel > hd->vel[l + 1]) l++;
     const pno_zone *zn = p->zone + z;
     const float     u = wt_clamp((vel - hd->vel[l]) * wt_rcp(hd->vel[l + 1] - hd->vel[l]), 0, 1), a = zn->level[l], b = zn->level[l + 1];
@@ -174,18 +182,28 @@ void pno_on(pno *p, int key, float vel, int at)
     p->held[key - 21] = 1;
     rest(p, key);
 }
+/* Where the tones of a string are among all that sound: looked for once a
+ * string, not once a tone. */
+static void find(pno *p, int key)
+{
+    if (p->whose == key) return;
+    for (int i = 0; i < 256; i++) p->where[i][0] = 0;
+    p->whose = key;
+    for (int i = 0, m = 0; i < p->nt; m += p->t[i].n, i++) if (p->t[i].key == key) { p->where[p->t[i].no][0] = (uint16_t)(i + 1); p->where[p->t[i].no][1] = (uint16_t)m; }
+}
 static float level_of(uint32_t v) { return wt_exp2(-(float)(v >> 7) * (3.0f / 16 / 6.0206f)); }
 static float ratio(int step) { return step > 0 ? 107 * wt_rcp(101) : step < 0 ? 101 * wt_rcp(107) : 1; }
 
 /* A tone of a string gets (ar, ai) more in each of its modes, as they are at
  * the end of this block.  It is made if it does not sound. */
-static void give(pno *p, int key, const pno_zone *z, float r, uint32_t i, const pno_mode *q, int n, const float (*a)[2], float least)
+static void give(pno *p, int key, const pno_zone *z, float r, uint32_t i, const pno_mode *q, int n, const float (*a)[2], const float *decay, float least)
 {
     const float f0 = p->tone[(z->tone + i) * 2], place = f0 * r * ((float)PNO_N / PNO_RATE), at = wt_floor(place + .5f);
-    pno_m      *m = p->m;
-    int         k = 0;
-    for (; k < p->nt; m += p->t[k].n, k++) if (p->t[k].key == key && p->t[k].no == i) break;
-    const int   add = k < p->nt;
+    find(p, key);
+    const int   add = p->where[i][0] != 0;
+    const int   place_m = add ? p->where[i][1] : p->nm;
+    pno_m      *m = p->m + place_m;
+    pno_c      *c = p->c + place_m;
     const float hz = f0 * r;
     /* what is heard best is kept longest */
     const int   ear = hz < 100 ? 4 : hz < 200 ? 8 : hz < 1200 ? 16 : hz < 5000 ? 32 : 16;
@@ -194,35 +212,32 @@ static void give(pno *p, int key, const pno_zone *z, float r, uint32_t i, const 
         for (int j = 0; j < n; j++) size += wt_abs(a[j][0]) + wt_abs(a[j][1]);
         if (size * (float)ear < least * 16 || p->nt >= p->tmax || p->nm + n > p->mmax || place > PNO_N / 2 - 8) return;
         const float dp = damped(key, hz);
+        p->where[i][0] = (uint16_t)(p->nt + 1); p->where[i][1] = (uint16_t)p->nm;
         p->t[p->nt++] = (pno_t){ (uint8_t)key, (uint8_t)n, (uint8_t)ear, (uint8_t)i, (int16_t)((int)at - 2), (uint16_t)wt_clampi((int)((place - at + .5f) * PNO_ROWS), 0, PNO_ROWS - 1), dp, hz };
         p->nm += n;
         const float lie = wt_exp2(-p->amount[key - 21] * dp), t = r * ((float)PNO_B / PNO_RATE);
         for (int j = 0; j < n; j++, q++) {
-            const float fm = f0 + (float)(int16_t)(q->df_decay & 0xFFFF) * (1.0f / 256), s = wt_exp2(((float)(q->df_decay >> 16) - 16384) * (1.0f / 2048));
+            const float fm = f0 + (float)(int16_t)(q->df_decay & 0xFFFF) * (1.0f / 256), s = decay ? decay[j] : wt_exp2(((float)(q->df_decay >> 16) - 16384) * (1.0f / 2048));
             const float e = wt_exp2(-s * t * 1.4426950f) * lie;
-            m[j] = (pno_m){ 0, 0, e * wt_sin1(fm * t + .25f), e * wt_sin1(fm * t), (float)(int8_t)(q->side) * (1.0f / 127), (float)(int8_t)(q->side >> 8) * (1.0f / 127), (float)(int8_t)(q->side >> 16) * (1.0f / 127), (float)(int8_t)(q->side >> 24) * (1.0f / 127) };
+            const uint32_t side = q->side;
+            m[j] = (pno_m){ 0, 0 };
+            c[j] = (pno_c){ e * wt_sin1(fm * t + .25f), e * wt_sin1(fm * t), (int8_t)side, (int8_t)(side >> 8), (int8_t)(side >> 16), (int8_t)(side >> 24) };
         }
     }
     for (int j = 0; j < n; j++) { /* pno_tones turns it before it is used, so it is put a frame back */
-        const float cr = m[j].cr, ci = m[j].ci, o = wt_rcp(cr * cr + ci * ci);
+        const float cr = c[j].cr, ci = c[j].ci, o = wt_rcp(cr * cr + ci * ci);
         m[j].zr += (a[j][0] * cr + a[j][1] * ci) * o; m[j].zi += (a[j][1] * cr - a[j][0] * ci) * o;
     }
 }
 /* When there is no place for all, the quietest go: which is so quiet that the
- * rest fits.  Said in the units of p->floor. */
+ * rest fits in `most`.  Said in the units of p->floor. */
 static float crowd(const pno *p, int most)
 {
-    uint16_t     n[48] = { 0 }; /* by 2 dB down from 0 */
-    const pno_m *m = p->m;
-    for (int i = 0; i < p->nt; i++) {
-        float size = 0;
-        for (int j = 0; j < p->t[i].n; j++, m++) size += wt_abs(m->zr) + wt_abs(m->zi);
-        size *= (float)p->t[i].ear * (1.0f / 16);
-        n[size > 1.6e-5f ? wt_clampi((int)(-3.0103f * wt_log2(size)), 0, 47) : 47] += p->t[i].n;
-    }
     int k = 0, sum = 0;
-    while (k < 48 && sum + n[k] <= most) sum += n[k++];
-    return k < 48 ? wt_exp2(-(float)k * (1.0f / 3.0103f)) : 0;
+    while (k < PNO_LOUD && sum + p->hist[k] <= most) sum += p->hist[k++];
+    if (k == PNO_LOUD) return 0;
+    const wt_bits b = { .u = (uint32_t)((133 << 1) + 1 - k) << 22 }; /* the upper end of step k: see pno_tones */
+    return b.f * (1.0f / 16);
 }
 /* Its tones begin: `out` samples after the blow, as loud as they are by then.
  * What still sounds of that string from before is added to, so a key struck
@@ -235,20 +250,20 @@ static void bloom(pno *p, const pno_hit *h, float least)
     for (uint32_t i = 0; i < z->ntone; i++) {
         const float f0 = p->tone[(z->tone + i) * 2];
         const int   n = (int)((const uint32_t *)p->tone)[(z->tone + i) * 2 + 1];
-        float       a[4][2];
+        float       a[4][2], decay[4];
         for (int j = 0; j < n; j++) {
-            const float fm = f0 + (float)(int16_t)(q[j].df_decay & 0xFFFF) * (1.0f / 256), s = wt_exp2(((float)(q[j].df_decay >> 16) - 16384) * (1.0f / 2048));
+            const float fm = f0 + (float)(int16_t)(q[j].df_decay & 0xFFFF) * (1.0f / 256), s = decay[j] = wt_exp2(((float)(q[j].df_decay >> 16) - 16384) * (1.0f / 2048));
             float       ar = 0, ai = 0;
             for (int l = 0; l <= h->two; l++) {
                 const int      y = h->s[l].lay;
                 const uint32_t v = q[j].amp[y >> 1] >> (y & 1 ? 16 : 0) & 0xFFFF;
-                const float    b = level_of(v) * h->g[l], x = (float)(v & 127) * (1.0f / 128);
-                ar += b * wt_sin1(x + .25f); ai += b * wt_sin1(x);
+                const float    b = level_of(v) * h->g[l], *x = p->phase + (v & 127);
+                ar += b * x[32]; ai += b * x[0];
             }
             const float turn = fm * past, e = wt_exp2(-s * past * 1.4426950f) * h->env, c = wt_sin1(turn + .25f) * e, d = wt_sin1(turn) * e;
             a[j][0] = ar * c - ai * d; a[j][1] = ar * d + ai * c;
         }
-        give(p, h->key, z, r, i, q, n, (const float (*)[2])a, least);
+        give(p, h->key, z, r, i, q, n, (const float (*)[2])a, decay, least);
         q += n;
     }
 }
@@ -259,28 +274,34 @@ static void bloom(pno *p, const pno_hit *h, float least)
  *     a1 * spring / (p2 - p1)
  * Some strings are asked in each block, so a chord does not cost all at once. */
 #define SPRING .55f
+#define PULLS (PNO_N / 2)
 static void answers(pno *p)
 {
     int left = p->answer > 0 ? p->strings : 0;
-    for (int w = 0; w < PNO_HITS && left; w++) while (p->ring[w].key && left) {
+    /* what drives: the tones of the string that was struck, gathered once; p->z is not in use yet */
+    struct pull { float hz, x, y, spare; } *const pull = (struct pull *)(void *)p->z;
+    const float least = wt_max(p->floor * 3, 1e-4f);
+    for (int w = 0; w < PNO_HITS && left; w++) { int np = -1; while (p->ring[w].key && left) {
         const int key = p->ring[w].next++, from = p->ring[w].key;
         if (key >= FREE_FROM) { p->ring[w].key = 0; break; }
         if (key == from || p->amount[key - 21] > .3f) continue;
         left--;
-        int zi = 0;
-        while (zi + 1 < (int)p->head->zones && wt_abs((float)((int)p->zone[zi + 1].key - key)) < wt_abs((float)((int)p->zone[zi].key - key))) zi++;
-        const pno_zone *z = p->zone + zi;
+        if (np < 0) {
+            const pno_m *m = p->m;
+            np = 0;
+            for (int k = 0; k < p->nt && np < PULLS; m += p->t[k].n, k++) if (p->t[k].key == from) { /* it rises, as do the tones of the other */
+                float x = 0, y = 0;
+                for (int j = 0; j < p->t[k].n; j++) { x += m[j].zr; y += m[j].zi; }
+                if (wt_abs(x) + wt_abs(y) >= least) { pull[np].hz = p->t[k].hz; pull[np].x = x; pull[np++].y = y; }
+            }
+        }
+        if (!np) { p->ring[w].key = 0; break; }
+        const pno_zone *z = p->zone + p->near[key - 21];
         const float     r = ratio(key - (int)z->key), *tn = p->tone + z->tone * 2;
         const pno_mode *q = p->mode + z->mode;
-        const pno_m    *m = p->m;
         uint32_t        i = 0;
-        const int       nt = p->nt;
-        const float     least = wt_max(p->floor * 3, 1e-4f);
-        for (int k = 0; k < nt; m += p->t[k].n, k++) if (p->t[k].key == from) { /* both lists rise */
-            const float f1 = p->t[k].hz;
-            float       x = 0, y = 0;
-            for (int j = 0; j < p->t[k].n; j++) { x += m[j].zr; y += m[j].zi; }
-            if (wt_abs(x) + wt_abs(y) < least) continue;
+        for (int k = 0; k < np; k++) {
+            const float f1 = pull[k].hz, x = pull[k].x, y = pull[k].y;
             while (i < z->ntone && tn[i * 2] * r < f1 - 12) q += (int)((const uint32_t *)tn)[i * 2 + 1], i++;
             const pno_mode *e = q;
             for (uint32_t g = i; g < z->ntone && tn[g * 2] * r < f1 + 12; e += (int)((const uint32_t *)tn)[g * 2 + 1], g++) {
@@ -289,29 +310,16 @@ static void answers(pno *p)
                 /* 1 / (j d + 2.4), into the first of its modes */
                 float a[4][2] = { { (x * 2.4f + y * d) * o, (y * 2.4f - x * d) * o } };
                 if (wt_abs(a[0][0]) + wt_abs(a[0][1]) < least) continue;
-                give(p, key, z, r, g, e, n, (const float (*)[2])a, least);
+                give(p, key, z, r, g, e, n, (const float (*)[2])a, 0, least);
             }
         }
-    }
+    } }
 }
 
-static void pno_drop(pno *p) /* those under p->floor, at once: their last frame fades by itself */
-{
-    pno_t *to = p->t;
-    pno_m *m = p->m, *mo = p->m;
-    for (int i = 0; i < p->nt; i++) {
-        const pno_t t = p->t[i];
-        float       size = 0;
-        for (int j = 0; j < t.n; j++) size += wt_abs(m[j].zr) + wt_abs(m[j].zi);
-        if (size * (float)t.ear >= p->floor * 16) { if (mo != m) for (int j = 0; j < t.n; j++) mo[j] = m[j]; mo += t.n; *to++ = t; }
-        m += t.n;
-    }
-    p->nt = (int)(to - p->t); p->nm = (int)(mo - p->m);
-}
 void pno_block(pno *p, float out[PNO_B][PNO_CH])
 {
     float (*const mix)[PNO_CH] = out;
-    zero(p->z, sizeof p->z);
+    p->whose = 0; /* pno_tones has moved them */
     /* those whose tones begin with the frame at the end of this block */
     uint8_t fade[PNO_HITS];
     for (int i = 0; i < PNO_HITS; i++) {
@@ -322,16 +330,23 @@ void pno_block(pno *p, float out[PNO_B][PNO_CH])
         if ((float)h->out * r >= (float)p->zone[h->zone].start) fade[i] = 1;
        
     }
+    TIC;
     p->floor = wt_max(LOW, p->loud * p->least);
-    int need = 0, more = 0;
-    for (int i = 0; i < PNO_HITS; i++) if (fade[i]) { const int z = p->hit[i].zone; need += (int)((z + 1 < (int)p->head->zones ? p->zone[z + 1].mode : p->head->modes) - p->zone[z].mode); more = 1; }
-    float least = p->floor;
-    if (more && (p->nm + need > p->mmax || p->nt + need > p->tmax)) { /* room for them, and not all of theirs: the last of a chord is worth as much as its first */
-        const float c = crowd(p, p->mmax - (need < p->mmax * 2 / 3 ? need : p->mmax * 2 / 3));
-        if (c > p->floor) p->floor = c;
-        if (need > p->mmax * 2 / 3) least = wt_max(least, 1e-3f);
-        pno_drop(p);
+    /* Room is made a block ahead, by the pass that turns the tones anyway:
+     * its floor is so high that those of the next block will fit. */
+    int need = 0, now = 0;
+    for (int i = 0; i < PNO_HITS; i++) if (p->hit[i].on) {
+        const pno_hit *h = &p->hit[i];
+        const int      z = h->zone, n = (int)((z + 1 < (int)p->head->zones ? p->zone[z + 1].mode : p->head->modes) - p->zone[z].mode);
+        if (fade[i]) now += n;
+        else if ((float)(h->out + PNO_B - h->wait) * ratio(h->step) >= (float)p->zone[z].start) need += n;
     }
+    const float least = now > p->mmax * 2 / 3 ? wt_max(p->floor, 1e-3f) : p->floor; /* not all of theirs: the last of a chord is worth as much as its first */
+    if (need && p->nm + now + need > p->mmax) {
+        const float c = crowd(p, p->mmax - now - (need < p->mmax * 2 / 3 ? need : p->mmax * 2 / 3));
+        if (c > p->floor) p->floor = c;
+    }
+    TOC(0);
     float ends[PNO_HITS];
     for (int i = 0; i < PNO_HITS; i++) if (p->hit[i].on) {
         pno_hit *h = &p->hit[i];
@@ -342,18 +357,25 @@ void pno_block(pno *p, float out[PNO_B][PNO_CH])
             for (int k = 0; k < PNO_HITS; k++) { if (!p->ring[k].key) { w = k; break; } if (p->ring[k].next > p->ring[w].next) w = k; }
             p->ring[w].key = h->key; p->ring[w].next = 21; }
     }
+    TOC(1);
     answers(p);
+    TOC(2);
+    zero(p->z, sizeof p->z);
     pno_tones(p);
+    TOC(3);
     pno_window(p, mix);
+    TOC(4);
     for (int i = 0; i < PNO_HITS; i++) if (p->hit[i].on) {
         pno_hit *h = &p->hit[i];
         pno_blow(p, h, mix, h->env, ends[i], fade[i]);
         h->env = ends[i];
         if (fade[i] || h->env < LOW) h->on = 0;
     }
+    TOC(5);
 #if PNO_CH == 2
-    if (p->hall && p->room > 0) pno_room(p->hall, mix, p->room);
+    if (p->hall && p->room > 0) pno_room(p->hall, mix, p->room, p->z[0]);
 #endif
+    TOC(6);
     p->nhit = 0;
     for (int i = 0; i < PNO_HITS; i++) p->nhit += p->hit[i].on;
 }

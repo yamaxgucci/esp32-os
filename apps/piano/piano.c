@@ -3,6 +3,7 @@
  *
  *   piano                         the program
  *   piano demo                    it plays by itself: J. S. Bach, BWV 846
+ *   piano heavy                   ten loud notes at once on the pedal, again and again: for a test
  *   piano OUT.WAV sec=20          no screen: the same into a file, and what it cost
  *   piano bench                   no screen: how much of a core it takes here
  *
@@ -274,12 +275,28 @@ static void turn(uint32_t wait)
 
 /* ---- what it costs --------------------------------------------------------- */
 
+static void heavy(int step) /* a step is 87 ms: a chord of ten every fourth, and the pedal is never let go */
+{
+    static const uint8_t k[10] = { 21, 33, 40, 45, 61, 64, 69, 73, 76, 81 };
+    static int           at = -1;
+    if (step == at) return;
+    at = step;
+    if (step == 0) send(0, EV_PEDAL, 0, 127);
+    const int c = step / 4 * 5 % 12, was = (step / 4 + 11) * 5 % 12;
+    if (step % 4 == 0) for (int j = 0; j < 10; j++) { if (step) send(0, EV_NOTE, k[j] + was, 0); send(0, EV_NOTE, k[j] + c, 120); }
+}
+#ifdef PNO_TIME
+extern uint32_t pno_time[8], pno_top[8];
+#endif
 static void line(const char *name, int blocks, void (*each)(int))
 {
     uint64_t all = 0;
     uint32_t worst = 0, nt = 0, nm = 0, nh = 0;
     pno_quiet(s_p);
     for (int i = 0; i < 60; i++) pno_render(s_p, s_pcm, s_chunk == MOST);
+#ifdef PNO_TIME
+    for (int i = 0; i < 8; i++) pno_time[i] = pno_top[i] = 0;
+#endif
     for (int i = 0; i < blocks; i++) {
         const ag_time_t t = ag_micros();
         each(i);
@@ -291,6 +308,9 @@ static void line(const char *name, int blocks, void (*each)(int))
     }
     const uint32_t mean = (uint32_t)(all * 1000 / ((uint64_t)blocks * s_turn));
     ag_printf("%-26s %3u.%u%% of a core, worst block %3u%%; tones %u, modes %u, blows %u.%u\n", name, (unsigned)(mean / 10), (unsigned)(mean % 10), (unsigned)(worst * 100 / s_turn), (unsigned)(nt / (uint32_t)blocks), (unsigned)(nm / (uint32_t)blocks), (unsigned)(nh / (uint32_t)blocks), (unsigned)(nh * 10 / (uint32_t)blocks % 10));
+#ifdef PNO_TIME /* thousands of turns, mean and most: making room, bloom, answers, tones, transform, blows, room */
+    ag_printf(" k:"); for (int i = 0; i < 7; i++) ag_printf(" %u/%u", (unsigned)(pno_time[i] / (uint32_t)blocks / 1000), (unsigned)(pno_top[i] / 1000)); ag_printf(" end\n");
+#endif
 }
 static void b_none(int i) { (void)i; }
 static void b_bach(int i) { piece(i * PNO_B * 1000 / PNO_RATE); take(); }
@@ -365,7 +385,7 @@ static const char *const k_name[PK_N] = { "volume", "touch", "tone", "strings", 
 
 static int program(int argc, char **argv)
 {
-    int sec = 20, quit = 0, log = 0, ahead = AHEAD_MS, rate = RATE, lang = -1, chosen = 0, wav = 0, measure = 0, demo = 0;
+    int sec = 20, quit = 0, log = 0, ahead = AHEAD_MS, rate = RATE, lang = -1, chosen = 0, wav = 0, measure = 0, demo = 0, hard = 0;
     (void)ag_power_declare(AG_POWER_FIT_FULL_ONLY, "plays music");
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -373,6 +393,7 @@ static int program(int argc, char **argv)
         if (same(a, "en") || same(a, "ru")) { lang = same(a, "en"); continue; }
         if (same(a, "bench")) { measure = 1; continue; }
         if (same(a, "demo")) { demo = 1; continue; }
+        if (same(a, "heavy")) { hard = 1; continue; }
         if (same(a, "blind")) { s_blind = 1; continue; }
         if (ends(a, ".wav")) wav = 1;
         else if (!same(a, "null") && (a[0] | 32) != 'p' && a[0] != '/' && !same(a, "mix")) {
@@ -401,6 +422,7 @@ static int program(int argc, char **argv)
     if (!s_p) { fast = 0; s_p = get(sizeof *s_p); }
     pno_t    *t = get(sizeof *t * TONES);
     pno_m    *m = get(sizeof *m * MODES);
+    pno_c    *c = get(sizeof *c * MODES);
 #ifdef PNO_SMALL
     pno_hall *hall = NULL;
 #else
@@ -408,8 +430,8 @@ static int program(int argc, char **argv)
 #endif
     int code = 1;
     s_ui = get(sizeof *s_ui);
-    if (!s_p || !t || !m || !s_ui) { ag_printf("piano: not enough memory: %u + %u + %u + %u bytes are wanted\n", (unsigned)sizeof *s_p, (unsigned)(sizeof *t * TONES), (unsigned)(sizeof *m * MODES), (unsigned)sizeof *s_ui); goto free_all; }
-    pno_init(s_p, piano_data, t, TONES, m, MODES, hall);
+    if (!s_p || !t || !m || !c || !s_ui) { ag_printf("piano: not enough memory: %u + %u + %u + %u bytes are wanted\n", (unsigned)sizeof *s_p, (unsigned)(sizeof *t * TONES), (unsigned)((sizeof *m + sizeof *c) * MODES), (unsigned)sizeof *s_ui); goto free_all; }
+    pno_init(s_p, piano_data, t, TONES, m, c, MODES, hall);
     pui_init(s_ui);
 #ifdef PNO_SMALL
     s_ui->knobs = PK_ROOM;
@@ -458,6 +480,7 @@ static int program(int argc, char **argv)
     while (!s_quit) {
         turn(6);
         const uint32_t now = ag_millis();
+        if (hard) heavy((int)((now - t0) / 87));
         if (s_ui->demo && !playing) { playing = 1; began = now; }
         if (playing) { if (s_ui->demo) piece((int)(now - began)); else { playing = 0; piece(-1); } }
         if (log && now - told > (uint32_t)log * 1000u) {
@@ -484,7 +507,7 @@ stop:
     ag_pcm_close(&s_out);
     if (s_screen) ag_gfx_release();
 free_all:
-    ag_free(s_p); ag_free(t); ag_free(m); ag_free(hall); ag_free(s_ui);
+    ag_free(s_p); ag_free(t); ag_free(m); ag_free(c); ag_free(hall); ag_free(s_ui);
     return code;
 }
 #ifndef PNO_SMALL

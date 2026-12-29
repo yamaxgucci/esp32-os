@@ -42,44 +42,52 @@ void pno_tones(pno *p)
     float (*const z)[2] = p->z;
     pno_t       *to = p->t;
     pno_m       *mo = p->m;
+    pno_c       *co = p->c;
     const pno_m *m = p->m;
+    const pno_c *c = p->c;
     const float  low = p->floor * 16;
     float        all = 0;
+    for (int i = 0; i < PNO_LOUD; i++) p->hist[i] = 0;
     for (const pno_t *t = p->t, *e = p->t + p->nt; t < e; t++) {
         const int    n = t->n;
-        const pno_m *me = m + n;
         float        lr = 0, li = 0, size = 0;
 #if PNO_CH == 2
         float        rr = 0, ri = 0;
 #endif
-        pno_m       *o = mo;
         const pno_t  is = *t;
-        for (; m < me; m++, o++) {
-            const float a = m->zr, b = m->zi, c = m->cr, d = m->ci;
-            const float x = a * c - b * d, y = a * d + b * c; /* a frame later */
-            lr += x * m->lr - y * m->li; li += x * m->li + y * m->lr;
+        pno_m       *o = mo;
+        pno_c       *q = co;
+        for (const pno_m *me = m + n; m < me; m++, c++, o++, q++) {
+            const float a = m->zr, b = m->zi, cr = c->cr, ci = c->ci;
+            const float x = a * cr - b * ci, y = a * ci + b * cr; /* a frame later */
+            const float l = (float)c->lr, k = (float)c->li;
+            lr += x * l - y * k; li += x * k + y * l;
 #if PNO_CH == 2
-            rr += x * m->rr - y * m->ri; ri += x * m->ri + y * m->rr;
+            const float g = (float)c->rr, h = (float)c->ri;
+            rr += x * g - y * h; ri += x * h + y * g;
 #endif
             size += mag(x) + mag(y);
-            if (o != m) { o->cr = c; o->ci = d; o->lr = m->lr; o->li = m->li; o->rr = m->rr; o->ri = m->ri; }
+            if (q != c) *q = *c;
             o->zr = x; o->zi = y;
         }
-        if (size * (float)is.ear < low) continue; /* what was written is written over */
+        const union { float f; uint32_t u; } heard = { size * (float)is.ear };
+        if (heard.f < low) continue; /* what was written is written over */
         all += size;
-        mo = o; *to++ = is;
+        const int at = (133 << 1) - (int)(heard.u >> 22); /* halves of a power of two below 64 */
+        p->hist[at < 0 ? 0 : at < PNO_LOUD ? at : PNO_LOUD - 1] += (uint16_t)n;
+        if (to != t) *to = is;
+        mo = o; co = q; to++;
         const float *k = p->kern[is.row];
+        const float  one = 1.0f / 127;
 #if PNO_CH == 2
-        const float  ar = lr - ri, ai = li + rr, br = lr + ri, bi = rr - li;
+        const float  ar = (lr - ri) * one, ai = (li + rr) * one, br = (lr + ri) * one, bi = (rr - li) * one;
 #else
-        const float  ar = lr, ai = li, br = lr, bi = -li;
+        const float  ar = lr * one, ai = li * one, br = ar, bi = -ai;
 #endif
-        if (is.bin >= 0 && is.bin < PNO_N / 2 - PNO_W) {
-            float *u = z[is.bin], *v = z[(PNO_N - is.bin) & (PNO_N - 1)];
-            if (is.bin) {
-                for (int i = 0; i < PNO_W; i++, u += 2, v -= 2) { const float w = *k++; u[0] += ar * w; u[1] += ai * w; v[0] += br * w; v[1] += bi * w; }
-                continue;
-            }
+        if (is.bin > 0 && is.bin < PNO_N / 2 - PNO_W) {
+            float *u = z[is.bin], *v = z[PNO_N - is.bin];
+            for (int i = 0; i < PNO_W; i++, u += 2, v -= 2) { const float w = *k++; u[0] += ar * w; u[1] += ai * w; v[0] += br * w; v[1] += bi * w; }
+            continue;
         }
         for (int i = 0; i < PNO_W; i++) {
             float *u = z[(is.bin + i) & (PNO_N - 1)], *v = z[(PNO_N - is.bin - i) & (PNO_N - 1)];
@@ -121,13 +129,31 @@ static inline uint32_t bits(rd *r, int n)
 }
 static const float k_step[16] = { 1, 1.41421356f, 2, 2.82842712f, 4, 5.65685425f, 8, 11.3137085f, 16, 22.627417f, 32, 45.254834f, 64, 90.509668f, 128, 181.019336f };
 
-/* n samples more of one layer, times g, added to o; they never cross a change of step */
-static void codes(pno *p, pno_hit *h, int l, float *restrict o[PNO_CH], int n, float g)
+/* x[n] through 1 / (1 - sum of c[k] z^-k-1), in place; h: what it remembers,
+ * its terms already summed, so that no product waits for another. */
+static void predict(const float *restrict c, float *restrict h, float *restrict x, int n)
+{
+    float a = h[0], b = h[1], d = h[2], e = h[3], f = h[4], g = h[5], i = h[6], j = h[7], u;
+    const float c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3];
+#define STEP(a, b, d, e, f, g, i, j) u = *x + a; *x++ = u; b += c0 * u; d += c1 * u; e += c2 * u; f += c3 * u; g += c[4] * u; i += c[5] * u; j += c[6] * u; a = c[7] * u;
+    for (; n >= 8; n -= 8) {
+        STEP(a, b, d, e, f, g, i, j) STEP(b, d, e, f, g, i, j, a) STEP(d, e, f, g, i, j, a, b) STEP(e, f, g, i, j, a, b, d)
+        STEP(f, g, i, j, a, b, d, e) STEP(g, i, j, a, b, d, e, f) STEP(i, j, a, b, d, e, f, g) STEP(j, a, b, d, e, f, g, i)
+    }
+    for (; n; n--) { STEP(a, b, d, e, f, g, i, j) const float t = a; a = b; b = d; d = e; e = f; f = g; g = i; i = j; j = t; }
+#undef STEP
+    h[0] = a; h[1] = b; h[2] = d; h[3] = e; h[4] = f; h[5] = g; h[6] = i; h[7] = j;
+}
+/* n samples more of one layer, times g, into o or, `more`, added to it; they
+ * never cross a change of step */
+static void codes(pno *p, pno_hit *h, int l, float *restrict o[PNO_CH], int n, float g, int more)
 {
     rd        r = { h->s[l].w, h->s[l].acc, h->s[l].left };
-    const int bm = (int)(p->head->bits & 255);
+    const int bm = (int)(p->head->bits & 255), nm = 1 << bm;
+    float     x[PNO_CUT], tm[8];
 #if PNO_CH == 2
-    const int bs = (int)(p->head->bits >> 8);
+    const int bs = (int)(p->head->bits >> 8), ns = 1 << bs;
+    float     y[PNO_CUT], ts[8];
 #endif
     if (h->at % PNO_CUT == 0) {
         h->s[l].q[0] = h->s[l].c[8] * k_step[bits(&r, 4)];
@@ -135,28 +161,25 @@ static void codes(pno *p, pno_hit *h, int l, float *restrict o[PNO_CH], int n, f
         if (bs) h->s[l].q[1] = h->s[l].c[17] * k_step[bits(&r, 4)];
 #endif
     }
-    const float *c = h->s[l].c, q = h->s[l].q[0], half = (float)((1 << bm) - 1) * .5f;
-    float       *y = h->s[l].h[0];
-    float a0 = y[0], a1 = y[1], a2 = y[2], a3 = y[3], a4 = y[4], a5 = y[5], a6 = y[6], a7 = y[7];
+    const float qm = h->s[l].q[0];
+    for (int i = 0; i < nm; i++) tm[i] = ((float)i - (float)(nm - 1) * .5f) * qm;
 #if PNO_CH == 2
     if (bs) {
-        const float *d = c + 9, qs = h->s[l].q[1], hs = (float)((1 << bs) - 1) * .5f;
-        float       *s = h->s[l].h[1];
-        for (int i = 0; i < n; i++) {
-            const float u = ((float)(int)bits(&r, bm) - half) * q + c[0] * a0 + c[1] * a1 + c[2] * a2 + c[3] * a3 + c[4] * a4 + c[5] * a5 + c[6] * a6 + c[7] * a7;
-            a7 = a6; a6 = a5; a5 = a4; a4 = a3; a3 = a2; a2 = a1; a1 = a0; a0 = u;
-            const float v = ((float)(int)bits(&r, bs) - hs) * qs + d[0] * s[0] + d[1] * s[1] + d[2] * s[2] + d[3] * s[3] + d[4] * s[4] + d[5] * s[5] + d[6] * s[6] + d[7] * s[7];
-            s[7] = s[6]; s[6] = s[5]; s[5] = s[4]; s[4] = s[3]; s[3] = s[2]; s[2] = s[1]; s[1] = s[0]; s[0] = v;
-            o[0][i] += (u + v) * g; o[1][i] += (u - v) * g;
-        }
+        const float qs = h->s[l].q[1];
+        for (int i = 0; i < ns; i++) ts[i] = ((float)i - (float)(ns - 1) * .5f) * qs;
+        for (int i = 0; i < n; i++) { const uint32_t v = bits(&r, bm + bs); x[i] = tm[v & (uint32_t)(nm - 1)]; y[i] = ts[v >> bm]; }
+        predict(h->s[l].c, h->s[l].h[0], x, n);
+        predict(h->s[l].c + 9, h->s[l].h[1], y, n);
+        float *const a = o[0], *const b = o[1];
+        if (more) for (int i = 0; i < n; i++) { const float u = x[i] * g, v = y[i] * g; a[i] += u + v; b[i] += u - v; }
+        else for (int i = 0; i < n; i++) { const float u = x[i] * g, v = y[i] * g; a[i] = u + v; b[i] = u - v; }
     } else
 #endif
-    for (int i = 0; i < n; i++) {
-        const float u = ((float)(int)bits(&r, bm) - half) * q + c[0] * a0 + c[1] * a1 + c[2] * a2 + c[3] * a3 + c[4] * a4 + c[5] * a5 + c[6] * a6 + c[7] * a7;
-        a7 = a6; a6 = a5; a5 = a4; a4 = a3; a3 = a2; a2 = a1; a1 = a0; a0 = u;
-        for (int k = 0; k < PNO_CH; k++) o[k][i] += u * g;
+    {
+        for (int i = 0; i < n; i++) x[i] = tm[bits(&r, bm)];
+        predict(h->s[l].c, h->s[l].h[0], x, n);
+        for (int k = 0; k < PNO_CH; k++) { if (more) for (int i = 0; i < n; i++) o[k][i] += x[i] * g; else for (int i = 0; i < n; i++) o[k][i] = x[i] * g; }
     }
-    y[0] = a0; y[1] = a1; y[2] = a2; y[3] = a3; y[4] = a4; y[5] = a5; y[6] = a6; y[7] = a7;
     h->s[l].w = r.w; h->s[l].acc = r.acc; h->s[l].left = r.left;
 }
 
@@ -170,15 +193,15 @@ void pno_blow(pno *p, pno_hit *h, float (*restrict out)[PNO_CH], float g0, float
     const int       up = h->step > 0 ? 107 : h->step < 0 ? 101 : 1, down = h->step > 0 ? 101 : h->step < 0 ? 107 : 1; /* a semitone, to .1 cent */
     const int       want = (h->phase + n * up) / down + 8; /* samples from the first in buf */
     int             have = h->have;
-    for (int c = 0; c < PNO_CH; c++) { for (int i = 0; i < have; i++) s[c][i] = h->buf[c][i]; for (int i = have; i < want; i++) s[c][i] = 0; }
+    for (int c = 0; c < PNO_CH; c++) for (int i = 0; i < have; i++) s[c][i] = h->buf[c][i];
     while (have < want) {
         int k = PNO_CUT - (int)(h->at % PNO_CUT);
         if (k > want - have) k = want - have;
         if (h->at + (uint32_t)k <= z->len) {
             float *o[PNO_CH];
             for (int c = 0; c < PNO_CH; c++) o[c] = s[c] + have;
-            for (int l = 0; l <= h->two; l++) codes(p, h, l, o, k, h->g[l]);
-        }
+            for (int l = 0; l <= h->two; l++) codes(p, h, l, o, k, h->g[l], l);
+        } else for (int c = 0; c < PNO_CH; c++) for (int i = 0; i < k; i++) s[c][have + i] = 0;
         h->at += (uint32_t)k; have += k;
     }
     float       gg[PNO_B], g = g0;
@@ -210,35 +233,49 @@ void pno_blow(pno *p, pno_hit *h, float (*restrict out)[PNO_CH], float g0, float
 #if PNO_CH == 2
 /* Four short lines that smear, eight long ones that go round.  Every line of
  * them loses its highs as it goes.  In 16 bits: their noise lies 80 dB under
- * a piano. */
-void pno_room(pno_hall *h, float (*restrict io)[PNO_CH], float much)
+ * a piano.  A line at a time and not a sample at a time: side by side the
+ * lines push one another out of the cache, and that cost eight times more. */
+#define CHUNK 96 /* no line is shorter */
+static inline int16_t held(float x)
+{
+    const int v = (int)x;
+    return (int16_t)(v > 32000 ? 32000 : v < -32000 ? -32000 : v);
+}
+void pno_room(pno_hall *h, float (*restrict io)[PNO_CH], float much, float *restrict work)
 {
     static const uint16_t len[PNO_LINES] = { 1327, 1559, 1801, 2053, 2311, 2609, 2903, 3221 }, pre[4] = { 113, 163, 241, 379 };
     static const float    back[PNO_LINES] = { .868f, .847f, .826f, .804f, .782f, .758f, .734f, .709f }; /* 60 dB in 2.2 s */
-    uint32_t at = h->at;
-    float    l[PNO_LINES];
-    for (int k = 0; k < PNO_LINES; k++) l[k] = h->low[k];
-    for (int i = 0; i < PNO_B; i++, at++) {
-        float x = (io[i][0] + io[i][1]) * (.35f * 16384);
+    float *const x = work + PNO_LINES * CHUNK, *const s = x + CHUNK;
+    for (int b = 0; b < PNO_B; b += CHUNK, io += CHUNK, h->at += CHUNK) {
+        const uint32_t at = h->at;
+        for (int i = 0; i < CHUNK; i++) { x[i] = (io[i][0] + io[i][1]) * (.35f * 16384); s[i] = 0; }
         for (int k = 0; k < 4; k++) {
-            int16_t *q = h->pre[k];
-            const float d = (float)q[(at - pre[k]) & 511], v = x - .6f * d;
-            q[at & 511] = (int16_t)wt_clamp(v, -32000, 32000);
-            x = d + .6f * v;
+            int16_t *const q = h->pre[k];
+            for (int i = 0; i < CHUNK; i++) {
+                const float d = (float)q[(at + (uint32_t)i - pre[k]) & 511], v = x[i] - .6f * d;
+                q[(at + (uint32_t)i) & 511] = held(v);
+                x[i] = d + .6f * v;
+            }
         }
-        float s = 0;
         for (int k = 0; k < PNO_LINES; k++) {
-            const float d = (float)h->line[k][(at - len[k]) & (PNO_HALL - 1)] * back[k];
-            l[k] += (d - l[k]) * .62f;
-            s += l[k];
+            const int16_t *const q = h->line[k];
+            const float g = back[k];
+            float *const o = work + k * CHUNK;
+            float l = h->low[k];
+            for (int i = 0; i < CHUNK; i++) {
+                l += ((float)q[(at + (uint32_t)i - len[k]) & (PNO_HALL - 1)] * g - l) * .62f;
+                o[i] = l; s[i] += l;
+            }
+            h->low[k] = l;
         }
-        s *= 2.0f / PNO_LINES; /* a mirror: loses nothing, mixes all */
-        for (int k = 0; k < PNO_LINES; k++) h->line[k][at & (PNO_HALL - 1)] = (int16_t)wt_clamp(l[k] - s + x, -32000, 32000);
+        for (int i = 0; i < CHUNK; i++) s[i] = x[i] - s[i] * (2.0f / PNO_LINES); /* a mirror: loses nothing, mixes all */
         const float g = much * (1.0f / 16384);
-        io[i][0] += (l[0] - l[2] + l[4] - l[6]) * g;
-        io[i][1] += (l[1] - l[3] + l[5] - l[7]) * g;
+        for (int k = 0; k < PNO_LINES; k++) {
+            int16_t *const q = h->line[k];
+            const float *const o = work + k * CHUNK, to = k & 2 ? -g : g;
+            const int c = k & 1;
+            for (int i = 0; i < CHUNK; i++) { q[(at + (uint32_t)i) & (PNO_HALL - 1)] = held(o[i] + s[i]); io[i][c] += o[i] * to; }
+        }
     }
-    for (int k = 0; k < PNO_LINES; k++) h->low[k] = l[k];
-    h->at = at;
 }
 #endif

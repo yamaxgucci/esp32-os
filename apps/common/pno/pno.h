@@ -61,7 +61,10 @@ typedef struct {
 typedef struct { int16_t line[PNO_LINES][PNO_HALL], pre[4][512]; float low[PNO_LINES]; uint32_t at; } pno_hall;
 
 /* ---- what sounds ---- */
-typedef struct { float zr, zi, cr, ci, lr, li, rr, ri; } pno_m;
+/* A mode in two halves: what changes every block, and what is only read.  In
+ * memory outside the chip the second half is then never written back. */
+typedef struct { float zr, zi; } pno_m;
+typedef struct { float cr, ci; int8_t lr, li, rr, ri; } pno_c; /* a turn of it in a block; its sides, /127 */
 typedef struct { uint8_t key, n, ear, no; int16_t bin; uint16_t row; float damp, hz; } pno_t; /* n modes; no: which of its zone; ear: how well it is heard, /16 */
 typedef struct {
     uint8_t  on, key, zone, two;  /* two: between two layers */
@@ -76,6 +79,7 @@ typedef struct {
     float    buf[PNO_CH][16];
 } pno_hit;
 
+#define PNO_LOUD 40
 typedef struct {
     const uint32_t *data; const pno_head *head; const pno_zone *zone; const float *tone; const pno_mode *mode;
     float    kern[PNO_ROWS][PNO_W];
@@ -89,7 +93,7 @@ typedef struct {
     float    mix[PNO_B + 16][PNO_CH]; /* 16: the past, for the filter to 44100 */
     float    up[8], low[PNO_CH];
     pno_hit  hit[PNO_HITS];
-    pno_t   *t; pno_m *m; int tmax, mmax, nt, nm; /* tones and modes that sound */
+    pno_t   *t; pno_m *m; pno_c *c; int tmax, mmax, nt, nm; /* tones and modes that sound */
     uint8_t  down[88], held[88];
     float    lift, amount[88];  /* the pedal, 0..1; how much of the damper lies on a string */
     float    gain, floor, loud, lim;
@@ -102,11 +106,16 @@ typedef struct {
     float    least;             /* the same: tones below this part of the loudest are let go of */
     uint32_t seed;
     int      nhit;
+    uint16_t where[256][2];     /* the string `whose`: its tones by number, place in t + 1 and in m */
+    int      whose;
+    uint16_t hist[PNO_LOUD];    /* modes that sound, by loudness: 3 dB a step down from +6 */
+    uint8_t  near[88];          /* the zone of a key */
+    float    phase[160];        /* sine of 128 places and a quarter more */
 } pno;
 
 int  pno_good(const void *data, uint32_t bytes);     /* is this an instrument */
-/* t and m: room for what sounds, 20 and 32 bytes each; hall may be NULL */
-void pno_init(pno *p, const void *data, pno_t *t, int nt, pno_m *m, int nm, pno_hall *hall);
+/* t: room for nt tones; m and c: for nm modes, 20 bytes together; hall may be NULL */
+void pno_init(pno *p, const void *data, pno_t *t, int nt, pno_m *m, pno_c *c, int nm, pno_hall *hall);
 void pno_on(pno *p, int key, float vel, int at);     /* 21..108, 1..127, sample of the next block */
 void pno_off(pno *p, int key);
 void pno_pedal(pno *p, float lift);                  /* 0 down on the strings .. 1 off them */
