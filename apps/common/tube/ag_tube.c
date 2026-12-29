@@ -1456,6 +1456,12 @@ int ag_tube_bake_clipper(ag_tube_t *tb, ag_ckt_t *scratch, float rseries,
     if (build_clipper(scratch, rseries, vf) != 0) {
         return -1;
     }
+    if (tabg != 0) { /* a diode has no grid to charge anything; before attach,
+                      * which looks in it for where the current starts */
+        for (i = 0; i < n; i++) {
+            tabg[i] = 0.0f;
+        }
+    }
     if (ag_tube_attach(tb, tab, tabh, tabg, n, lo, hi) != 0) {
         return -1;
     }
@@ -1491,11 +1497,6 @@ int ag_tube_bake_clipper(ag_tube_t *tb, ag_ckt_t *scratch, float rseries,
         hmid = tabh[n / 2];
         for (i = 0; i < n; i++) {
             tabh[i] -= hmid;
-        }
-    }
-    if (tabg != 0) { /* a diode has no grid to charge anything */
-        for (i = 0; i < n; i++) {
-            tabg[i] = 0.0f;
         }
     }
     tb->gain_bypassed = gain_match;
@@ -1551,6 +1552,12 @@ int ag_tube_bake_ts(ag_tube_t *tb, float ri, float rf, float is, float nvt,
         is <= 0.0f || nvt <= 0.0f) {
         return -1;
     }
+    if (tabg != 0) { /* a diode has no grid to charge anything; before attach,
+                      * which looks in it for where the current starts */
+        for (i = 0; i < n; i++) {
+            tabg[i] = 0.0f;
+        }
+    }
     if (ag_tube_attach(tb, tab, tabh, tabg, n, lo, hi) != 0) {
         return -1;
     }
@@ -1601,11 +1608,6 @@ int ag_tube_bake_ts(ag_tube_t *tb, float ri, float rf, float is, float nvt,
         hmid = tabh[n / 2];
         for (i = 0; i < n; i++) {
             tabh[i] -= hmid;
-        }
-    }
-    if (tabg != 0) { /* a diode has no grid to charge anything */
-        for (i = 0; i < n; i++) {
-            tabg[i] = 0.0f;
         }
     }
     /* Small signal, with the diodes off: out = v (1 + Rf/Ri). */

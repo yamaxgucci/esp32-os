@@ -5,7 +5,7 @@
 # Boots the firmware in QEMU and plays into it: tools\miditest.py is the
 # keyboard, over MIDIVIRT.SYS, and says whether /dev/midi gave the notes out as
 # they were played, let go of what was held when the keyboard went away, and
-# whether DX7, GRAIN and SYNTH take the keyboard by themselves.
+# whether DX7, GRAIN, SYNTH and MORPH take the keyboard by themselves.
 #
 # What it cannot check is the two radios and wires a real keyboard uses: QEMU
 # has neither USB host nor Bluetooth.  Those have their own host tests
@@ -25,14 +25,29 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH.AXE')) {
+foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH.AXE', 'MORPH.AXE')) {
     if (-not (Test-Path "build\sd_card\$img")) {
         Write-Error "build\sd_card\$img is missing - run: argon apps"
     }
 }
+# The programs come on a card: HostFS is a serial port, slow, and loses a file of MORPH's size
+$card = 'build\miditest'
+New-Item -ItemType Directory -Force "$card\h" | Out-Null
+foreach ($app in 'DX7', 'GRAIN', 'SYNTH', 'MORPH') { Copy-Item "build\sd_card\$app.AXE" "$card\h\" }
 $python = if ($env:ARGON_PYTHON) { $env:ARGON_PYTHON } else {
     (Get-Command python -ErrorAction Stop).Source
 }
+
+& $python tools\mkfatimg.py -o "$card\card.img" -s 64 "$card\h" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'mkfatimg failed' }
+# The keyboard comes over the emulator's network, and its driver, when there is no internal memory for a packet, asks
+# again for ever above every program (esp_eth_mac_openeth.c).  A real board has no such driver; stacks go to PSRAM here.
+$idfPython = (Get-ChildItem -Path (Join-Path $env:IDF_TOOLS_PATH 'python_env') -Filter 'python.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+if (-not $idfPython) { throw 'no IDF python for mksysfs (needs littlefs-python)' }
+@('[memory]', 'app.stack = only psram', 'shell.stack = psram', 'console = psram', 'supervisor = psram', 'kernel.tables = psram') |
+    Set-Content -Encoding ascii "$card\SYSTEM.CFG"
+& $idfPython tools\mksysfs.py --board none --partitions partitions.csv --out "$card\sysfs.bin" --add "$card\SYSTEM.CFG=SYSTEM.CFG" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'mksysfs failed' }
 
 # Only what this run started is stopped at the end.
 $before = @(Get-Process qemu-system-xtensa -ErrorAction SilentlyContinue |
@@ -41,7 +56,7 @@ Write-Host 'booting the emulator...'
 $qemu = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
     -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
         ". '$PSScriptRoot\idf-env.ps1'; & '$PSScriptRoot\qemu-run.ps1' -Tcp " +
-        "-Port $ConsolePort -NoBuild -HostFsPort 45557 -MidiPort $Midi -HostFs 'build\sd_card'")
+        "-Port $ConsolePort -NoBuild -HostFsPort 45557 -MidiPort $Midi -HostFs 'build\sd_card' -Sd -SdImage '$card\card.img' -SysFs '$card\sysfs.bin'")
 try {
     & $python (Join-Path $PSScriptRoot 'miditest.py') '--midi' $Midi '--console' $ConsolePort
     $code = $LASTEXITCODE

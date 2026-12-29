@@ -194,6 +194,7 @@ Split licensing — details in [LICENSING.md](LICENSING.md):
   use and modify it freely for anything that is not commercial; selling it needs a
   separate licence
 - **QUILT** (`apps/quilt/`, `apps/common/daw/`): **PolyForm-Noncommercial-1.0.0** as well
+- **The synthesizer MORPH** (`apps/morph/`, `apps/common/wt/`): **PolyForm-Noncommercial-1.0.0** as well
 - Third-party trees keep their own licenses
 
 Applications that only use the public syscall ABI are not required to be GPL.

@@ -99,6 +99,9 @@ ArgonOS
                            WebSocket, wire format, HID reports (19 checks);
                            add `picture` to run the agent and check the screen
                            as well (`keep` leaves the emulator up)
+  argon morphtest          MORPH in QEMU: a picture of every page, its sound
+                           measured
+  argon morphcyd           MORPH32 on an emulated ESP32 without external memory
   argon miditest           a musical keyboard in QEMU: /dev/midi, then DX7,
                            SYNTH and GRAIN played through MIDIVIRT.SYS
   argon quilttest          QUILT in QEMU: files, sound, MIDI to a program, pages
@@ -820,6 +823,20 @@ switch ($Command.ToLowerInvariant()) {
         # A musical keyboard in the emulator, over MIDIVIRT.SYS.  Outside
         # `check` for the reason kvmtest is: it wants ports.
         Invoke-Ps1 (Join-Path $PSScriptRoot 'miditest.ps1') $Rest
+        exit $LASTEXITCODE
+    }
+
+    'morphtest' {
+        # MORPH in the emulator: every page photographed, its sound measured.
+        # Outside `check` for the reason kvmtest is: it wants ports.
+        Invoke-Ps1 (Join-Path $PSScriptRoot '..\apps\morph\check.ps1') $Rest
+        exit $LASTEXITCODE
+    }
+
+    'morphcyd' {
+        # MORPH32 on an emulated ESP32 without external memory: does it fit,
+        # and what is left.  Wants a tree set to esp32-cyd; see the script.
+        Invoke-Ps1 (Join-Path $PSScriptRoot '..\apps\morph\cyd.ps1') $Rest
         exit $LASTEXITCODE
     }
 

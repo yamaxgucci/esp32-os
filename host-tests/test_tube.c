@@ -29,6 +29,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "ag_amp.h"
 #include "ag_biq.h"
@@ -2497,8 +2498,46 @@ static void test_short_span_does_not_explode(void)
     free(tab);
 }
 
+/* What was in the memory before must not matter: a config on the stack, one that
+ * held another model, a table straight from malloc. */
+static void test_nothing_left_unset(void)
+{
+    static ag_amp_cfg_t a, b;
+    static float        t[64], h[64], g[64];
+    ag_ckt_t           *k = (ag_ckt_t *)malloc(sizeof(ag_ckt_t));
+    ag_tube_t           tb;
+    int                 m, i;
+
+    for (m = 0; m < AG_AMP_MODEL_N; m++) {
+        memset(&a, 0x00, sizeof a);
+        memset(&b, 0xC1, sizeof b); /* every float of it is -24.2 */
+        ag_amp_model(&a, m, TFS);
+        ag_amp_model(&b, m, TFS);
+        AG_CHECK(memcmp(&a, &b, sizeof a) == 0);
+    }
+    AG_CHECK(k != 0);
+    if (k != 0) {
+        for (i = 0; i < 64; i++) {
+            g[i] = 1.0f;
+        }
+        AG_CHECK_INT(ag_tube_bake_clipper(&tb, k, 10.0e3f, 0.35f, -50.0f, t, h, g,
+                                          64, -4.0f, 4.0f),
+                     0);
+        AG_CHECK_INT(tb.g_first, 63); /* no grid current anywhere */
+    }
+    for (i = 0; i < 64; i++) {
+        g[i] = 1.0f;
+    }
+    AG_CHECK_INT(ag_tube_bake_ts(&tb, 4.7e3f, 300.0e3f, 1.0e-9f, 0.05f, t, h, g,
+                                 64, -4.0f, 4.0f),
+                 0);
+    AG_CHECK_INT(tb.g_first, 63);
+    free(k);
+}
+
 void run_tube_tests(void)
 {
+    test_nothing_left_unset();
     test_spec_matches_bench();
     test_short_span_does_not_explode();
     test_curve_is_a_valve();

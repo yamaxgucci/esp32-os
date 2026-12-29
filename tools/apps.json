@@ -501,6 +501,79 @@
               "apps/common/pcm/ag_pcm.c", "apps/common/libc/libc_shim.c"]
     },
     {
+      "out": "MORPH.AXE",
+      "group": "core",
+      "arena": true,
+      "split_hot": true,
+      "hot_src": [
+        "wt_osc.c"
+      ],
+      "_note": "wavetable synthesizer for a 320x240 screen; the engine and its tests: apps/common/wt, host-tests/test_wt.c",
+      "icon": "apps/morph/morph.icon",
+      "include": [
+        "apps/common",
+        "apps/common/pcm",
+        "apps/common/libc",
+        "apps/common/wt",
+        "apps/musicgen",
+        "apps/morph"
+      ],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin",
+      "hot_cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin",
+      "src": [
+        "apps/morph/morph.c",
+        "apps/morph/morph_ui.c",
+        "apps/musicgen/mg_font.c",
+        "apps/common/wt/wt.c",
+        "apps/common/wt/wt_fx.c",
+        "apps/common/wt/wt_expr.c",
+        "apps/common/wt/wt_table.c",
+        "apps/common/wt/wt_factory.c",
+        "apps/common/wt/wt_preset.c",
+        "apps/common/wt/wt_math.c",
+        "apps/common/wt/wt_osc.c",
+        "apps/common/pcm/ag_pcm.c",
+        "apps/common/libc/libc_shim.c"
+      ]
+    },
+    {
+      "out": "MORPH32.AXE",
+      "group": "board",
+      "gcc": "xtensa-esp32-elf-gcc",
+      "arena": true,
+      "split_hot": true,
+      "hot_src": [
+        "wt_osc.c"
+      ],
+      "_note": "the same for a plain ESP32 without external memory (the CYD): shorter tables and lines, six voices, one side",
+      "icon": "apps/morph/morph.icon",
+      "include": [
+        "apps/common",
+        "apps/common/pcm",
+        "apps/common/libc",
+        "apps/common/wt",
+        "apps/musicgen",
+        "apps/morph"
+      ],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin -DWT_SMALL -DMG_SMALL",
+      "hot_cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin -DWT_SMALL -DMG_SMALL",
+      "src": [
+        "apps/morph/morph.c",
+        "apps/morph/morph_ui.c",
+        "apps/musicgen/mg_font.c",
+        "apps/common/wt/wt.c",
+        "apps/common/wt/wt_fx.c",
+        "apps/common/wt/wt_expr.c",
+        "apps/common/wt/wt_table.c",
+        "apps/common/wt/wt_factory.c",
+        "apps/common/wt/wt_preset.c",
+        "apps/common/wt/wt_math.c",
+        "apps/common/wt/wt_osc.c",
+        "apps/common/pcm/ag_pcm.c",
+        "apps/common/libc/libc_shim.c"
+      ]
+    },
+    {
       "out": "MUSICGEN.AXE", "group": "core", "arena": true, "split_hot": true,
       "hot_src": ["mg_synth.c", "mg_live_run.c"],
       "_note": "composes and plays music on a 320x240 screen; notes checked against the browser version by apps/common/musicgen/host/compare.mjs",

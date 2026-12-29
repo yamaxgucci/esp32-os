@@ -42,6 +42,7 @@ void run_cc_tests(void);
 void run_rv32_tests(void);
 void run_draw_tests(void);
 void run_dsp_tests(void);
+void run_wt_tests(void);
 void run_ckt_tests(void);
 void run_tube_tests(void);
 void run_nam_tests(void);
@@ -93,6 +94,7 @@ int main(void)
     run_rv32_tests();
     run_draw_tests();
     run_dsp_tests();
+    run_wt_tests();
     run_ckt_tests();
     run_tube_tests();
     run_nam_tests();

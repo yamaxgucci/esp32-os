@@ -24,6 +24,16 @@ void ag_amp_model(ag_amp_cfg_t *cfg, int model, float fs)
     if (model < 0 || model >= AG_AMP_MODEL_N) {
         model = AG_AMP_MODEL_JCM800;
     }
+    /*
+     * Everything first, and not field by field: `cfg` is usually on the caller's
+     * stack or still holds the model before.  top_db was set by one model only
+     * and interstage_db by two, so the others were built from whatever lay there.
+     * Zero is "off" for both.
+     */
+    {
+        static const ag_amp_cfg_t none;
+        *cfg = none;
+    }
     cfg->model = model;
     cfg->fs = fs > 0.0f ? fs : 22050.0f;
     /*
