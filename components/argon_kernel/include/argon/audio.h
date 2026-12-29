@@ -13,6 +13,8 @@ extern "C" {
 #endif
 
 ag_err_t ag_audio_init(void);
+/* How often one program came late to the mixer while the sound went on. */
+uint32_t ag_pcmmix_holes(void);
 ag_err_t ag_pcmmix_init(void); /* multi-open summing mixer → pcmvirt/pcm0/pcmnull */
 ag_err_t ag_pcmhw_init(void);  /* /dev/pcm0, when the port has an output */
 ag_err_t ag_pcmusb_init(void); /* /dev/pcmusb, while a USB sound card is in; only where the port has a USB host */

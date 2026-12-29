@@ -205,6 +205,7 @@ static void run(const char *name, int n, int sink, int ms)
     memset(&s_k, 0, sizeof s_k);
     s_k.cap = sink;
     s_alone = 0;
+    s_holes = 0;
     AG_CHECK_INT(ag_pcmmix_init(), AG_OK);
     s_now = 1000000; s_until = s_now + ms * 1000ll;
     const int64_t t0 = s_now;
@@ -221,7 +222,7 @@ static void run(const char *name, int n, int sink, int ms)
     while (s_cur >= 0) { pthread_cond_wait(&s_end, &s_m); }
     pthread_mutex_unlock(&s_m);
     for (int i = 0; i < n; i++) { pthread_join(s_t[i].th, NULL); }
-    printf("  %-34s sink %4d: out %5.1f%% of the time, dry %ld;", name, sink, (double)s_k.out * 1e8 / k_rate / (double)(s_now - t0), s_k.dry);
+    printf("  %-34s sink %4d: out %5.1f%% of the time, dry %ld, holes %u;", name, sink, (double)s_k.out * 1e8 / k_rate / (double)(s_now - t0), s_k.dry, (unsigned)ag_pcmmix_holes());
     for (int i = 0; i < n; i++) { printf("  %d: heard %5.1f%%, write %d ms, later by %d us from %d", i, 100.0 * (double)s_k.heard[i] / (double)s_p[i].wrote, (int)(s_p[i].longest / 1000), (int)s_p[i].late, (int)s_p[i].base); }
     printf("\n");
     int left = 0;
@@ -269,7 +270,7 @@ int main(void)
         s_sinkrate = 44100;
 
         /* one that cannot keep up (7 ms of work for 5.8 ms of sound) spoils its own sound and nobody else's */
-        s_p[0] = QUILT; s_p[1] = P(.piece = 256, .lead = 23, .work = 7000); run("music + a slow one", 2, c, 5000); whole(0, 1300); AG_CHECK(s_k.dry <= 2); AG_CHECK(s_k.out > (long)k_rate * 49 / 10); AG_CHECK(s_p[0].late < 12000); AG_CHECK(s_k.heard[1] > (long)k_rate * 39 / 10);
+        s_p[0] = QUILT; s_p[1] = P(.piece = 256, .lead = 23, .work = 7000); run("music + a slow one", 2, c, 5000); whole(0, 1300); AG_CHECK(ag_pcmmix_holes() > 20); /* its own, and told */ AG_CHECK(s_k.dry <= 2); AG_CHECK(s_k.out > (long)k_rate * 49 / 10); AG_CHECK(s_p[0].late < 12000); AG_CHECK(s_k.heard[1] > (long)k_rate * 39 / 10);
         s_p[0] = PCMPLAY; s_p[1] = P(.piece = 256, .lead = 23, .work = 7000); run("a player + a slow one", 2, c, 5000); whole(0, 4096); AG_CHECK(s_k.dry <= 2); AG_CHECK(s_k.out > (long)k_rate * 49 / 10); AG_CHECK(s_k.heard[1] > (long)k_rate * 39 / 10);
 
         /* the one that feeds the sink is kept from the processor in the middle of it: the other feeds */

@@ -63,6 +63,7 @@ typedef struct pcmmix_client {
     uint64_t       bytes_in;
     uint64_t       bytes_drop_overflow;
     uint32_t       overflow_events;
+    uint32_t       missed;   /* periods played without it since it wrote last */
     int64_t        wrote_us; /* last, to tell who is playing (pcmmix_gate.h) */
     int            leaving;  /* closed; what it wrote is still to be heard */
     uint32_t       gen;      /* which opening of this place it is */
@@ -450,6 +451,14 @@ static void client_free(pcmmix_client_t *c)
     c->leaving = 0;
 }
 
+/*
+ * Holes in ONE program's sound while the rest went on: the sink never ran dry,
+ * so its own count says nothing, and Maxim heard them (29 Dec 2026).  Not known
+ * for a hole until it writes again - it may simply have stopped.
+ */
+static volatile uint32_t s_holes;
+uint32_t ag_pcmmix_holes(void) { return s_holes; }
+
 static void mix_one_period(pcmmix_state_t *st)
 {
     const size_t fb = frame_bytes(&st->mix_fmt);
@@ -473,6 +482,7 @@ static void mix_one_period(pcmmix_state_t *st)
             continue;
         }
         got = ring_pop(c, tmp, period_bytes);
+        c->missed += got < period_bytes && !c->leaving;
         if (got < period_bytes) {
             if (got > 0u) {
                 memset(tmp + got, 0, period_bytes - got);
@@ -875,6 +885,10 @@ static int32_t mix_write_session(ag_device_t *dev, void *session,
             src += now;
             left -= now;
             c->bytes_in += (uint64_t)now;
+            if (c->missed != 0u && ag_port_us() - c->wrote_us < 300000) {
+                s_holes++; /* late, and not at rest */
+            }
+            c->missed = 0;
             c->wrote_us = ag_port_us();
         }
         mix_drain(dev, s_st, c, (uint32_t)bytes);

@@ -5906,6 +5906,8 @@ static void usb_sound(void)
                       "%u packets missed\n", (unsigned)a.frames,
                       (unsigned)a.dry, (unsigned)a.errors,
                       (unsigned)a.skipped);
+    ag_console_printf("  programs late to the mixer: %u\n",
+                      (unsigned)ag_pcmmix_holes());
     if (a.feedbacks != 0u) {
         ag_console_printf("  its clock: %u.%03u Hz (%u reports)\n",
                           (unsigned)(a.asked_mhz / 1000u),
