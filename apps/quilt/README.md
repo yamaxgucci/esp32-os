@@ -10,6 +10,7 @@ so: `docs/plans/daw.md`; the engine: `apps/common/daw/README.md`.
 | `ql_ui.c` | the screen and the fingers; knows nothing of the system |
 | `host/shot.c` | every page as a picture on a PC, words that do not fit, random touches |
 | `host/render.c`, `host/look.py` | an example into a WAV on a PC, and what is in it |
+| `host/video.c`, `host/video.sh` | the film of QUILT and MORPH, `assets/quilt-morph.mp4` |
 | `check.ps1`, `check.py` | `argon quilttest`: the program in QEMU |
 
 Threads: `qltsound` (system core, 5) owns the engine, `qltmate` (application

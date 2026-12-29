@@ -90,7 +90,8 @@ The program and its engine both, unlike MUSICGEN:
     host-tests/test_daw.c     its tests, a binary of their own
 
 What it is linked with stays as it was: `apps/common/pcm/`, `apps/common/libc/`
-and the letters of `apps/musicgen/mg_font.c` are Apache-2.0.  A built
+are Apache-2.0, the letters of `apps/musicgen/mg_font.c` are PT Sans under the
+SIL Open Font License.  A built
 `QUILT.AXE` may be used and passed on for noncommercial purposes only; the author
 sells it all the same, for the reason given under the amplifier.
 
