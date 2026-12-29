@@ -257,13 +257,16 @@ void ag_console_flush_input(void);
  * But a program that never sleeps would then keep the screen still and the keys
  * unread, the ones that stop it among them.  So whoever paints for longer than
  * AG_CON_PAINT_MS is put back above everybody: ag_console_paint_watch, from the
- * supervisor, on the core the console lives on.
+ * supervisor, on the core the console lives on.  And stays there for a while, or
+ * every key would wait as long again.  Two synthesizers leave a sixth of that
+ * core: a screen of 30 ms takes 250 then, and that is no reason to stop them.
  */
 #define AG_CON_PRIO       10u
 /* On a board with one core beside the programs: there it is the only place, and
  * one that never sleeps is ordinary. */
 #define AG_CON_PRIO_PAINT (ag_sysinfo()->app_core != 0 ? 3u : 5u)
-#define AG_CON_PAINT_MS   250
+#define AG_CON_PAINT_MS   1500
+#define AG_CON_PAINT_HIGH_MS 5000
 void ag_console_paint_watch(void);
 
 /*

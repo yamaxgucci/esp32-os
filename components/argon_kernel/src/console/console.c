@@ -444,12 +444,13 @@ static void sink_to_transport(void *ctx, const char *data, size_t len)
 
 /* Caller holds the lock. */
 static volatile int64_t s_paint_us; /* since when the console's task is low; 0 it is not */
+static volatile int64_t s_high_us;  /* until when it paints from above */
 static void painting(bool low) /* the console's task alone */
 {
-    if (low) {
+    if (low && ag_port_us() >= s_high_us) {
         s_paint_us = ag_port_us();
         ag_port_task_prio_set(NULL, AG_CON_PRIO_PAINT);
-    } else {
+    } else if (s_paint_us != 0) {
         ag_port_task_prio_set(NULL, AG_CON_PRIO);
         s_paint_us = 0;
     }
@@ -458,6 +459,7 @@ void ag_console_paint_watch(void)
 {
     const int64_t since = s_paint_us;
     if (s_task != NULL && since != 0 && ag_port_us() - since > AG_CON_PAINT_MS * 1000) {
+        s_high_us = ag_port_us() + AG_CON_PAINT_HIGH_MS * 1000ll;
         ag_port_task_prio_set(s_task, AG_CON_PRIO);
     }
 }
