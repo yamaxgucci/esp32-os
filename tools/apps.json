@@ -554,6 +554,26 @@
       ]
     },
     {
+      "out": "PIANO.AXE", "group": "core", "arena": true, "split_hot": true,
+      "hot_src": ["pno_hot.c"],
+      "_note": "a grand piano; the engine and its tests: apps/common/pno, host-tests/test_pno.c",
+      "icon": "apps/piano/piano.icon",
+      "include": ["apps/common", "apps/common/pcm", "apps/common/libc", "apps/common/wt", "apps/common/pno", "apps/musicgen", "apps/piano"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin",
+      "hot_cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin",
+      "src": ["apps/piano/piano.c", "apps/piano/piano_ui.c", "apps/piano/piano_data.c", "apps/musicgen/mg_font.c", "apps/common/pno/pno.c", "apps/common/pno/pno_hot.c", "apps/common/wt/wt_math.c", "apps/common/pcm/ag_pcm.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
+      "out": "PIANO32.AXE", "group": "board", "gcc": "xtensa-esp32-elf-gcc", "arena": true, "split_hot": true,
+      "hot_src": ["pno_hot.c"],
+      "_note": "the same for a plain ESP32 without external memory (the CYD): one side, a smaller instrument that stays in flash",
+      "icon": "apps/piano/piano.icon",
+      "include": ["apps/common", "apps/common/pcm", "apps/common/libc", "apps/common/wt", "apps/common/pno", "apps/musicgen", "apps/piano"],
+      "cflags": "-Os -ffunction-sections -fdata-sections -fno-builtin -DPNO_SMALL -DMG_SMALL",
+      "hot_cflags": "-O2 -ffunction-sections -fdata-sections -fno-builtin -DPNO_SMALL -DMG_SMALL",
+      "src": ["apps/piano/piano.c", "apps/piano/piano_ui.c", "apps/piano/piano_data.c", "apps/musicgen/mg_font.c", "apps/common/pno/pno.c", "apps/common/pno/pno_hot.c", "apps/common/wt/wt_math.c", "apps/common/pcm/ag_pcm.c", "apps/common/libc/libc_shim.c"]
+    },
+    {
       "out": "MUSICGEN.AXE", "group": "core", "arena": true, "split_hot": true,
       "hot_src": ["mg_synth.c", "mg_live_run.c"],
       "_note": "composes and plays music on a 320x240 screen; notes checked against the browser version by apps/common/musicgen/host/compare.mjs",

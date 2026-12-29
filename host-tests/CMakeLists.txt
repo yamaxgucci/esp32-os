@@ -574,6 +574,23 @@ if(NOT MSVC)
 endif()
 add_test(NAME wt_small_tests COMMAND wt_small_tests)
 
+# The piano, and the piano of a chip without external memory: one test, built
+# twice, each with its own instrument.
+file(GLOB ARGON_PNO "${ARGON_ROOT}/apps/common/pno/*.c")
+foreach(pno_which "pno_tests;piano.pno" "pno_small_tests;piano32.pno")
+    list(GET pno_which 0 pno_name)
+    list(GET pno_which 1 pno_file)
+    add_executable(${pno_name} test_pno.c ${ARGON_PNO} "${ARGON_ROOT}/apps/common/wt/wt_math.c")
+    target_compile_definitions(${pno_name} PRIVATE "PNO_FILE=\"${ARGON_ROOT}/apps/piano/${pno_file}\"")
+    target_include_directories(${pno_name} PRIVATE "${ARGON_ROOT}/apps/common/pno" "${ARGON_ROOT}/apps/common/wt")
+    target_compile_options(${pno_name} PRIVATE ${ARGON_WARNINGS} -O2)
+    if(NOT WIN32)
+        target_link_libraries(${pno_name} PRIVATE m)
+    endif()
+    add_test(NAME ${pno_name} COMMAND ${pno_name})
+endforeach()
+target_compile_definitions(pno_small_tests PRIVATE PNO_SMALL)
+
 # A USB MIDI keyboard's life in the port, on a scripted host library
 # (usb_stub/): the file that ships, #included.
 add_executable(usbmidi_tests

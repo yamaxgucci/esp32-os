@@ -1,0 +1,12 @@
+The synthesizer PIANO is under the PolyForm Noncommercial License
+1.0.0, not the Apache-2.0 that covers most of `apps/`.  The full text is in
+../../LICENSE.PolyForm-Noncommercial-1.0.0 and the exact list of files is in
+../../LICENSING.md.
+
+In short: use it for anything that is not commercial, including modifying it and
+sharing your changes.  Selling it, or selling something built on it, needs a
+separate licence from the copyright holder.
+
+The instrument (piano.pno, piano32.pno) is not covered by that: it is made from
+the Salamander Grand Piano V3 of Alexander Holm, Creative Commons Attribution
+3.0, http://creativecommons.org/licenses/by/3.0/ - see LICENSING.md.

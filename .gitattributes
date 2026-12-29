@@ -3,3 +3,4 @@
 *.bin binary
 *.axe binary
 *.sys binary
+*.pno binary
