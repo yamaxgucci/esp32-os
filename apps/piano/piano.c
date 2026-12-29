@@ -102,6 +102,8 @@ static void play(uint32_t e, int in) /* in: at which sample of the block */
 static uint16_t     s_stamp;       /* the place of the next message, if it was told */
 static uint16_t     s_place[RING]; /* of ring 1: the places that came with the notes */
 static ag_mixwait_t s_wait;
+#define LED_US 46000              /* ready while another program leads: notes that come early do not hear it, and there are fewer holes */
+static uint32_t     s_led;         /* when a note with a place came last, ms */
 static int32_t      s_late;        /* of this turn's notes the latest, in frames */
 static int within(uint32_t p, uint32_t at) { const int32_t d = (int32_t)(p - at); return d < 0 ? 0 : d * PNO_B / s_chunk; }
 #endif
@@ -124,6 +126,7 @@ static void take_at(int placed, uint32_t at)
         if (v >> 16 == EV_QUIET) s_wait.n = 0;
         if (stamp && placed) {
             p = ag_mixstamp_place(stamp, at);
+            s_led = ag_millis() | 1;
             if (ag_mixwait_put(&s_wait, p, end, s_rate, v)) { __sync_synchronize(); s_ring[k].rd++; continue; }
             if ((int32_t)(at - p) > s_late) s_late = (int32_t)(at - p);
             in = (int32_t)(p - end) < 0 ? within(p, at) : 0;
@@ -167,7 +170,7 @@ static void knobs(void)
 static void sound_turn(void)
 {
     static uint32_t looked, had, own; /* once in half a second: what had been sent, and how often somebody had nothing */
-    const int32_t   ahead = s_ahead * (int32_t)s_turn;
+    int32_t         ahead = s_ahead * (int32_t)s_turn;
     static int      mean, calm, rest = 60;
     static uint32_t give = ~0u, turns; /* what handing a turn over costs when nothing is waited for */
     const ag_time_t t = ag_micros();
@@ -175,6 +178,11 @@ static void sound_turn(void)
     const int placed = s_stock.on > 0 && ag_mixpos_next(&s_out, &at, &held);
     take_at(placed, at);
 #ifndef PNO_SMALL
+    /* and for twenty seconds after a hole: somebody else is at it */
+    static uint32_t broke, seen;
+    if (s_stock.holes != seen) { seen = s_stock.holes; broke = ag_millis() | 1; }
+    if (((s_led && ag_millis() - s_led < 3000) || (broke && ag_millis() - broke < 20000)) && ahead < LED_US) ahead = LED_US;
+    ahead = ag_pcm_stock_ahead(&s_stock, ahead);
     if (placed) ag_pcm_stock_yield(&s_out, &s_stock, held, s_late, ahead);
     s_late = 0;
 #endif
@@ -221,10 +229,10 @@ static void sound_turn(void)
     const int full = ag_pcm_stock_after(&s_out, &s_stock, ahead);
     if (full >= 0) { if (s_stock.left < s_low) s_low = s_stock.left; if (s_stock.left > s_high) s_high = s_stock.left; }
     if ((full >= 0 ? full : sent > give + s_turn / 2) && ag_micros() > s_out.next_due) s_out.next_due = ag_micros();
-    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); if (known) s_stock.owe = ahead; return; } /* lost already: not run after */
+    if (behind > ahead + 2 * (int32_t)s_turn) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); if (known) s_stock.owe = ahead; return; } /* lost already: not run after */
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
-    if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
+    if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)ahead + 4 * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
     ag_pcm_stock_pace(&s_out, &s_stock, ahead, behind != 0);
 }
 static void sound_thread(void *arg)
@@ -241,6 +249,12 @@ static void midi(const uint8_t *m)
 {
     const int a = m[1] & 127, b = m[2] & 127;
     if (m[0] == AG_MIXPOS_STATUS) { STAMP(ag_mixstamp(m)); return; }
+    if (m[0] == AG_MIXPOS_HELLO) { /* whoever sends such notes asks first */
+#ifndef PNO_SMALL
+        if (s_stock.on > 0) ag_mixpos_answer(m);
+#endif
+        return;
+    }
     switch (m[0] & 0xF0) {
     case 0x80: case 0x90: {
         const int on = (m[0] & 0xF0) == 0x90 && b;

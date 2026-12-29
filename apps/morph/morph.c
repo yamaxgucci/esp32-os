@@ -125,6 +125,8 @@ static void play(uint32_t e)
 static uint16_t     s_stamp;       /* the place of the next message, if it was told */
 static uint16_t     s_place[RING]; /* of ring 1: the places that came with the notes */
 static ag_mixwait_t s_wait;
+#define LED_US 46000              /* ready while another program leads: notes that come early do not hear it, and there are fewer holes */
+static uint32_t     s_led;         /* when a note with a place came last, ms */
 static int32_t      s_late;        /* of this turn's notes the latest, in frames */
 #define SAID 200
 static struct { uint32_t at; int32_t late; uint8_t key; } s_said[SAID]; /* the first notes that had a place: for log= */
@@ -158,6 +160,7 @@ static void take_at(int placed, uint32_t at)
         if (v >> 16 == EV_QUIET) s_wait.n = 0;
         if (stamp && placed) {
             p = ag_mixstamp_place(stamp, at);
+            s_led = ag_millis() | 1;
             if (ag_mixwait_put(&s_wait, p, at + WT_B, s_rate, v)) continue;
             said(v, at, p);
             if ((int32_t)(at - p) > s_late) s_late = (int32_t)(at - p);
@@ -208,7 +211,7 @@ static volatile uint32_t s_low = ~0u, s_high; /* frames the mixer held of ours, 
  * that is being spent and it is still getting later, and come back by one. */
 static void sound_turn(void)
 {
-    const int32_t   ahead = s_ahead * (int32_t)s_turn;
+    int32_t         ahead = s_ahead * (int32_t)s_turn;
     static int      calm, mean, turns;
     static int      since = 9999, hold = 100; /* turns since the saws came back, and how long they are to wait */
     static int32_t  owed;           /* how late it was when that was last looked at */
@@ -221,6 +224,8 @@ static void sound_turn(void)
     uint32_t  at = 0, held = 0;
     const int placed = s_stock.on > 0 && ag_mixpos_next(&s_out, &at, &held);
     for (int i = 0; i < CHUNK; i += WT_B) { take_at(placed, at + (uint32_t)i); wt_render(s_s, s_pcm + 2 * i, WT_B); }
+    if (s_led && ag_millis() - s_led < 3000 && ahead < LED_US) ahead = LED_US;
+    ahead = ag_pcm_stock_ahead(&s_stock, ahead);
     if (placed) ag_pcm_stock_yield(&s_out, &s_stock, held, s_late, ahead);
     s_late = 0;
 #endif
@@ -272,10 +277,10 @@ static void sound_turn(void)
     /* All that was kept ready is spent and more: this sound is broken already.
      * The core is shared with the thread that feeds the screen, so it is let
      * in, and what is lost is not run after. */
-    if (behind > (int32_t)((uint32_t)(s_ahead + 2) * s_turn)) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); if (known) s_stock.owe = ahead; return; }
+    if (behind > ahead + 2 * (int32_t)s_turn) { ag_delay(behind > 60000 ? 30 : (uint32_t)behind / 2000); s_out.next_due = ag_micros(); if (known) s_stock.owe = ahead; return; }
     const ag_time_t due = s_out.next_due;
     ag_pcm_pace_wait(&s_out);
-    if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)(s_ahead + 4) * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
+    if (s_out.next_due > due + s_out.chunk_us && s_out.next_due < due + (ag_time_t)ahead + 4 * s_out.chunk_us) s_out.next_due = due + s_out.chunk_us;
     ag_pcm_stock_pace(&s_out, &s_stock, ahead, behind != 0);
 }
 static volatile uint32_t s_left[2]; /* of the stacks: never used */
@@ -295,6 +300,12 @@ static void midi(const uint8_t *m)
 {
     const int a = m[1] & 127, b = m[2] & 127;
     if (m[0] == AG_MIXPOS_STATUS) { STAMP(ag_mixstamp(m)); return; }
+    if (m[0] == AG_MIXPOS_HELLO) { /* whoever sends such notes asks first */
+#ifndef WT_SMALL
+        if (s_stock.on > 0) ag_mixpos_answer(m);
+#endif
+        return;
+    }
     switch (m[0] & 0xF0) {
     case 0x80: case 0x90: {
         const int on = (m[0] & 0xF0) == 0x90 && b;

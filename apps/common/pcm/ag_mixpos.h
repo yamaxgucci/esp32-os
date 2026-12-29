@@ -16,6 +16,15 @@
  *
  * Both in one write, so that nothing comes between.  Only to programs.
  *
+ * A program that knows nothing of it plays such a note at once, and so early.
+ * It is asked, then: whoever sends the notes says who it is, and whoever holds
+ * notes for their places answers the same way, to that program alone:
+ *
+ *     0xAE  hi  lo      14 bits of the process that speaks
+ *
+ * No answer: the notes are sent at their time, as they always were.
+ *
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
 #ifndef AG_MIXPOS_H
@@ -24,6 +33,10 @@
 #include "ag_pcm.h"
 
 #define AG_MIXPOS_STATUS 0xAFu
+#define AG_MIXPOS_HELLO  0xAEu
+#ifndef AG_IOC_MIDIOUT_TO /* argon/midiout.h, which not every branch has yet */
+#define AG_IOC_MIDIOUT_TO AG_IOC(AG_DEV_INPUT, 17)
+#endif
 
 /* The place of the next frame written; 0: this output does not say.
  * `held`: frames of ours in the ring. */
@@ -52,6 +65,23 @@ static inline uint32_t ag_mixpos_get(const uint8_t *e, uint32_t near)
 {
     const uint32_t low = (uint32_t)(e[1] & 127u) << 9 | (uint32_t)(e[2] & 127u) << 2;
     return near + (uint32_t)(int32_t)(int16_t)(uint16_t)(low - near);
+}
+
+/* "I send places; do you hear them?"  Into a cord that points where the notes go. */
+static inline void ag_mixpos_ask(ag_handle_t cord)
+{
+    const uint32_t me = (uint32_t)ag_getpid();
+    const uint8_t  e[4] = { AG_MIXPOS_HELLO, (uint8_t)(me >> 7 & 127u), (uint8_t)(me & 127u), 0 };
+    (void)ag_dev_write(cord, e, 4);
+}
+/* The answer to it, from who has read `m` out of /dev/midi and holds notes. */
+static inline void ag_mixpos_answer(const uint8_t *m)
+{
+    uint32_t          to = (uint32_t)(m[1] & 127u) << 7 | (m[2] & 127u);
+    const ag_handle_t h = ag_dev_open("/dev/midiout");
+    if (h < 0) return;
+    if (ag_dev_ioctl(h, AG_IOC_MIDIOUT_TO, &to, sizeof to) >= 0) ag_mixpos_ask(h);
+    (void)ag_dev_close(h);
 }
 
 #endif /* AG_MIXPOS_H */

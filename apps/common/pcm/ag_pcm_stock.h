@@ -29,6 +29,7 @@ typedef struct {
     uint32_t holes, wants;  /* silences put in for us; how often anybody had nothing, ourselves too */
     uint32_t least, turns;  /* the least it held, in this look of 32 turns */
     int32_t  owe;           /* us to be made anew; below nought: too much is ready */
+    int32_t  ahead;         /* us that are to be ready now, see ag_pcm_stock_ahead */
     int8_t   on;            /* 0 not looked yet, 1 it is the mixer, -1 it is not */
 } ag_pcm_stock_t;
 
@@ -81,6 +82,14 @@ static inline int ag_pcm_stock_after(ag_pcm_t *o, ag_pcm_stock_t *s, int32_t ahe
         s->least = ~0u;
     }
     return full;
+}
+
+/* So much is to be ready from now on.  More than before is made anew; of less
+ * the rest runs out by itself. */
+static inline int32_t ag_pcm_stock_ahead(ag_pcm_stock_t *s, int32_t us)
+{
+    if (s->ahead != 0 && us > s->ahead) s->owe = (s->owe > 0 ? s->owe : 0) + us - s->ahead;
+    return s->ahead = us;
 }
 
 /* A note came `late` frames after its place: whoever sent it keeps less ready

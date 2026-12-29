@@ -15,6 +15,13 @@ typedef struct { uint64_t bytes_sent; uint32_t eagain_events, ring_used, ring_ca
 typedef struct { int fd; char path[32]; uint32_t rate, chunk_us; uint8_t channels, sink; ag_time_t next_due; } ag_pcm_t;
 enum { AG_PCM_SINK_DEV = 0, AG_OK = 0, AG_IOC_AUDIO_GETSTATS = 1 };
 static ag_audio_stats_t g_st;
+typedef int ag_handle_t;
+enum { AG_DEV_INPUT = 1 };
+#define AG_IOC(a, b) ((a) << 8 | (b))
+static int ag_getpid(void) { return 5; }
+static int ag_dev_write(int h, const void *p, size_t n) { (void)h; (void)p; return (int)n; }
+static int ag_dev_open(const char *p) { (void)p; return 3; }
+static int ag_dev_close(int h) { (void)h; return 0; }
 static int ag_dev_ioctl(int fd, int cmd, void *arg, size_t n) { (void)fd; (void)cmd; memcpy(arg, &g_st, n); return AG_OK; }
 #include "../apps/common/pcm/ag_pcm_stock.h"
 #include "../apps/common/pcm/ag_mixwait.h"
@@ -24,6 +31,7 @@ static int checks, failed;
 
 enum { RATE = 22050, CHUNK = 192, PERIOD = 256, FB = 4 };
 static const int32_t TURN = CHUNK * 1000000 / RATE, AHEAD = 3 * (CHUNK * 1000000 / RATE);
+static int32_t        ahead_us;
 static ag_pcm_t       o;
 static ag_pcm_stock_t s;
 static int64_t        now, played; /* us; when the mixer takes next */
@@ -45,16 +53,16 @@ static void turn(void)
     const int late = now > o.next_due + TURN;
     (void)ag_pcm_stock_before(&o, &s);
     g_st.ring_used += CHUNK * FB;
-    (void)ag_pcm_stock_after(&o, &s, AHEAD);
+    (void)ag_pcm_stock_after(&o, &s, ahead_us);
     o.next_due += TURN;
-    ag_pcm_stock_pace(&o, &s, AHEAD, late);
+    ag_pcm_stock_pace(&o, &s, ahead_us, late);
 }
 static void begin(const char *path, uint32_t ready)
 {
     memset(&s, 0, sizeof s); memset(&g_st, 0, sizeof g_st); memset(&o, 0, sizeof o);
     strcpy(o.path, path); o.fd = 1; o.rate = RATE; o.chunk_us = (uint32_t)TURN; o.channels = 2;
     g_st.ring_cap = 16384; g_st.ring_used = ready * FB;
-    now = 0; played = 1000;
+    now = 0; played = 1000; ahead_us = ag_pcm_stock_ahead(&s, AHEAD);
 }
 static uint32_t holes(int turns) { const uint32_t h = s.holes; for (int i = 0; i < turns; i++) turn(); return s.holes - h; }
 
@@ -95,6 +103,15 @@ int main(void)
     s.owe = 0; ag_pcm_stock_yield(&o, &s, 700, 2000, AHEAD); CHECK(s.owe < 0 && s.owe >= 26000 - 32000);
     s.owe = 0; ag_pcm_stock_yield(&o, &s, 300, 2000, AHEAD); CHECK(s.owe == 0);
     s.owe = 0; ag_pcm_stock_yield(&o, &s, 1500, -5, AHEAD); CHECK(s.owe == 0);
+
+    /* another leads: more is kept ready, and then less again, both without a hole */
+    begin("/dev/pcmmix", 3 * CHUNK);
+    (void)holes(100);
+    const uint32_t low = g_st.ring_used / FB;
+    ahead_us = ag_pcm_stock_ahead(&s, 46000);
+    CHECK(holes(400) == 0 && g_st.ring_used / FB > low + 200 && s.least > 700);
+    ahead_us = ag_pcm_stock_ahead(&s, AHEAD);
+    CHECK(holes(800) == 0 && g_st.ring_used / FB < 4 * CHUNK + PERIOD);
 
     /* another output tells of no queue: not known, and the time is left alone */
     static const char *const other[] = { "/dev/pcm0", "/dev/pcmusb", "/dev/pcmnull", "x", "" };
