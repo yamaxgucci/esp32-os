@@ -47,7 +47,7 @@ AG_APP_SIZED("MORPH", "1.0", "argon", 0, 8 * 1024, 4 * 1024);
 #define MATE_STACK 3072
 #define SOUND_STACK 4096
 #else
-AG_APP_SIZED("MORPH", "1.0", "argon", 0, 16 * 1024, 3 * 1024 * 1024);
+AG_APP_SIZED("MORPH", "1.0", "argon", 0, 8 * 1024, 3 * 1024 * 1024); /* the work has a thread of its own, see apart() */
 #define BAND 16
 #define AHEAD_MS 23
 #define RATE 44100
@@ -228,16 +228,15 @@ static void midi(const uint8_t *m)
     default: break;
     }
 }
-static void midi_thread(void *arg)
+static int midi_take(void) /* 0: there was nothing */
 {
-    uint8_t b[64]; /* four bytes a message, the last of no use */
-    (void)arg;
-    while (s_run) {
-        const int32_t n = ag_dev_read(s_midi, b, sizeof b);
-        for (int32_t i = 0; i + 3 < n; i += 4) if (b[i] & 0x80) midi(b + i);
-        if (n <= 0) ag_delay(2);
-    }
+    uint8_t       b[64]; /* four bytes a message, the last of no use */
+    const int32_t n = ag_dev_read(s_midi, b, sizeof b);
+    for (int32_t i = 0; i + 3 < n; i += 4) if (b[i] & 0x80) midi(b + i);
+    return n > 0;
 }
+static void midi_thread(void *arg) { (void)arg; while (s_run) if (!midi_take()) ag_delay(2); }
+static volatile int s_apart, s_hear, s_hearing; /* the first thread reads the MIDI: it is asked to, it is at it */
 
 /* ---- files --------------------------------------------------------------- */
 
@@ -858,14 +857,15 @@ static int program(int argc, char **argv)
     s_want = ag_sem_create(0, 1);
 #endif
     s_maker = 1;
-    if (s_want) maker = ag_thread_create(maker_thread, NULL, "mormake", 6 * 1024, 3, AG_THREAD_APP_CORE);
+    if (s_want) maker = ag_thread_create(maker_thread, NULL, "mormake", 6 * 1024, 2, AG_THREAD_APP_CORE);
     s_maker = maker != 0;
     s_s->rest = rest;
     if (mate) wt_pair(s_s, wake, NULL);
     s_live = 1;
     th = ag_thread_create(sound_thread, NULL, "morsound", SOUND_STACK, 5, AG_THREAD_SYS_CORE);
     if (!th) { s_live = 0; ag_printf("morph: no memory for the sound thread\n"); code = 1; goto stop; }
-    if (s_midi >= 0) wire = ag_thread_create(midi_thread, NULL, "mormidi", 3 * 1024, 5, AG_THREAD_APP_CORE);
+    if (s_midi >= 0 && s_apart) s_hear = 1;
+    else if (s_midi >= 0) wire = ag_thread_create(midi_thread, NULL, "mormidi", 3 * 1024, 5, AG_THREAD_APP_CORE);
     ag_printf("morph: sound to %s, %u ms ahead, %s\n", s_out.path, (unsigned)((uint32_t)s_ahead * s_turn / 1000), mate ? "two cores" : "one core");
 
     const uint32_t t0 = ag_millis();
@@ -922,6 +922,9 @@ stop:
     s_mate = 0; /* only now: the sound waits for what its helper has begun */
     if (mate) (void)ag_thread_join(mate, 1000);
     if (wire) (void)ag_thread_join(wire, 1000);
+    s_hear = 0;
+    __sync_synchronize();
+    while (s_hearing) ag_delay(1);
     if (s_midi >= 0) (void)ag_dev_close(s_midi);
     ag_pcm_close(&s_out);
     if (s_ui->en != en && lang < 0) (void)ag_setting_set("english", s_ui->en ? "1" : "0");
@@ -939,9 +942,37 @@ free_all:
 #endif
     return code;
 }
+#ifndef WT_SMALL
+/* All but the sound, on a thread of its own below it.  Beside it, or above, for
+ * who has done little is lifted (budget.h), a page drawn on coming to the front
+ * was 30 ms of the core without a pause, and another program's sound is made
+ * there (found by QUILT, 29 December 2026).  A process has four threads and no
+ * more, so the first one reads the MIDI meanwhile. */
+static struct { int argc, code; char **argv; volatile int over; } s_main;
+static void main_thread(void *arg) { (void)arg; s_main.code = program(s_main.argc, s_main.argv); __sync_synchronize(); s_main.over = 1; }
+static int apart(int argc, char **argv)
+{
+    s_main.argc = argc; s_main.argv = argv;
+    s_apart = 1;
+    const ag_thread_t t = ag_thread_create(main_thread, NULL, "mormain", 16 * 1024, 3, AG_THREAD_APP_CORE);
+    if (!t) { s_apart = 0; return program(argc, argv); }
+    while (!s_main.over) {
+        s_hearing = 1;
+        __sync_synchronize();
+        const int some = s_hear && midi_take();
+        __sync_synchronize();
+        s_hearing = 0;
+        if (!some) ag_delay(s_hear ? 2 : 20);
+    }
+    (void)ag_thread_join(t, 1000);
+    return s_main.code;
+}
+#else
+#define apart program /* one program at a time there, and no memory for a second stack */
+#endif
 int ag_main(int argc, char **argv)
 {
-    const int code = program(argc, argv);
+    const int code = apart(argc, argv);
     if (s_ejected) (void)ag_media(1);
     return code;
 }
