@@ -2,7 +2,7 @@
  * PIANO - the screen: 320x240, for fingers (five at once), a mouse, or keys.
  *
  * Knows neither the system nor the engine: it is told what sounds, and tells
- * what is played and how the five knobs stand.  What has changed is painted
+ * what is played and how the knobs stand.  What has changed is painted
  * again, a rectangle at a time, a band at a time.
  *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
@@ -17,13 +17,14 @@
 #define PUI_FINGERS 5
 
 typedef struct { int16_t x, y, w, h; } pui_rect;
-enum { PK_VOLUME, PK_TOUCH, PK_TONE, PK_STRINGS, PK_ROOM, PK_N };
+enum { PK_VOLUME, PK_TOUCH, PK_TONE, PK_STRINGS, PK_ROOM, PK_PAD, PK_FILTER, PK_ATTACK, PK_RELEASE, PK_N };
+#define PK_PIANO PK_PAD                        /* so many are the piano's, the rest are the pad's: the second page */
 
 typedef struct pui {
     void    (*note)(void *, int key, int vel); /* 0: let go */
     void    (*pedal)(void *, int down);
     void     *arg;
-    int       en, knob[PK_N], knobs;           /* 0..100; knobs: how many there are to turn */
+    int       en, knob[PK_N], knobs, page;     /* 0..100; knobs: how many of the piano's there are to turn; page: 0 its own, 1 the pad's */
     int       demo, quit;                      /* asked for by the buttons */
     int       foot;                            /* the pedal of the screen */
     /* told by the owner */

@@ -1,9 +1,9 @@
 /*
  * The piano on a computer: a list of what is played, into a WAV of 44100 Hz.
- *   play INSTRUMENT.PNO OUT.WAV [gain least single answer room] < list
+ *   play INSTRUMENT.PNO OUT.WAV [gain least single answer room pad filter attack release] < list
  * A line is a time in ms and `on KEY VEL`, `off KEY`, `pedal 0..127` or `end`.
  * It says how much sounded at once.  gcc -O2 -Iapps/common/pno -Iapps/common/wt -Iapps/piano
- *   tools/pno/play.c apps/common/pno/pno.c apps/common/pno/pno_hot.c apps/common/wt/wt_math.c
+ *   tools/pno/play.c apps/common/pno/pno.c apps/common/pno/pno_hot.c apps/common/pno/pno_pad.c apps/common/wt/wt_math.c
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include <stdio.h>
@@ -43,6 +43,11 @@ int main(int argc, char **argv)
     if (argc > 5) p.single = atoi(argv[5]);
     if (argc > 6) p.answer = (float)atof(argv[6]);
     if (argc > 7) p.room = (float)atof(argv[7]);
+    static pno_pad pad;
+    if (argc > 8) { pno_pad_init(&pad); p.pad = &pad; pad.level = (float)atof(argv[8]); }
+    if (argc > 9) pad.cut = (float)atof(argv[9]);
+    if (argc > 10) pad.attack = (float)atof(argv[10]);
+    if (argc > 11) pad.release = (float)atof(argv[11]);
     f = fopen(argv[2], "wb");
     uint32_t h[11] = { 0x46464952, 0, 0x45564157, 0x20746D66, 16, 0x00020001, 44100, 176400, 0x00100004, 0x61746164, 0 };
     fwrite(h, 1, 44, f);

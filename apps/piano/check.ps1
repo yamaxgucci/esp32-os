@@ -43,7 +43,7 @@ try {
     $work = Join-Path $root 'build\piano'
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }
     New-Item -ItemType Directory -Force "$work\h" | Out-Null
-    & gcc -O2 -Iapps/common/pno -Iapps/common/wt -Iapps/piano tools/pno/play.c apps/common/pno/pno.c apps/common/pno/pno_hot.c apps/common/wt/wt_math.c -o "$work\play.exe"
+    & gcc -O2 -Iapps/common/pno -Iapps/common/wt -Iapps/piano tools/pno/play.c apps/common/pno/pno.c apps/common/pno/pno_hot.c apps/common/pno/pno_pad.c apps/common/wt/wt_math.c -o "$work\play.exe"
     if ($LASTEXITCODE -ne 0) { throw 'no host compiler' }
     $env:PIECE = "$Sec"
     & "$work\play.exe" apps\piano\piano.pno build\piano-host.wav 0.539 1e-4 0 1 0.25

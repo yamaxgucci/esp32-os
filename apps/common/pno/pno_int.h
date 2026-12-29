@@ -29,4 +29,8 @@ void  pno_room(pno_hall *h, float (*restrict io)[PNO_CH], float much, float *res
 /* pno.c */
 void  pno_read(pno *p, pno_hit *h); /* begins to read its recordings */
 
+void pno_pad_on(pno_pad *q, int key, float vel);
+void pno_pad_off(pno_pad *q, int key);
+void pno_pad_quiet(pno_pad *q);
+void pno_pad_mix(pno_pad *q, float (*restrict out)[PNO_CH]);
 #endif

@@ -235,6 +235,59 @@ static void again(void) /* a key struck again and again costs no more than once 
     printf("  C5 let go of: %.0f dB, and with C4 held %.0f\n", shut, open);
     CHECK(open > shut + 6 && open < -30);
 }
+/* the pad under it */
+static pno_pad pad;
+static double high(double *all) /* of what is above 2 kHz, dB against all of it */
+{
+    static float x[PNO_B * 40];
+    for (int i = 0; i < 40; i++) { float o[PNO_B][PNO_CH]; pno_block(p, o); for (int k = 0; k < PNO_B; k++) x[i * PNO_B + k] = o[k][0]; }
+    double a = 0, h = 0, l1 = 0, l2 = 0;
+    for (int i = 0; i < PNO_B * 40; i++) { l1 += (x[i] - l1) * .43; l2 += (l1 - l2) * .43; a += x[i] * x[i]; h += (x[i] - l2) * (x[i] - l2); }
+    if (all) *all = 10 * log10(a / (PNO_B * 40) + 1e-20);
+    return 10 * log10(h / (a + 1e-20) + 1e-12);
+}
+static void padded(void)
+{
+    static float a[60][PNO_B][PNO_CH], b[60][PNO_B][PNO_CH];
+    /* turned off it changes nothing, to the bit */
+    for (int how = 0; how < 2; how++) {
+        fresh();
+        if (how) { pno_pad_init(&pad); p->pad = &pad; }
+        pno_pedal(p, 1); pno_on(p, 40, 90, 0); pno_on(p, 64, 90, 7);
+        for (int i = 0; i < 60; i++) pno_block(p, how ? b[i] : a[i]);
+    }
+    CHECK(memcmp(a, b, sizeof a) == 0);
+    /* it rises in the time it was told, stays, and goes in the time it was told */
+    double x[5];
+    for (int slow = 0; slow < 2; slow++) {
+        fresh(); pno_pad_init(&pad); p->pad = &pad;
+        pad.level = .5f; pad.at_level = .5f; pad.attack = slow ? 1.f : .05f; pad.release = slow ? 1.f : .1f;
+        pno_on(p, 57, 100, 0);
+        for (int i = 0; i < PNO_HITS; i++) p->hit[i].on = 0; /* the piano itself is not heard */
+        (void)run(12); x[0] = run(4); (void)run(100); x[1] = run(8); (void)run(200); x[2] = run(8);
+        pno_off(p, 57); (void)run(20); x[3] = run(4); (void)run(140); x[4] = run(8);
+        const double beat = PNO_CH == 1 ? 11 : 2.5; /* two strings into one speaker */
+        CHECK(fabs(x[1] - x[2]) < beat || slow); CHECK(x[2] > -35); CHECK(x[4] < -150); CHECK(pad.sounds == 0);
+        if (slow) CHECK(x[0] < x[2] - 20 && x[3] > x[2] - 8); else CHECK(fabs(x[0] - x[2]) < beat + .5 && x[3] < x[2] - 40);
+    }
+    /* the filter, and how loud it is over the keys; nothing folds back at the top */
+    for (int key = 33; key <= 93; key += 12) {
+        double h[3], l[3];
+        for (int c = 0; c < 3; c++) {
+            fresh(); pno_pad_init(&pad); p->pad = &pad;
+            pad.level = pad.at_level = .5f; pad.attack = .01f; pad.cut = pad.at_cut = (float)c * .5f;
+            pno_on(p, key, 100, 0);
+            for (int i = 0; i < PNO_HITS; i++) p->hit[i].on = 0;
+            (void)run(20); h[c] = high(&l[c]);
+        }
+        CHECK(h[0] < h[1] && h[1] < h[2] + .5); CHECK(l[2] > -30 && l[2] < -8);
+        printf("  pad %d: %.0f %.0f %.0f dB, above 2 kHz %.0f %.0f %.0f\n", key, l[0], l[1], l[2], h[0], h[1], h[2]);
+    }
+    /* the pedal holds it, all let go is quiet */
+    fresh(); pno_pad_init(&pad); p->pad = &pad; pad.level = .5f; pad.release = .1f; pad.attack = .01f;
+    pno_pedal(p, 1); pno_on(p, 60, 100, 0); (void)run(30); pno_off(p, 60); (void)run(60); CHECK(pad.sounds == 1);
+    pno_quiet(p); (void)run(60); CHECK(pad.sounds == 0);
+}
 static void shaken(void)
 {
     static int16_t pcm[PNO_B * 4];
@@ -242,6 +295,7 @@ static void shaken(void)
     srand(5);
     for (int how = 0; how < 3; how++) {
         fresh();
+        pno_pad_init(&pad); p->pad = &pad;
         p->least = how ? 1e-4f : 0; p->room = .5f; p->gain = .8f;
         for (int i = 0; i < 1500; i++) {
             const int n = how == 2 ? rand() % 6 : rand() % 3;
@@ -249,7 +303,7 @@ static void shaken(void)
             case 0: case 1: case 2: case 3: pno_on(p, 15 + rand() % 100, (float)(rand() % 140), rand() % 250); break;
             case 4: case 5: pno_off(p, 15 + rand() % 100); break;
             case 6: pno_pedal(p, (float)(rand() % 5) * .3f - .1f); break;
-            default: p->single = rand() % 2; p->bright = (float)(rand() % 21 - 10) * .1f; if (rand() % 40 == 0) pno_quiet(p);
+            default: p->single = rand() % 2; pad.level = (float)(rand() % 6) * .1f; pad.cut = (float)(rand() % 11) * .1f; pad.attack = (float)(rand() % 5) * .2f; pad.release = (float)(rand() % 5) * .3f; p->bright = (float)(rand() % 21 - 10) * .1f; if (rand() % 40 == 0) pno_quiet(p);
             }
             pno_render(p, pcm, i % 3 != 0);
             CHECK(whole());
@@ -273,7 +327,7 @@ int main(int argc, char **argv)
     fclose(f);
     p = malloc(sizeof *p); t = malloc(sizeof *t * TONES + GUARD); m = malloc(sizeof *m * MODES + GUARD); c = malloc(sizeof *c * MODES + GUARD); hall = malloc(sizeof *hall);
     printf("  engine %u B, instrument %u KB\n", (unsigned)sizeof *p, bytes / 1024);
-    instrument(); exact(); seams(); steps(); pedal(); opened(); again(); shaken();
+    instrument(); exact(); seams(); steps(); pedal(); opened(); again(); padded(); shaken();
     printf("pno: %d checks, %d failed\n", checks, wrong);
     return wrong != 0;
 }

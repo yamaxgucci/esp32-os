@@ -60,6 +60,28 @@ typedef struct {
 #define PNO_HALL 4096           /* samples a line, a power of two */
 typedef struct { int16_t line[PNO_LINES][PNO_HALL], pre[4][512]; float low[PNO_LINES]; uint32_t at; } pno_hall;
 
+/* ---- a pad under it: see pno_pad.c ---- */
+#ifdef PNO_SMALL
+#define PNO_PADS 4
+#define PNO_PAD_BITS 8
+#define PNO_PAD_L 5
+#else
+#define PNO_PADS 8
+#define PNO_PAD_BITS 9
+#define PNO_PAD_L 6
+#endif
+#define PNO_PAD_T (1 << PNO_PAD_BITS)
+typedef struct { uint8_t key, held, tab; float x, vel, step, slow; uint32_t ph[2]; } pno_padv; /* x: how far it has risen, 0..1 */
+typedef struct {
+    float    level, cut;        /* 0 off; 0..1: 120 Hz .. 8 kHz */
+    float    attack, release;   /* seconds */
+    float    lift, at_level, at_cut, a[PNO_CH], b[PNO_CH];
+    int      sounds, rest;
+    pno_padv v[PNO_PADS];
+    int16_t  t[PNO_PAD_L][PNO_PAD_T];
+} pno_pad;
+void pno_pad_init(pno_pad *q);
+
 /* ---- what sounds ---- */
 /* A mode in two halves: what changes every block, and what is only read.  In
  * memory outside the chip the second half is then never written back. */
@@ -102,6 +124,7 @@ typedef struct {
     float    answer;            /* how much they do: 1 as it is, 0 not at all */
     int      strings;           /* asked in a block, at most */
     pno_hall *hall;             /* the room, or none */
+    pno_pad  *pad;              /* or none; set after pno_init */
     int      single;            /* set by the caller when time is short: a blow is one recording, not two */
     float    least;             /* the same: tones below this part of the loudest are let go of */
     uint32_t seed;

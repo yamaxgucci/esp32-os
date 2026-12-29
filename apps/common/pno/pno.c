@@ -119,10 +119,11 @@ static void rest(pno *p, int key) /* the damper of a key is where it should be *
         for (int j = 0; j < p->t[i].n; j++) { m[j].cr *= g; m[j].ci *= g; }
     }
 }
-void pno_off(pno *p, int key) { if (key >= 21 && key <= 108) { p->held[key - 21] = 0; rest(p, key); } }
+void pno_off(pno *p, int key) { if (key >= 21 && key <= 108) { p->held[key - 21] = 0; rest(p, key); if (p->pad) pno_pad_off(p->pad, key); } }
 void pno_pedal(pno *p, float lift)
 {
     p->lift = wt_clamp(lift, 0, 1);
+    if (p->pad) p->pad->lift = p->lift;
     /* all of them: a string that was not struck is asked by its damper too, whether it answers */
     float d[88];
     for (int k = 0; k < 88; k++) {
@@ -139,6 +140,7 @@ void pno_pedal(pno *p, float lift)
 void pno_quiet(pno *p)
 {
     p->lift = 0;
+    if (p->pad) pno_pad_quiet(p->pad);
     for (int k = 0; k < 88; k++) p->held[k] = 0;
     for (int k = 21; k <= 108; k++) rest(p, k);
     for (int k = FREE_FROM; k <= 108; k++) { /* these have none: they are held by hand */
@@ -166,6 +168,7 @@ void pno_on(pno *p, int key, float vel, int at)
 {
     if (key < 21 || key > 108) return;
     vel = wt_clamp(vel, 1, 127);
+    if (p->pad) pno_pad_on(p->pad, key, vel);
     const pno_head *hd = p->head;
     pno_hit        *h = 0;
     for (int i = 0; i < PNO_HITS; i++) if (!p->hit[i].on) { h = &p->hit[i]; break; }
@@ -380,6 +383,7 @@ void pno_block(pno *p, float out[PNO_B][PNO_CH])
         if (fade[i] || h->env < LOW) h->on = 0;
     }
     TOC(5);
+    if (p->pad) pno_pad_mix(p->pad, mix);
 #if PNO_CH == 2
     if (p->hall && p->room > 0) pno_room(p->hall, mix, p->room, p->z[0]);
 #endif

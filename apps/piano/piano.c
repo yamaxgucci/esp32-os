@@ -161,6 +161,13 @@ static void knobs(void)
     s_p->gain = v * v * 1.1f;
     s_p->bright = (float)(u->knob[PK_TONE] - 50) * .02f;
     s_p->answer = s_least < 4 ? (float)u->knob[PK_STRINGS] * (float)u->knob[PK_STRINGS] * 4e-4f : 0; /* in the middle as it is, at the end 12 dB more */
+    if (s_p->pad) {
+        const float l = (float)u->knob[PK_PAD] * .01f;
+        s_p->pad->level = l * l * .2f; /* in the middle about as loud as the piano half a second after a blow */
+        s_p->pad->cut = (float)u->knob[PK_FILTER] * .01f;
+        s_p->pad->attack = .005f * wt_exp2((float)u->knob[PK_ATTACK] * .0964f);  /* 5 ms .. 4 s */
+        s_p->pad->release = .05f * wt_exp2((float)u->knob[PK_RELEASE] * .0664f); /* 50 ms .. 5 s */
+    }
     s_p->room = s_least < 5 ? (float)u->knob[PK_ROOM] * .01f : 0;
     /* what nobody misses first: the quietest tones, the second of two
      * recordings (in a thick chord, then always), other strings, the room */
@@ -267,6 +274,10 @@ static void midi(const uint8_t *m)
         else if (a == 64) send(1, EV_PEDAL, 0, b);
         else if (a == 67) s_soft = b >= 64;
         else if (a == 74) s_ui->knob[PK_TONE] = b * 100 / 127;
+        else if (a == 72) s_ui->knob[PK_RELEASE] = b * 100 / 127;
+        else if (a == 73) s_ui->knob[PK_ATTACK] = b * 100 / 127;
+        else if (a == 89) s_ui->knob[PK_PAD] = b * 100 / 127;
+        else if (a == 90) s_ui->knob[PK_FILTER] = b * 100 / 127;
         else if (a == 91) s_ui->knob[PK_ROOM] = b * 100 / 127;
         else if (a == 120 || a == 123) { for (int i = 0; i < 4; i++) s_ui->wire[i] = 0; send(1, EV_QUIET, 0, 0); }
         break;
@@ -422,6 +433,12 @@ static void bench(void)
     line("nothing, and the room", 200, b_none);
     line("chords, and the room", 600, b_chords);
 #endif
+    if (s_p->pad) { /* what the pad adds: no piano under it but one blow a chord */
+        const int was = s_ui->knob[PK_PAD];
+        s_p->room = 0; pno_quiet(s_p); s_ui->knob[PK_PAD] = 60; knobs(); s_p->room = 0;
+        line("chords, and the pad", 600, b_chords);
+        s_ui->knob[PK_PAD] = was;
+    }
     s_p->room = room;
 }
 
@@ -467,7 +484,7 @@ static int sound_open(int chosen)
     chunk_is();
     return 1;
 }
-static const char *const k_name[PK_N] = { "volume", "touch", "tone", "strings", "room" };
+static const char *const k_name[PK_N] = { "volume", "touch", "tone", "strings", "room", "pad", "filter", "attack", "release" };
 
 static int program(int argc, char **argv)
 {
@@ -515,10 +532,12 @@ static int program(int argc, char **argv)
 #else
     pno_hall *hall = ag_malloc(sizeof *hall);
 #endif
+    pno_pad  *pad = get(sizeof *pad); /* the piano plays without it when there is no room */
     int code = 1;
     s_ui = get(sizeof *s_ui);
     if (!s_p || !t || !m || !c || !s_ui) { ag_printf("piano: not enough memory: %u + %u + %u + %u bytes are wanted\n", (unsigned)sizeof *s_p, (unsigned)(sizeof *t * TONES), (unsigned)((sizeof *m + sizeof *c) * MODES), (unsigned)sizeof *s_ui); goto free_all; }
     pno_init(s_p, piano_data, t, TONES, m, c, MODES, hall);
+    if (pad) { pno_pad_init(pad); s_p->pad = pad; }
     pui_init(s_ui);
 #ifdef PNO_SMALL
     s_ui->knobs = PK_ROOM;
@@ -599,7 +618,7 @@ stop:
     ag_pcm_close(&s_out);
     if (s_screen) ag_gfx_release();
 free_all:
-    ag_free(s_p); ag_free(t); ag_free(m); ag_free(c); ag_free(hall); ag_free(s_ui);
+    ag_free(s_p); ag_free(t); ag_free(m); ag_free(c); ag_free(hall); ag_free(pad); ag_free(s_ui);
     return code;
 }
 #ifndef PNO_SMALL
