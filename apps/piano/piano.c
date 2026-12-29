@@ -160,7 +160,7 @@ static void knobs(void)
     const float v = (float)u->knob[PK_VOLUME] * .01f;
     s_p->gain = v * v * 1.1f;
     s_p->bright = (float)(u->knob[PK_TONE] - 50) * .02f;
-    s_p->answer = s_least < 4 ? (float)u->knob[PK_STRINGS] * .02f : 0;
+    s_p->answer = s_least < 4 ? (float)u->knob[PK_STRINGS] * (float)u->knob[PK_STRINGS] * 4e-4f : 0; /* in the middle as it is, at the end 12 dB more */
     s_p->room = s_least < 5 ? (float)u->knob[PK_ROOM] * .01f : 0;
     /* what nobody misses first: the quietest tones, the second of two
      * recordings (in a thick chord, then always), other strings, the room */

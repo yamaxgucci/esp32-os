@@ -188,6 +188,37 @@ static void pedal(void)
     (void)run(2);
     CHECK(run(1) < -190);
 }
+/* the pedal opens all the strings: they answer one that is struck, though
+ * nobody has touched them, and stop when it is let go of */
+static void opened(void)
+{
+    static const int keys[] = { 36, 48, 60, 72 };
+    for (int i = 0; i < 4; i++) {
+        double x[2];
+        int    own = 0, many = 0;
+        for (int how = 0; how < 2; how++) {
+            fresh();
+            p->answer = (float)how;
+            pno_pedal(p, 1);
+            for (int k = 21; k <= 108; k++) CHECK(p->amount[k - 21] == 0);
+            pno_on(p, keys[i], 100, 0);
+            (void)run(120);
+            if (how) many = pno_strings(p); else own = pno_strings(p);
+            x[how] = run(20);
+        }
+        CHECK(own == 1); CHECK(many >= 8);
+        CHECK(fabs(x[1] - x[0]) < 3); /* a halo, not a second note */
+        pno_pedal(p, 0); /* the key is still held */
+        (void)run(200);
+        CHECK(pno_strings(p) == 1);
+        pno_off(p, keys[i]);
+        (void)run(200);
+        CHECK(p->nt == 0);
+        if (keys[i] == 48) printf("  C3 on the pedal: %d strings sound, and by itself %d\n", many, own);
+    }
+    /* and without the pedal nobody answers */
+    fresh(); pno_on(p, 48, 100, 0); (void)run(120); CHECK(pno_strings(p) == 1);
+}
 static void again(void) /* a key struck again and again costs no more than once */
 {
     fresh();
@@ -242,7 +273,7 @@ int main(int argc, char **argv)
     fclose(f);
     p = malloc(sizeof *p); t = malloc(sizeof *t * TONES + GUARD); m = malloc(sizeof *m * MODES + GUARD); c = malloc(sizeof *c * MODES + GUARD); hall = malloc(sizeof *hall);
     printf("  engine %u B, instrument %u KB\n", (unsigned)sizeof *p, bytes / 1024);
-    instrument(); exact(); seams(); steps(); pedal(); again(); shaken();
+    instrument(); exact(); seams(); steps(); pedal(); opened(); again(); shaken();
     printf("pno: %d checks, %d failed\n", checks, wrong);
     return wrong != 0;
 }

@@ -123,11 +123,18 @@ void pno_off(pno *p, int key) { if (key >= 21 && key <= 108) { p->held[key - 21]
 void pno_pedal(pno *p, float lift)
 {
     p->lift = wt_clamp(lift, 0, 1);
-    /* only those that sound: the rest is set when it is struck */
-    uint8_t seen[88] = { 0 };
-    for (int i = 0; i < p->nt; i++) seen[p->t[i].key - 21] = 1;
-    for (int i = 0; i < PNO_HITS; i++) if (p->hit[i].on) seen[p->hit[i].key - 21] = 1;
-    for (int k = 0; k < 88; k++) if (seen[k]) rest(p, k + 21);
+    /* all of them: a string that was not struck is asked by its damper too, whether it answers */
+    float d[88];
+    for (int k = 0; k < 88; k++) {
+        const float want = k + 21 >= FREE_FROM || p->held[k] ? 0 : (1 - p->lift) * (1 - p->lift) * (1 - p->lift);
+        d[k] = want - p->amount[k];
+        p->amount[k] = want;
+    }
+    pno_c *m = p->c;
+    for (int i = 0; i < p->nt; m += p->t[i].n, i++) if (d[p->t[i].key - 21] != 0) {
+        const float g = wt_exp2(-d[p->t[i].key - 21] * p->t[i].damp);
+        for (int j = 0; j < p->t[i].n; j++) { m[j].cr *= g; m[j].ci *= g; }
+    }
 }
 void pno_quiet(pno *p)
 {
@@ -273,14 +280,15 @@ static void bloom(pno *p, const pno_hit *h, float least)
  * that drives and is not missed; the other is what stays:
  *     a1 * spring / (p2 - p1)
  * Some strings are asked in each block, so a chord does not cost all at once. */
-#define SPRING .55f
+#define SPRING .06f  /* all that answers lies some 23 dB under the note in its first second, and outlives it at the top */
+#define FAINT  5e-4f /* of all that sounds: what is weaker nobody hears, and it would be half of the strings */
 #define PULLS (PNO_N / 2)
 static void answers(pno *p)
 {
     int left = p->answer > 0 ? p->strings : 0;
     /* what drives: the tones of the string that was struck, gathered once; p->z is not in use yet */
     struct pull { float hz, x, y, spare; } *const pull = (struct pull *)(void *)p->z;
-    const float least = wt_max(p->floor * 3, 1e-4f);
+    const float least = wt_max(wt_max(p->floor * 3, 1e-4f), p->loud * FAINT);
     for (int w = 0; w < PNO_HITS && left; w++) { int np = -1; while (p->ring[w].key && left) {
         const int key = p->ring[w].next++, from = p->ring[w].key;
         if (key >= FREE_FROM) { p->ring[w].key = 0; break; }
