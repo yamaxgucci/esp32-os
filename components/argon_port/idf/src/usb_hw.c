@@ -41,6 +41,8 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_rom_sys.h"
+#include "hal/usb_dwc_hal.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "usb/usb_host.h"
@@ -774,11 +776,24 @@ static void detach(usb_device_handle_t dev)
         }
         (void)usb_host_endpoint_halt(dev, q->ep);
         (void)usb_host_endpoint_flush(dev, q->ep);
-        if (q->in != NULL) {
-            (void)usb_host_transfer_free(q->in);
-            q->in = NULL;
+        /*
+         * The flushed report comes back through the client's events, and the
+         * interface is not let go before it has.  Whoever calls this is the
+         * one who handles them: it used to be left to the client's task,
+         * running beside a stop, and when that was late the interface stayed
+         * claimed and no stop after it worked (30 Dec 2026).
+         */
+        esp_err_t let = usb_host_interface_release(s_client, dev, q->itf);
+        for (int k = 0; k < 25 && let != ESP_OK; k++) {
+            (void)usb_host_client_handle_events(s_client, pdMS_TO_TICKS(20));
+            let = usb_host_interface_release(s_client, dev, q->itf);
         }
-        (void)usb_host_interface_release(s_client, dev, q->itf);
+        if (let != ESP_OK) {
+            ESP_LOGE(TAG, "interface %u is not let go (%d)", q->itf, (int)let);
+        } else if (q->in != NULL) {
+            (void)usb_host_transfer_free(q->in);
+        }
+        q->in = NULL;
         q->claimed = false;
     }
     s_pipes = 0;
@@ -1052,6 +1067,39 @@ static void restart_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/* ---- the controller's queues, away from the edge of a frame ------------- */
+
+/*
+ * ARGON: ESP-IDF empties the controller's queues after every port reset, and
+ * its waits are whole ticks from the moment the frames began, so that always
+ * falls on the last microseconds of a 1 ms frame.  Emptied within some 5 us
+ * of the edge, the controller now and then stops sending: the next request
+ * (SET_ADDRESS) sits in its queue for good, frames go on, no error comes, and
+ * the device is never seen.  Measured on the S3-CAM on 30 Dec 2026 with the
+ * moment set on purpose: 17 host starts of 160 hung with it at the edge, none
+ * of 160 with it moved into the frame.
+ *
+ * So wait, at most a fifth of a frame, until the edge is a tenth of a frame
+ * away on either side.  Bounded: a port that sends no frames counts nothing.
+ */
+void __real_usb_dwc_hal_set_fifo_config(usb_dwc_hal_context_t *hal,
+                                        const usb_dwc_hal_fifo_config_t *config);
+void __wrap_usb_dwc_hal_set_fifo_config(usb_dwc_hal_context_t *hal,
+                                        const usb_dwc_hal_fifo_config_t *config)
+{
+    const uint32_t frame = hal->dev->hfir_reg.frint;
+    const uint32_t edge = frame / 10u;
+
+    for (int us = 0; us < 300; us++) {
+        const uint32_t left = hal->dev->hfnum_reg.frrem;
+        if (left > edge && left < frame - edge) {
+            break;
+        }
+        esp_rom_delay_us(1);
+    }
+    __real_usb_dwc_hal_set_fifo_config(hal, config);
+}
+
 /* ---- the contract ------------------------------------------------------ */
 
 void ag_port_usb_on_report(ag_port_usb_report_fn fn) { s_on_report = fn; }
@@ -1127,16 +1175,35 @@ ag_err_t ag_port_usb_stop(void)
     ag_usbmidi_down();
     s_running = false;
 
+    /*
+     * The client's task goes first, and the device is let go after it: a stop
+     * that came while that task was still attaching closed the device under
+     * it, the task claimed an interface of it after that, and the library
+     * would not let the client go - every stop from then on said busy, until
+     * a reset (30 Dec 2026).  Attaching asks the device several questions of
+     * up to half a second each.
+     */
+    for (int i = 0; i < 200 && s_cli_task != NULL; i++) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (s_cli_task != NULL) {
+        ESP_LOGE(TAG, "the client's task does not end; the host stays up");
+        return -AG_EBUSY;
+    }
     if (s_dev != NULL) {
         detach(s_dev);
     }
-    /* The tasks wake from their handle_events within a tick or two and delete
-     * themselves; give them that before tearing the host down under them. */
-    for (int i = 0; i < 25 && s_cli_task != NULL; i++) {
-        vTaskDelay(pdMS_TO_TICKS(20)); /* the client's task goes first */
-    }
     if (s_client != NULL) {
-        (void)usb_host_client_deregister(s_client);
+        esp_err_t gone = usb_host_client_deregister(s_client);
+        for (int i = 0; i < 25 && gone != ESP_OK; i++) {
+            /* an answer that came late still waits to be taken */
+            (void)usb_host_client_handle_events(s_client, pdMS_TO_TICKS(20));
+            gone = usb_host_client_deregister(s_client);
+        }
+        if (gone != ESP_OK) {
+            ESP_LOGE(TAG, "the client is not let go (%d)", (int)gone);
+            return -AG_EBUSY; /* kept, for a stop that comes later */
+        }
         s_client = NULL;
     }
     if (s_lib_task == NULL && !s_lib_free) {

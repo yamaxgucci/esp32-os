@@ -247,6 +247,8 @@ endif()
 # Kconfig option depends on SOC_USB_OTG_SUPPORTED, so it is off on chips (and in
 # QEMU) that have no host to bring up.
 if(CONFIG_ARGON_USB_HOST)
+    # the queues are emptied away from the edge of a frame: see usb_hw.c
+    idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=usb_dwc_hal_set_fifo_config" APPEND)
     idf_component_get_property(usb_lib usb COMPONENT_LIB)
     target_link_libraries(${COMPONENT_LIB} PRIVATE ${usb_lib})
 endif()
