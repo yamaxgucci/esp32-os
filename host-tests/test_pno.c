@@ -74,7 +74,7 @@ static void instrument(void)
         }
         tones += z[i].ntone;
         CHECK(z[i].ntone < 256 && z[i].start + 2 * 204 + 11 <= z[i].len); /* a semitone up, two blocks more than its start */
-        for (int l = 0; l < PNO_LAYERS; l++) CHECK(z[i].hit[l] < h->words && z[i].level[l] > 0 && z[i].level[l] <= 1);
+        for (int l = 0; l < PNO_LAYERS; l++) CHECK(z[i].hit[l] < h->words && pno_f(z[i].level[l]) > 0 && pno_f(z[i].level[l]) <= 1);
     }
     CHECK(tones == h->tones && modes == h->modes);
 }

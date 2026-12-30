@@ -114,7 +114,7 @@ void pno_window(pno *p, float (*restrict out)[PNO_CH])
 
 /* ---- the recording of a blow ---- */
 
-typedef struct { const uint32_t *w; uint32_t acc; int left; } rd;
+typedef struct { pno_word *w; uint32_t acc; int left; } rd;
 static inline uint32_t bits(rd *r, int n)
 {
     uint32_t v = r->acc;

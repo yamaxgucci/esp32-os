@@ -34,25 +34,35 @@
 #endif
 
 /* ---- the instrument: words of 32 bits, so that it may lie where only words are read ---- */
+/* On a plain ESP32 it lies in flash beside the code.  There a load of a byte, of
+ * 16 bits or into a register for fractions stops the program, and the emulator
+ * does not mind (the CYD, 30 Dec 2026).  `volatile` keeps the compiler from making
+ * such a load of a whole one; a fraction is kept as its bits: pno_f. */
+#ifdef PNO_SMALL
+typedef const volatile uint32_t pno_word;
+#else
+typedef const uint32_t pno_word;
+#endif
+static inline float pno_f(uint32_t bits) { union { uint32_t u; float f; } v; v.u = bits; return v.f; }
 #define PNO_MAGIC 0x314F4E50u   /* PNO1 */
 #define PNO_LAYERS 4
 typedef struct {
-    uint32_t magic, words, zones, tones, modes, sum;
-    float    vel[PNO_LAYERS];   /* the velocity each layer was struck with */
-    uint32_t bits;              /* of a code: middle | side << 8 */
-    uint32_t first;             /* zones of the first piano; the rest are others', each from the lowest key on, without high ones of their own */
+    pno_word magic, words, zones, tones, modes, sum;
+    pno_word vel[PNO_LAYERS];   /* pno_f: the velocity each layer was struck with */
+    pno_word bits;              /* of a code: middle | side << 8 */
+    pno_word first;             /* zones of the first piano; the rest are others', each from the lowest key on, without high ones of their own */
 } pno_head;                     /* then zones */
 typedef struct {
-    uint32_t key, tone, ntone, mode; /* first of its tones and modes */
-    uint32_t start, len;        /* samples: where the tones take over, how many are kept */
-    float    level[PNO_LAYERS]; /* loudness of the layers, for a blow between two */
-    uint32_t hit[PNO_LAYERS];   /* word where the recording begins */
+    pno_word key, tone, ntone, mode; /* first of its tones and modes */
+    pno_word start, len;        /* samples: where the tones take over, how many are kept */
+    pno_word level[PNO_LAYERS]; /* pno_f: loudness of the layers, for a blow between two */
+    pno_word hit[PNO_LAYERS];   /* word where the recording begins */
 } pno_zone;                     /* then all tones, all modes, the recordings */
-/* a tone: float Hz.  Its modes: */
+/* a tone: Hz, by pno_f; how many modes.  Its modes: */
 typedef struct {
-    uint32_t df_decay;          /* int16 1/256 Hz from the tone | uint16 log2(1/s) * 2048 + 16384 */
-    uint32_t side;              /* int8 left re, im, right re, im, /127 */
-    uint32_t amp[2];            /* four of 16 bits: level 9 bits of 3/16 dB below 1 | phase 7 bits */
+    pno_word df_decay;          /* int16 1/256 Hz from the tone | uint16 log2(1/s) * 2048 + 16384 */
+    pno_word side;              /* int8 left re, im, right re, im, /127 */
+    pno_word amp[2];            /* four of 16 bits: level 9 bits of 3/16 dB below 1 | phase 7 bits */
 } pno_mode;
 
 /* ---- a room: eight lines that feed one another ---- */
@@ -97,13 +107,19 @@ typedef struct {
     int32_t  phase;
     int      have;              /* in buf, not used yet */
     float    g[2], env, vel;
-    struct { const uint32_t *w; uint32_t acc; int left, lay; float h[PNO_CH][8], q[PNO_CH]; const float *c; } s[2];
+    struct { pno_word *w; uint32_t acc; int left, lay; float h[PNO_CH][8], q[PNO_CH];
+#ifdef PNO_SMALL
+        float c[9]; /* out of the flash, see pno_word */
+#else
+        const float *c;
+#endif
+    } s[2];
     float    buf[PNO_CH][16];
 } pno_hit;
 
 #define PNO_LOUD 40
 typedef struct {
-    const uint32_t *data; const pno_head *head; const pno_zone *zone; const float *tone; const pno_mode *mode;
+    pno_word *data; const pno_head *head; const pno_zone *zone; pno_word *tone; const pno_mode *mode;
     float    kern[PNO_ROWS][PNO_W];
     float    post[PNO_B];       /* half of the window, from its middle out */
     float    tw[PNO_N / 4 * 3 * 2];

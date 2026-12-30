@@ -17,7 +17,7 @@ int pno_good(const void *data, uint32_t bytes)
     const pno_head *h = data;
     if (bytes < sizeof *h || h->magic != PNO_MAGIC || h->words != bytes / 4 || !h->zones || h->zones > 88) return 0;
     uint32_t        s = 0;
-    const uint32_t *w = data;
+    pno_word       *w = data;
     for (uint32_t i = sizeof *h / 4; i < h->words; i++) s = (s << 1 | s >> 31) ^ w[i];
     return s == h->sum;
 }
@@ -111,7 +111,7 @@ void pno_init(pno *p, const void *data, pno_t *t, int nt, pno_m *m, pno_c *c, in
     zero(p, sizeof *p);
     p->data = data; p->head = data;
     p->zone = (const pno_zone *)(p->head + 1);
-    p->tone = (const float *)(p->zone + p->head->zones);
+    p->tone = (pno_word *)(p->zone + p->head->zones);
     p->mode = (const pno_mode *)(p->tone + 2 * p->head->tones);
     p->t = t; p->m = m; p->c = c; p->tmax = nt; p->mmax = nm;
     p->gain = .4f; p->floor = LOW; p->lim = 1; p->seed = 1; p->answer = 1; p->strings = 16; p->least = 1e-4f; p->hall = hall;
@@ -180,8 +180,13 @@ void pno_read(pno *p, pno_hit *h)
     const pno_zone *z = p->zone + h->zone;
     const int       side = p->head->bits >> 8 ? 2 : 1;
     for (int l = 0; l <= h->two; l++) {
-        h->s[l].c = (const float *)(p->data + z->hit[h->s[l].lay]);
-        h->s[l].w = (const uint32_t *)(h->s[l].c + 9 * side);
+        pno_word *const w = p->data + z->hit[h->s[l].lay];
+#ifdef PNO_SMALL
+        for (int i = 0; i < 9; i++) h->s[l].c[i] = pno_f(w[i]);
+#else
+        h->s[l].c = (const float *)w;
+#endif
+        h->s[l].w = w + 9 * side;
         h->s[l].acc = 0; h->s[l].left = 0;
         for (int c = 0; c < PNO_CH; c++) for (int i = 0; i < 8; i++) h->s[l].h[c][i] = 0;
     }
@@ -202,9 +207,9 @@ void pno_on(pno *p, int key, float vel, int at)
     }
     const int z = p->near[key - 21];
     int       l = 0;
-    while (l < PNO_LAYERS - 2 && vel > hd->vel[l + 1]) l++;
+    while (l < PNO_LAYERS - 2 && vel > pno_f(hd->vel[l + 1])) l++;
     const pno_zone *zn = p->zone + z;
-    const float     u = wt_clamp((vel - hd->vel[l]) * wt_rcp(hd->vel[l + 1] - hd->vel[l]), 0, 1), a = zn->level[l], b = zn->level[l + 1];
+    const float     u = wt_clamp((vel - pno_f(hd->vel[l])) * wt_rcp(pno_f(hd->vel[l + 1]) - pno_f(hd->vel[l])), 0, 1), a = pno_f(zn->level[l]), b = pno_f(zn->level[l + 1]);
     const float     e = wt_exp2(wt_log2(a) * (1 - u) + wt_log2(b) * u), g = wt_exp2(1.2f * wt_log2(vel * (1.0f / 124)));
     const float     w = b > a * 1.05f ? (e - a) * wt_rcp(b - a) : u;
     h->on = 1; h->key = (uint8_t)key; h->zone = (uint8_t)z; h->step = (int8_t)(key - (int)zn->key);
@@ -232,7 +237,7 @@ static float ratio(int step) { return step > 0 ? 107 * wt_rcp(101) : step < 0 ? 
  * the end of this block.  It is made if it does not sound. */
 static void give(pno *p, int key, const pno_zone *z, float r, uint32_t i, const pno_mode *q, int n, const float (*a)[2], const float *decay, float least)
 {
-    const float f0 = p->tone[(z->tone + i) * 2], place = f0 * r * ((float)PNO_N / PNO_RATE), at = wt_floor(place + .5f);
+    const float f0 = pno_f(p->tone[(z->tone + i) * 2]), place = f0 * r * ((float)PNO_N / PNO_RATE), at = wt_floor(place + .5f);
     find(p, key);
     const int   add = p->where[i][0] != 0;
     const int   place_m = add ? p->where[i][1] : p->nm;
@@ -282,8 +287,8 @@ static void bloom(pno *p, const pno_hit *h, float least)
     const float     r = ratio(h->step), past = ((float)h->out * r - (float)z->start) * (1.0f / PNO_RATE); /* seconds of the recording */
     const pno_mode *q = p->mode + z->mode;
     for (uint32_t i = 0; i < z->ntone; i++) {
-        const float f0 = p->tone[(z->tone + i) * 2];
-        const int   n = (int)((const uint32_t *)p->tone)[(z->tone + i) * 2 + 1];
+        const float f0 = pno_f(p->tone[(z->tone + i) * 2]);
+        const int   n = (int)p->tone[(z->tone + i) * 2 + 1];
         float       a[4][2], decay[4];
         for (int j = 0; j < n; j++) {
             const float fm = f0 + (float)(int16_t)(q[j].df_decay & 0xFFFF) * (1.0f / 256), s = decay[j] = wt_exp2(((float)(q[j].df_decay >> 16) - 16384) * (1.0f / 2048));
@@ -332,16 +337,17 @@ static void answers(pno *p)
         }
         if (!np) { p->ring[w].key = 0; break; }
         const pno_zone *z = p->zone + p->near[key - 21];
-        const float     r = ratio(key - (int)z->key), *tn = p->tone + z->tone * 2;
+        const float     r = ratio(key - (int)z->key);
+        pno_word       *tn = p->tone + z->tone * 2;
         const pno_mode *q = p->mode + z->mode;
         uint32_t        i = 0;
         for (int k = 0; k < np; k++) {
             const float f1 = pull[k].hz, x = pull[k].x, y = pull[k].y;
-            while (i < z->ntone && tn[i * 2] * r < f1 - 12) q += (int)((const uint32_t *)tn)[i * 2 + 1], i++;
+            while (i < z->ntone && pno_f(tn[i * 2]) * r < f1 - 12) q += (int)tn[i * 2 + 1], i++;
             const pno_mode *e = q;
-            for (uint32_t g = i; g < z->ntone && tn[g * 2] * r < f1 + 12; e += (int)((const uint32_t *)tn)[g * 2 + 1], g++) {
-                const float d = 6.2831853f * (tn[g * 2] * r - f1), o = SPRING * p->answer * wt_rcp(d * d + 6);
-                const int   n = (int)((const uint32_t *)tn)[g * 2 + 1];
+            for (uint32_t g = i; g < z->ntone && pno_f(tn[g * 2]) * r < f1 + 12; e += (int)tn[g * 2 + 1], g++) {
+                const float d = 6.2831853f * (pno_f(tn[g * 2]) * r - f1), o = SPRING * p->answer * wt_rcp(d * d + 6);
+                const int   n = (int)tn[g * 2 + 1];
                 /* 1 / (j d + 2.4), into the first of its modes */
                 float a[4][2] = { { (x * 2.4f + y * d) * o, (y * 2.4f - x * d) * o } };
                 if (wt_abs(a[0][0]) + wt_abs(a[0][1]) < least) continue;
