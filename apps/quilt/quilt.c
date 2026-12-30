@@ -37,7 +37,7 @@
 /* The arena: the song and a place to read another into 0.7 MB, echo and
  * effects 0.3, recordings of the factory as they are wanted 0.8, what the card
  * is read ahead into 0.2 a track; the rest is for the person's own. */
-AG_APP_SIZED("QUILT", "1.0", "argon", 0, 16 * 1024, 2560 * 1024);
+AG_APP_SIZED("QUILT", "1.1", "argon", 0, 16 * 1024, 2560 * 1024);
 
 #define BAND 16
 #define RING (16 * 1024) /* frames read ahead: a third of a second */

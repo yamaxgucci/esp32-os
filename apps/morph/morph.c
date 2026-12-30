@@ -49,7 +49,7 @@ AG_APP_SIZED("MORPH", "1.0", "argon", 0, 8 * 1024, 4 * 1024);
 #define MATE_STACK 3072
 #define SOUND_STACK 4096
 #else
-AG_APP_SIZED("MORPH", "1.0", "argon", 0, 8 * 1024, 3 * 1024 * 1024); /* the work has a thread of its own, see apart() */
+AG_APP_SIZED("MORPH", "1.1", "argon", 0, 8 * 1024, 3 * 1024 * 1024); /* the work has a thread of its own, see apart() */
 #define BAND 16
 #define AHEAD_MS 23
 #define RATE 44100
