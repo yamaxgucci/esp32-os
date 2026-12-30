@@ -5937,7 +5937,12 @@ static int cmd_usb(int argc, char **argv)
 
     if (argc >= 2 && ag_path_icmp(argv[1], "off") == 0) {
         const size_t before = ag_port_mem_free(AG_MEM_FAST);
-        (void)ag_port_usb_stop();
+        const ag_err_t off = ag_port_usb_stop();
+        if (off != AG_OK) {
+            ag_console_printf("usb off: %s\n",
+                              ag_loader_api()->sys->strerror(off));
+            return 1;
+        }
         ag_usbinput_off();
         const size_t after = ag_port_mem_free(AG_MEM_FAST);
         ag_console_printf("usb host off, %u KB back\n",

@@ -818,22 +818,54 @@ static void client_cb(const usb_host_client_event_msg_t *msg, void *arg)
  */
 static volatile bool s_lib_free;
 
+/*
+ * ARGON: and a device the host is still asking who it is (30 Dec 2026).  A
+ * sound card that kept its power through a reset can stop answering in the
+ * middle of enumeration: no client ever hears of it, freeing it waits for a
+ * transfer that never ends, and the library's task left after three seconds
+ * with the device still there.  The uninstall that followed does not refuse
+ * that, it aborts (hcd_port_deinit in hub_uninstall, ESP_ERR_INVALID_STATE):
+ * 2 resets out of 19 on the S3-CAM, no program running.
+ *
+ * Taking the port's power is what ends such a transfer: the host sees the
+ * device go, and lets go of it.  Done from this task, between two rounds of
+ * events, because the port refuses the command while an event waits.
+ */
+#define USB_FREE_LAPS  30u /* rounds of up to 100 ms after the stop */
+#define USB_POWER_LAP  5u  /* not free by then: take the port's power */
+
+static bool lib_empty(void)
+{
+    usb_host_lib_info_t info;
+    return usb_host_lib_info(&info) == ESP_OK && info.num_devices == 0 &&
+           info.num_clients == 0;
+}
+
 static void lib_task(void *arg)
 {
     (void)arg;
-    s_lib_free = false;
-    uint32_t after = 0; /* events handled since the stop, a bound on it */
-    while (s_running || (!s_lib_free && after++ < 30u)) {
+    uint32_t after = 0; /* rounds since the stop, a bound on it */
+    bool cut = false;
+    while (s_running || (!s_lib_free && after < USB_FREE_LAPS)) {
         uint32_t flags = 0;
         /* not for ever: with nothing plugged in no event comes */
-        (void)usb_host_lib_handle_events(pdMS_TO_TICKS(100), &flags);
+        const esp_err_t round =
+            usb_host_lib_handle_events(pdMS_TO_TICKS(100), &flags);
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
-            if (usb_host_device_free_all() == ESP_OK) {
-                s_lib_free = true; /* nothing was allocated */
-            }
+            (void)usb_host_device_free_all();
         }
-        if (flags & USB_HOST_LIB_EVENT_FLAGS_ALL_FREE) {
+        if (s_running || s_client != NULL) {
+            continue; /* the client's own goodbye first */
+        }
+        after++;
+        if (after >= 2u && round == ESP_ERR_TIMEOUT && lib_empty()) {
+            /* a whole round with nothing left to do, and nobody there: an
+             * event still waiting would make the uninstall refuse */
             s_lib_free = true;
+        } else if (after >= USB_POWER_LAP && !cut && !lib_empty()) {
+            cut = true;
+            ESP_LOGW(TAG, "a device does not let go; taking the port's power");
+            (void)usb_host_lib_set_root_port_power(false);
         }
     }
     s_lib_task = NULL;
@@ -1043,7 +1075,8 @@ size_t ag_port_usb_arrival_bytes(void)
 ag_err_t ag_port_usb_start(void)
 {
     if (s_state != AG_USB_OFF) {
-        return AG_OK;
+        /* up, or a stop that is under way or did not finish: not the same */
+        return s_running ? AG_OK : -AG_EBUSY;
     }
 
     const usb_host_config_t hc = {
@@ -1068,6 +1101,7 @@ ag_err_t ag_port_usb_start(void)
     }
 
     arrival_watch_start();
+    s_lib_free = false;
     s_running = true;
     s_state = AG_USB_IDLE;
     s_up_at_ms = (uint32_t)(esp_timer_get_time() / 1000);
@@ -1105,8 +1139,18 @@ ag_err_t ag_port_usb_stop(void)
         (void)usb_host_client_deregister(s_client);
         s_client = NULL;
     }
+    if (s_lib_task == NULL && !s_lib_free) {
+        /* a stop before this one gave up, or the task was never made */
+        (void)xTaskCreate(lib_task, "usb_lib", 4096, NULL, 5, &s_lib_task);
+    }
     for (int i = 0; i < 200 && s_lib_task != NULL; i++) {
         vTaskDelay(pdMS_TO_TICKS(20)); /* it frees the devices, then goes */
+    }
+    if (s_lib_task != NULL || !lib_empty()) {
+        /* the uninstall would abort, not refuse: see lib_task */
+        s_lib_free = false;
+        ESP_LOGE(TAG, "a device was not let go; the host stays installed");
+        return -AG_EBUSY;
     }
     /*
      * ARGON: and only OFF once the library has really gone (1 Oct 2026).  It
