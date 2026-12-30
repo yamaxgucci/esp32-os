@@ -101,6 +101,7 @@ ArgonOS
                            as well (`keep` leaves the emulator up)
   argon morphtest          MORPH in QEMU: a picture of every page, its sound
                            measured
+  argon pianotest          PIANO in QEMU: its sound against this computer's, pictures
   argon morphcyd           MORPH32 on an emulated ESP32 without external memory
   argon miditest           a musical keyboard in QEMU: /dev/midi, then DX7,
                            SYNTH and GRAIN played through MIDIVIRT.SYS
@@ -830,6 +831,13 @@ switch ($Command.ToLowerInvariant()) {
         # MORPH in the emulator: every page photographed, its sound measured.
         # Outside `check` for the reason kvmtest is: it wants ports.
         Invoke-Ps1 (Join-Path $PSScriptRoot '..\apps\morph\check.ps1') $Rest
+        exit $LASTEXITCODE
+    }
+
+    'pianotest' {
+        # PIANO in the emulator: its piece against the same worked out here,
+        # its page photographed; -Cyd for PIANO32 on an emulated ESP32.
+        Invoke-Ps1 (Join-Path $PSScriptRoot '..\apps\piano\check.ps1') $Rest
         exit $LASTEXITCODE
     }
 

@@ -11,6 +11,8 @@ applications and the public SDK stay easy to adopt.
 | The music engine, `apps/common/musicgen/` | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-music-engine-is-noncommercial-the-program-is-not) |
 | QUILT, the song machine: `apps/quilt/`, `apps/common/daw/`, `host-tests/test_daw.c` | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#quilt-is-noncommercial) |
 | The synthesizer MORPH: `apps/morph/`, its engine `apps/common/wt/` and their tests | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-synthesizer-morph-is-noncommercial) |
+| The piano: `apps/piano/`, its engine `apps/common/pno/`, `tools/pno/` and their tests | **PolyForm-Noncommercial-1.0.0** | the same, see [below](#the-piano-is-noncommercial-its-recordings-are-not-ours) |
+| The recordings inside it: `apps/piano/*.pno` | **CC-BY-3.0**, Alexander Holm | see [below](#the-piano-is-noncommercial-its-recordings-are-not-ours) |
 | Vendored code (`third_party/`, some `apps/*/core`) | Their own licenses | Keep the local `LICENSE` / notices |
 | The bitmap fonts (see below) | **Public domain** | no file: nobody owns them |
 
@@ -111,6 +113,31 @@ built `MORPH.AXE`, `MORPH32.AXE` or page may be used and passed on for
 noncommercial purposes only.  This is about the program: the licence says
 nothing of music made with it.  As with the amplifier, nothing under `main/` or
 `components/` includes the engine.
+
+## The piano is noncommercial, its recordings are not ours
+
+    apps/piano/                   the program and its checks
+    apps/common/pno/              the engine
+    tools/pno/                    what makes the instrument from recordings
+    host-tests/test_pno.c
+
+`apps/piano/piano.pno` and `piano32.pno` are made from the **Salamander Grand
+Piano V3** by **Alexander Holm** (a Yamaha C5), taken from
+<https://github.com/sfzinstruments/SalamanderGrandPiano>, licensed under the
+[Creative Commons Attribution 3.0 Unported License](http://creativecommons.org/licenses/by/3.0/).
+What was changed: four of the sixteen layers; the first tenths of a second of
+each note at 22 kHz in 2 or 3 bits a sample, the rest as a table of decaying
+tones.  The second piano in them, for the keys up to F#4, is made in the same
+way from the **Headroom Piano** by **Bengt Nilsson** (a Yamaha C3, four of its five
+layers, the close microphones), taken from
+<https://github.com/sfzinstruments/BengtNilsson.HeadroomPiano>, licensed under the
+[Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/).
+Whoever passes the instrument or a built `PIANO.AXE` on has to name both
+authors, as this section does; the program names them when
+it starts, and so does `docs/user/13-piano.md`.
+
+The program borrows arithmetic from `apps/common/wt/wt_math.*` (the licence of
+MORPH, the same) and the font of MUSICGEN.
 
 ## Syscall / ABI boundary
 

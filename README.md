@@ -195,6 +195,8 @@ Split licensing — details in [LICENSING.md](LICENSING.md):
   separate licence
 - **QUILT** (`apps/quilt/`, `apps/common/daw/`): **PolyForm-Noncommercial-1.0.0** as well
 - **The synthesizer MORPH** (`apps/morph/`, `apps/common/wt/`): **PolyForm-Noncommercial-1.0.0** as well
+- **The piano** (`apps/piano/`, `apps/common/pno/`, `tools/pno/`): **PolyForm-Noncommercial-1.0.0** as well; the
+  recordings it is made from are the Salamander Grand Piano of Alexander Holm, **CC-BY-3.0**, and the Headroom Piano of Bengt Nilsson, **CC-BY-4.0**
 - Third-party trees keep their own licenses
 
 Applications that only use the public syscall ABI are not required to be GPL.

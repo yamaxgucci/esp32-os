@@ -5,7 +5,7 @@
 # Boots the firmware in QEMU and plays into it: tools\miditest.py is the
 # keyboard, over MIDIVIRT.SYS, and says whether /dev/midi gave the notes out as
 # they were played, let go of what was held when the keyboard went away, and
-# whether DX7, GRAIN, SYNTH and MORPH take the keyboard by themselves.
+# whether DX7, GRAIN, SYNTH, MORPH and PIANO take the keyboard by themselves.
 #
 # What it cannot check is the two radios and wires a real keyboard uses: QEMU
 # has neither USB host nor Bluetooth.  Those have their own host tests
@@ -25,7 +25,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH.AXE', 'MORPH.AXE')) {
+foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH.AXE', 'MORPH.AXE', 'PIANO.AXE')) {
     if (-not (Test-Path "build\sd_card\$img")) {
         Write-Error "build\sd_card\$img is missing - run: argon apps"
     }
@@ -33,7 +33,8 @@ foreach ($img in @('MIDIVIRT.SYS', 'PCMVIRT.SYS', 'DX7.AXE', 'GRAIN.AXE', 'SYNTH
 # The programs come on a card: HostFS is a serial port, slow, and loses a file of MORPH's size
 $card = 'build\miditest'
 New-Item -ItemType Directory -Force "$card\h" | Out-Null
-foreach ($app in 'DX7', 'GRAIN', 'SYNTH', 'MORPH') { Copy-Item "build\sd_card\$app.AXE" "$card\h\" }
+foreach ($app in 'DX7', 'GRAIN', 'SYNTH', 'MORPH', 'PIANO') { Copy-Item "build\sd_card\$app.AXE" "$card\h\" }
+foreach ($drv in 'MIDIVIRT', 'PCMVIRT') { Copy-Item "build\sd_card\$drv.SYS" "$card\h\" } # and it lost these too, 29 Dec 2026
 $python = if ($env:ARGON_PYTHON) { $env:ARGON_PYTHON } else {
     (Get-Command python -ErrorAction Stop).Source
 }
@@ -49,27 +50,33 @@ if (-not $idfPython) { throw 'no IDF python for mksysfs (needs littlefs-python)'
 & $idfPython tools\mksysfs.py --board none --partitions partitions.csv --out "$card\sysfs.bin" --add "$card\SYSTEM.CFG=SYSTEM.CFG" | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'mksysfs failed' }
 
-# Only what this run started is stopped at the end.
-$before = @(Get-Process qemu-system-xtensa -ErrorAction SilentlyContinue |
-            Select-Object -ExpandProperty Id)
-Write-Host 'booting the emulator...'
-$qemu = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
-    -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
-        ". '$PSScriptRoot\idf-env.ps1'; & '$PSScriptRoot\qemu-run.ps1' -Tcp " +
-        "-Port $ConsolePort -NoBuild -HostFsPort 45557 -MidiPort $Midi -HostFs 'build\sd_card' -Sd -SdImage '$card\card.img' -SysFs '$card\sysfs.bin'")
-try {
-    & $python (Join-Path $PSScriptRoot 'miditest.py') '--midi' $Midi '--console' $ConsolePort
-    $code = $LASTEXITCODE
-} finally {
-    Get-Process qemu-system-xtensa -ErrorAction SilentlyContinue |
-        Where-Object { $before -notcontains $_.Id } |
-        Stop-Process -Force -ErrorAction SilentlyContinue
-    if ($qemu -and -not $qemu.HasExited) {
-        Stop-Process -Id $qemu.Id -Force -ErrorAction SilentlyContinue
+# Two boots.  MORPH and PIANO both run partly from flash, and from the same place in it, one after the other;
+# QEMU keeps the code it has translated though the flash under it was written anew, and PIANO would run into a
+# loop of MORPH's (seen with gdb, 29 Dec 2026: LBEG and LEND were those of `num` in morph_ui.c).
+$code = 0
+foreach ($more in @(@(), @('--piano'))) {
+    # Only what this run started is stopped at the end.
+    $before = @(Get-Process qemu-system-xtensa -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty Id)
+    Write-Host 'booting the emulator...'
+    $qemu = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+            ". '$PSScriptRoot\idf-env.ps1'; & '$PSScriptRoot\qemu-run.ps1' -Tcp " +
+            "-Port $ConsolePort -NoBuild -HostFsPort 45557 -MidiPort $Midi -HostFs 'build\sd_card' -Sd -SdImage '$card\card.img' -SysFs '$card\sysfs.bin'")
+    try {
+        & $python (Join-Path $PSScriptRoot 'miditest.py') '--midi' $Midi '--console' $ConsolePort @more
+        if ($LASTEXITCODE -ne 0) { $code = 1 }
+    } finally {
+        Get-Process qemu-system-xtensa -ErrorAction SilentlyContinue |
+            Where-Object { $before -notcontains $_.Id } |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+        if ($qemu -and -not $qemu.HasExited) {
+            Stop-Process -Id $qemu.Id -Force -ErrorAction SilentlyContinue
+        }
+        # qemu-run stops its hostfsd itself, unless it is stopped first - and then
+        # that one holds build\hostfsd.out.log and the next `argon target` fails.
+        Get-NetTCPConnection -LocalPort 45557 -State Listen -ErrorAction SilentlyContinue |
+            ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
     }
-    # qemu-run stops its hostfsd itself, unless it is stopped first - and then
-    # that one holds build\hostfsd.out.log and the next `argon target` fails.
-    Get-NetTCPConnection -LocalPort 45557 -State Listen -ErrorAction SilentlyContinue |
-        ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
 }
 exit $code
