@@ -1766,6 +1766,17 @@ typedef struct {
     uint32_t       flags;
 } ag_devinfo_t;
 
+/* AG_IOC_DISPLAY_SCAN: the caller sets `flags`, the driver fills the rest. */
+#define AG_SCAN_STRIPS 1u /* from now on send 1:1 rectangles line by line of
+                             the scan; until this is asked again without it */
+typedef struct {
+    uint16_t flags;
+    uint16_t line;  /* 0: between two refreshes, or not known yet */
+    uint16_t lines; /* in a whole refresh, with what is not on the glass */
+    uint16_t along; /* 0: the lines are rows, from the top; 1: columns, from
+                       the left - a portrait panel lying on its side */
+} ag_scan_t;
+
 /*
  * ioctl command numbers.  The class is in the high half, so a command meant for
  * a disk that reaches a sensor fails instead of meaning something else there.
@@ -1812,6 +1823,17 @@ enum ag_ioctl_cmd {
      * is not an error - it is the answer.
      */
     AG_IOC_DISPLAY_TRIM = AG_IOC(AG_DEV_DISPLAY, 2),
+
+    /*
+     * Optional: arg is an ag_scan_t - which line of the glass the panel is
+     * showing now (31 Dec 2026).  A panel refreshes by its own clock, and a
+     * picture written across the place it is showing is seen half old and half
+     * new; at a rate that is nearly the panel's that seam crawls over the
+     * screen.  A program that knows the line can keep behind it.
+     *
+     * Any driver that cannot tell answers -AG_ENOTSUP.
+     */
+    AG_IOC_DISPLAY_SCAN = AG_IOC(AG_DEV_DISPLAY, 3),
 
     AG_IOC_AUDIO_GETFMT = AG_IOC(AG_DEV_AUDIO, 1),
     AG_IOC_AUDIO_SETFMT = AG_IOC(AG_DEV_AUDIO, 2),

@@ -81,7 +81,8 @@ AG_DRV(LCD_NAME, "0.2", "argon");
  * The bus pins - clock 12, data 11 - are SPI2's IOMUX pins on this part, which
  * is why the panel is not capped at 40 MHz the way the C6's is.  The chip
  * select is FSPICS0, and DC sits on 13, which would have been MISO: this panel
- * has no way to answer, so nothing is lost by spending it.
+ * answers on its one data line, turned round (see scan_line), so nothing is
+ * lost by spending it.
  *
  * The backlight is on 46 and the chip select is not, deliberately.  46 is a
  * strapping pin that must be low through reset and has an internal pull-down;
@@ -96,6 +97,9 @@ AG_DRV(LCD_NAME, "0.2", "argon");
 #define LCD_DC      13
 #define LCD_RST      3
 #define LCD_BL      46
+#define LCD_SCAN_S3 1 /* the panel can be asked where its scan is; see scan_line() */
+#define LCD_SDA     11
+#define LCD_SCK     12
 
 /*
  * Landscape.  MV turns the addressing on its side; MX or MY then says which
@@ -334,7 +338,10 @@ static bool               s_up;
  * 80 MHz (5 Nov 2026).  NULL - no such memory, or a kernel without the call -
  * and pictures go through s_row as before.
  */
-static uint16_t *s_band;      /* two bands of LCD_W * CELL_H */
+#define BAND_PX  ((size_t)LCD_W * CELL_H)
+#define STRIP_PX ((size_t)LCD_H * 16u) /* the port takes 8192 bytes in a write */
+static uint16_t *s_band;      /* two bands of s_band_px */
+static size_t    s_band_px;   /* BAND_PX, or STRIP_PX while a program sends along the scan */
 static bool      s_band_out;  /* a write out of s_band may be on the wire */
 /* The two calls, taken once with AG_GET: past this image's ABI baseline. */
 static ag_err_t (*s_wstart)(int bus, int cs, const void *tx, size_t len);
@@ -347,6 +354,26 @@ static void settle(void)
         (void)s_wwait(LCD_BUS);
         s_band_out = false;
     }
+}
+
+/* Two bands of so many pixels; the ones there are stay when there is no room. */
+static bool bands(size_t px)
+{
+    if (px == s_band_px) {
+        return true;
+    }
+    uint16_t *const p = (uint16_t *)ag_malloc_caps(2u * px * sizeof(uint16_t),
+                                                   AG_MEM_FAST | AG_MEM_DMA);
+    if (p == NULL) {
+        return false;
+    }
+    settle();
+    if (s_band != NULL) {
+        ag_free(s_band);
+    }
+    s_band = p;
+    s_band_px = px;
+    return true;
 }
 
 /* ---- the wire ---------------------------------------------------------- */
@@ -422,8 +449,27 @@ static bool     s_win_live;
 
 static void window_forget(void) { s_win_live = false; }
 
+/*
+ * Which way the controller counts.  As the picture lies, along its rows; or
+ * with MV turned off, down its columns, each to the right of the last - the
+ * way this glass is refreshed, being a portrait panel on its side.  The two
+ * address the same pixels: only the order they arrive in differs.
+ */
+static bool s_strips; /* a program asked for it (AG_IOC_DISPLAY_SCAN) */
+static bool s_down;   /* the controller counts down columns now */
+
+static void order(bool down)
+{
+    if (s_down != down) {
+        const uint8_t m = down ? (uint8_t)(LCD_MADCTL & ~0x20) : (uint8_t)LCD_MADCTL;
+        cmd_data(0x36, &m, 1);
+        s_down = down;
+    }
+}
+
 static void window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
+    order(false);
     const uint16_t cx0 = (uint16_t)(x0 + LCD_X_OFF);
     const uint16_t cx1 = (uint16_t)(x1 + LCD_X_OFF);
     const uint16_t cy0 = (uint16_t)(y0 + LCD_Y_OFF);
@@ -449,7 +495,7 @@ static void window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
  */
 static void window_for(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
-    if (s_win_live && x0 == s_win_x0 && x1 == s_win_x1 && y0 == s_win_next &&
+    if (s_win_live && !s_down && x0 == s_win_x0 && x1 == s_win_x1 && y0 == s_win_next &&
         y1 <= s_win_y1) {
         return;
     }
@@ -463,6 +509,30 @@ static void window_for(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
     window(x0, y0, x1, LCD_H - 1);
 }
 
+/*
+ * The same for columns x0.. of rows y0..y1, open to the right edge.  The
+ * s_win_ numbers then mean the other axis: x0/x1 the rows, next/y1 the columns.
+ */
+static void window_down(uint16_t x0, uint16_t y0, uint16_t y1)
+{
+    if (s_win_live && s_down && y0 == s_win_x0 && y1 == s_win_x1 && x0 == s_win_next) {
+        return;
+    }
+    order(true);
+    const uint16_t a = (uint16_t)(y0 + LCD_Y_OFF), b = (uint16_t)(y1 + LCD_Y_OFF);
+    const uint16_t c = (uint16_t)(x0 + LCD_X_OFF), d = (uint16_t)(LCD_W - 1 + LCD_X_OFF);
+    const uint8_t  ca[4] = {(uint8_t)(a >> 8), (uint8_t)a, (uint8_t)(b >> 8), (uint8_t)b};
+    const uint8_t  pa[4] = {(uint8_t)(c >> 8), (uint8_t)c, (uint8_t)(d >> 8), (uint8_t)d};
+    cmd_data(0x2a, ca, sizeof(ca));
+    cmd_data(0x2b, pa, sizeof(pa));
+    cmd(0x2c);
+    s_win_x0 = y0;
+    s_win_x1 = y1;
+    s_win_y1 = LCD_W - 1;
+    s_win_next = x0;
+    s_win_live = true;
+}
+
 /* Rows just written, so the next call can tell whether it continues them. */
 static void window_advance(uint16_t rows)
 {
@@ -474,6 +544,107 @@ static void window_advance(uint16_t rows)
         s_win_live = false; /* the window is full; the next write must set one */
     }
 }
+
+/* ---- where the panel is ------------------------------------------------- */
+
+#if defined(LCD_SCAN_S3)
+/*
+ * GSCAN (0x45), by hand.  The panel answers on the line it is written by, and
+ * the port's SPI has no half-duplex read, so for some ninety microseconds the
+ * three pins are plain GPIO: the command, the data line let go, sixteen bits
+ * back after one empty clock.  Then the pins are the SPI's again, registers
+ * put back as they were.  Nothing of the ABI does this; the addresses are the
+ * ESP32-S3's, and so is this block.
+ *
+ * The answer is the line at the time of the LAST question, not of this one:
+ * whoever wants to know now asks twice.  It is 0 for the fifteen lines or so between two
+ * refreshes.  Measured on the S3-CAM, 31 Dec 2026: 16.8 ms a refresh -
+ * 59.5 Hz, where FRCTRL2 0x0f promises 60.
+ */
+#define SCAN_LINES (320 + 24) /* the glass, and the porches of PORCTRL */
+#define REG(a)     (*(volatile uint32_t *)(uintptr_t)(a))
+#define G_SET      REG(0x60004008u)
+#define G_CLR      REG(0x6000400Cu)
+#define G_EN       REG(0x60004020u)
+#define G_ENSET    REG(0x60004024u)
+#define G_ENCLR    REG(0x60004028u)
+#define G_IN       REG(0x6000403Cu)
+#define G_SEL(n)   REG(0x60004554u + 4u * (n))
+#define G_MUX(n)   REG(0x60009004u + 4u * (n))
+#define BIT_CS     (1u << LCD_CS)
+#define BIT_SCK    (1u << LCD_SCK)
+#define BIT_SDA    (1u << LCD_SDA)
+
+static void beat(int n)
+{
+    for (volatile int i = 0; i < n; i++) {
+    }
+}
+
+static uint16_t scan_line(void)
+{
+    static const uint8_t pin[3] = {LCD_CS, LCD_SDA, LCD_SCK};
+    const uint8_t        c = 0x45;
+    uint32_t             mux[3], sel[3], v = 0;
+
+    settle();
+    dc(0);
+    const uint32_t en = G_EN;
+    G_SET = BIT_CS;
+    G_CLR = BIT_SCK | BIT_SDA;
+    G_ENSET = BIT_CS | BIT_SCK | BIT_SDA;
+    for (int i = 0; i < 3; i++) {
+        mux[i] = G_MUX(pin[i]);
+        sel[i] = G_SEL(pin[i]);
+        G_SEL(pin[i]) = 256u | 1u << 10; /* the GPIO register, enabled by it */
+        G_MUX(pin[i]) = (mux[i] & ~(7u << 12)) | 1u << 12 | 1u << 9;
+    }
+    beat(4);
+    G_CLR = BIT_CS;
+    beat(4);
+    for (int i = 7; i >= 0; i--) {
+        if ((c >> i) & 1) {
+            G_SET = BIT_SDA;
+        } else {
+            G_CLR = BIT_SDA;
+        }
+        beat(2);
+        G_SET = BIT_SCK;
+        beat(2);
+        if (i == 0) {
+            G_ENCLR = BIT_SDA; /* its turn */
+        }
+        G_CLR = BIT_SCK;
+    }
+    dc(1);
+    for (int i = 0; i < 17; i++) {
+        beat(3);
+        G_SET = BIT_SCK;
+        beat(1);
+        v = v << 1 | ((G_IN >> LCD_SDA) & 1u);
+        beat(2);
+        G_CLR = BIT_SCK;
+    }
+    beat(3);
+    G_SET = BIT_CS;
+    for (int i = 0; i < 3; i++) {
+        G_MUX(pin[i]) = mux[i];
+        G_SEL(pin[i]) = sel[i];
+    }
+    if (!(en & BIT_CS)) {
+        G_ENCLR = BIT_CS;
+    }
+    if (!(en & BIT_SCK)) {
+        G_ENCLR = BIT_SCK;
+    }
+    if (en & BIT_SDA) {
+        G_ENSET = BIT_SDA;
+    }
+    window_forget(); /* a command ends the write that was going on */
+    v &= 0xffffu;
+    return (uint16_t)(v < SCAN_LINES ? v : 0u);
+}
+#endif
 
 /* ---- colour ------------------------------------------------------------ */
 
@@ -715,6 +886,21 @@ static void fit_surface(uint16_t w, uint16_t h)
     clear_panel();
 }
 
+/* Kept between calls: the band the last call left on the wire is not the one
+ * to fill now. */
+static unsigned s_half;
+
+static void send_band(const uint16_t *band, size_t len)
+{
+    settle(); /* the other band is ours again */
+    if (s_wstart(LCD_BUS, LCD_CS, band, len) == AG_OK) {
+        s_band_out = true;
+    } else {
+        data(band, len);
+    }
+    s_half ^= 1u;
+}
+
 static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
 {
     (void)h;
@@ -753,6 +939,34 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
     }
     const uint16_t ow = (uint16_t)(ox1 - ox0);
 
+    /* Along the scan: columns one after another, bytes swapped. */
+    if (s_strips && s_band != NULL && s_num == s_den && ox0 == x &&
+        oy0 == y && ow == w && oy1 - oy0 == hgt && (hgt & 1u) == 0u &&
+        (b->stride & 1u) == 0u) {
+        const uint16_t per = (uint16_t)(s_band_px / hgt);
+        const size_t   step = b->stride / 2u;
+        window_down((uint16_t)(s_off_x + ox0), (uint16_t)(s_off_y + oy0),
+                    (uint16_t)(s_off_y + oy1 - 1));
+        dc(1);
+        for (uint16_t i = 0; i < ow;) {
+            const uint16_t  n = (uint16_t)((ow - i < per) ? ow - i : per);
+            uint16_t *const band = s_band + s_half * s_band_px;
+            uint32_t       *out = (uint32_t *)(void *)band;
+            for (uint16_t c = 0; c < n; c++) {
+                const uint16_t *in = (const uint16_t *)b->px + i + c;
+                for (uint16_t r = 0; r < hgt; r = (uint16_t)(r + 2u)) {
+                    const uint32_t v = in[0] | (uint32_t)in[step] << 16;
+                    in += 2u * step;
+                    *out++ = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+                }
+            }
+            send_band(band, (size_t)n * hgt * sizeof(uint16_t));
+            window_advance(n);
+            i = (uint16_t)(i + n);
+        }
+        return;
+    }
+
     window_for((uint16_t)(s_off_x + ox0), (uint16_t)(s_off_y + oy0),
                (uint16_t)(s_off_x + ox1 - 1), (uint16_t)(s_off_y + oy1 - 1));
 
@@ -763,14 +977,11 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
      */
     if (s_band != NULL && s_num == s_den && ox0 == x && (ow & 1u) == 0u &&
         ((uintptr_t)b->px & 3u) == 0u && (b->stride & 3u) == 0u) {
-        const uint16_t per = (uint16_t)((LCD_W * CELL_H) / ow);
+        const uint16_t per = (uint16_t)(BAND_PX / ow);
         dc(1);
-        /* Kept between calls: the band the last call left on the wire is not
-         * the one to fill now. */
-        static unsigned half;
         for (uint16_t j = oy0; j < oy1;) {
             const uint16_t n = (uint16_t)((oy1 - j < per) ? oy1 - j : per);
-            uint16_t *const band = s_band + (size_t)half * LCD_W * CELL_H;
+            uint16_t *const band = s_band + s_half * s_band_px;
             uint32_t *out = (uint32_t *)(void *)band;
             for (uint16_t r = 0; r < n; r++) {
                 const uint32_t *in = (const uint32_t *)(const void *)(
@@ -780,15 +991,8 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
                     *out++ = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
                 }
             }
-            settle(); /* the other band is ours again */
-            const size_t len = (size_t)n * ow * sizeof(uint16_t);
-            if (s_wstart(LCD_BUS, LCD_CS, band, len) == AG_OK) {
-                s_band_out = true;
-            } else {
-                data(band, len);
-            }
+            send_band(band, (size_t)n * ow * sizeof(uint16_t));
             window_advance(n);
-            half ^= 1u;
             j = (uint16_t)(j + n);
         }
         return;
@@ -862,6 +1066,36 @@ static ag_err_t lcd_ioctl(ag_device_t *dev, uint32_t code, void *arg,
 {
     (void)dev;
 
+#if defined(LCD_SCAN_S3)
+    if (code == AG_IOC_DISPLAY_SCAN) {
+        ag_scan_t *const s = (ag_scan_t *)arg;
+        if (s == NULL || arglen < sizeof(*s)) {
+            return -AG_EINVAL;
+        }
+        if (!s_up || s_band == NULL) {
+            return -AG_ENODEV;
+        }
+        const bool strips = (s->flags & AG_SCAN_STRIPS) != 0u;
+        if (strips != s_strips) {
+            /* fewer and longer writes: each costs some tens of us beside its bytes */
+            (void)bands(strips ? STRIP_PX : BAND_PX);
+            /*
+             * And a refresh a little longer: a whole glass at 80 MHz takes
+             * 16.4 ms with its overheads and up to 17.4 with the drawing, and
+             * the panel's own is 16.8.  0x10 is 17.4 (57.5 Hz) - every picture
+             * in time rather than most of them; 0x0f again afterwards.
+             */
+            const uint8_t rate = strips ? 0x10 : 0x0f;
+            cmd_data(0xc6, &rate, 1);
+            s_strips = strips;
+        }
+        (void)scan_line(); /* the answer is the line of the question before */
+        s->line = scan_line();
+        s->lines = SCAN_LINES;
+        s->along = 1;
+        return AG_OK;
+    }
+#endif
     if (code != AG_IOC_DISPLAY_BACKLIGHT) {
         return -AG_ENOTSUP;
     }
@@ -1087,8 +1321,7 @@ ag_err_t ag_driver_init(void)
     s_wstart = AG_GET(io, spi_write_start);
     s_wwait = AG_GET(io, spi_write_wait);
     if (s_wstart != NULL && s_wwait != NULL) {
-        s_band =(uint16_t *)ag_malloc_caps((size_t)2 * LCD_W * CELL_H * sizeof(uint16_t),
-                                            AG_MEM_FAST | AG_MEM_DMA);
+        (void)bands(BAND_PX);
     }
 
     const ag_dev_add_t desc = {
