@@ -111,6 +111,17 @@ static bool      s_lent;
 #define AG_WAITING_MAX 6
 static ag_pid_t  s_waiting[AG_WAITING_MAX]; /* AG_PID_KERNEL: a free place */
 /*
+ * WHOSE PICTURE IS NOT IN OUR MEMORY.
+ *
+ * A program that hands its own pixels over (gfx_present) goes past the
+ * framebuffer, which goes on holding what was there before it: the console.
+ * Showing "the last frame" from there when it let go put a screen of old text
+ * on the glass for as long as the next program took to load (31 Dec 2026).
+ * Its last picture is on the glass already, and nowhere else.
+ */
+static bool      s_direct;                       /* the owner's */
+static bool      s_waiting_direct[AG_WAITING_MAX]; /* and of those who wait */
+/*
  * THE LAST PICTURE STAYS while one graphical program gives way to another.
  *
  * Between a launcher letting go of the glass and its program taking it - an
@@ -1544,10 +1555,20 @@ static bool waiting_find(ag_pid_t pid, ag_pid_t put)
     return false;
 }
 
-static bool waiting_add(ag_pid_t pid)
+static bool waiting_add(ag_pid_t pid, bool direct)
 {
-    return pid == AG_PID_KERNEL || waiting_find(pid, pid) ||
-           waiting_find(AG_PID_KERNEL, pid);
+    if (pid == AG_PID_KERNEL) {
+        return true;
+    }
+    if (!waiting_find(pid, pid) && !waiting_find(AG_PID_KERNEL, pid)) {
+        return false;
+    }
+    for (int i = 0; i < AG_WAITING_MAX; i++) {
+        if (s_waiting[i] == pid) {
+            s_waiting_direct[i] = direct;
+        }
+    }
+    return true;
 }
 
 static ag_err_t gfx_acquire(ag_gfxinfo_t *out)
@@ -1581,7 +1602,7 @@ static ag_err_t gfx_acquire(ag_gfxinfo_t *out)
                 s_h = bh;
                 s_stride = (uint32_t)bw * sizeof(uint16_t);
             }
-            if (!waiting_add(self)) {
+            if (!waiting_add(self, true)) { /* there is no picture of its to show */
                 return -AG_EBUSY;
             }
             ag_log(AG_LOG_INFO, "display",
@@ -1623,6 +1644,7 @@ static ag_err_t gfx_acquire(ag_gfxinfo_t *out)
         s_stride = (uint32_t)pw * sizeof(uint16_t);
         s_acquired = true;
         s_owner = ag_proc_self();
+        s_direct = false;
         ag_noderdev_screen_taken();
         s_draw = NULL;
         s_warned_surfaceless = false;
@@ -1658,6 +1680,7 @@ static ag_err_t gfx_acquire(ag_gfxinfo_t *out)
     }
     s_acquired = true;
     s_owner = ag_proc_self();
+    s_direct = false;
     ag_noderdev_screen_taken();
     s_caret_col = -1;
     s_clip_x = 0;
@@ -1732,7 +1755,9 @@ static void let_go(void)
     /* Show the last drawn frame and keep a snapshot for gfxdump / Alt-Tab.
      * Taken away, it is not shown: whoever takes the panel paints all of it
      * next, and a whole panel is thirty milliseconds. */
-    if (!s_taking) {
+    if (s_direct) {
+        /* it is on the glass, and not here */
+    } else if (!s_taking) {
         present_draw_to_front();
     } else if (s_draw != NULL && s_front != NULL && s_draw != s_front) {
         memcpy(s_front, s_draw, fb_bytes());
@@ -1791,6 +1816,7 @@ static void gfx_flush(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
         shim_kick();
         return;
     }
+    s_direct = false;
     if (w == 0 || h == 0) {
         present_draw_to_front();
         return;
@@ -1811,6 +1837,7 @@ static void gfx_swap(void)
         shim_kick();
         return;
     }
+    s_direct = false;
     present_draw_to_front();
 }
 
@@ -1834,6 +1861,7 @@ static ag_err_t gfx_present(const ag_blit_t *in)
         return -AG_EPERM;
     }
     s_shim_seen = true; /* pixels were handed over; see gfx_flush */
+    s_direct = true;
 
     ag_blit_t b = *in;
     if (b.x >= b.surf_w || b.y >= b.surf_h) {
@@ -2571,14 +2599,19 @@ void ag_display_force_release(void)
     /* whoever's context this runs in - Ctrl+\ is read inside the owner's own
      * poll for input - it is taken, not let go */
     const ag_pid_t owner = s_acquired ? s_owner : AG_PID_KERNEL;
+    const bool     direct = s_direct;
     s_taking = true;
     let_go();
     s_taking = false;
-    (void)waiting_add(owner);
+    (void)waiting_add(owner, direct);
 }
 
 void ag_display_focus_back(ag_pid_t pid)
 {
+    bool direct = false;
+    for (int i = 0; i < AG_WAITING_MAX; i++) {
+        direct = direct || (s_waiting[i] == pid && s_waiting_direct[i]);
+    }
     if (!s_ready || s_acquired || pid == AG_PID_KERNEL ||
         !waiting_find(pid, AG_PID_KERNEL)) {
         /*
@@ -2596,6 +2629,7 @@ void ag_display_focus_back(ag_pid_t pid)
     }
     s_acquired = true;
     s_owner = pid;
+    s_direct = direct;
     ag_noderdev_screen_taken();
     /*
      * And the drivers, because this is an acquire in all but name.
@@ -2622,6 +2656,9 @@ void ag_display_focus_back(ag_pid_t pid)
         s_draw = s_back;
     } else {
         s_draw = s_front;
+    }
+    if (direct) {
+        return; /* it is drawing its picture anew, and there is none here */
     }
     /* In strips: a program that has its own to send waits for the blit lock, and
      * who holds it for a whole panel is lifted to that program's priority, on the
