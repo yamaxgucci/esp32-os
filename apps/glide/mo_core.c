@@ -644,6 +644,16 @@ bool mo_open(void)
     return true;
 }
 
+/* Another slot is in front: the panel is left to it, and met anew after. */
+void mo_pause(bool on)
+{
+    leave_panel();
+    if (on) return;
+    find_panel();
+    s_vs = s_lines ? s_vs : now256();
+    s_fresh = true;
+}
+
 void mo_close(void)
 {
     leave_panel();

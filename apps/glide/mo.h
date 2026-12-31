@@ -127,6 +127,7 @@ extern bool       mo_sync; /* follow the panel's own clock, if it tells; set bef
 
 bool mo_open(void);  /* takes the display and the memory, starts the second core */
 void mo_close(void); /* gives all of it back */
+void mo_pause(bool on); /* while another slot is in front */
 void mo_begin(void);
 /* Draws and sends the difference; true when there was any. */
 bool mo_end(void);

@@ -971,6 +971,15 @@ static void play_keys(uint32_t ms)
     (void)ag_api()->inp->inject(&e);
 }
 
+/* Keys go to whoever is in front: with another slot there, to its prompt. */
+static bool in_front(ag_pid_t pid)
+{
+    ag_procinfo_t p;
+    for (uint32_t i = 0; ag_api()->proc->enumerate(i, &p) == AG_OK; i++)
+        if (p.pid == pid) return p.foreground;
+    return false;
+}
+
 /* Starts it and waits until it is over; true when it was over by itself in time. */
 static bool start_program(int i, bool demo)
 {
@@ -991,7 +1000,6 @@ static bool start_program(int i, bool demo)
         }
     }
     mo_close(); /* the program gets the screen and the fast memory */
-    ag_print("\x1b[0m\x1b[2J\x1b[H\x1b[?25l"); /* and between the two of us the glass is dark, not old text */
     int32_t status = 0;
     const uint32_t t0 = ag_millis();
     const ag_pid_t child = ag_spawn(g->path, argc, argv, AG_SPAWN_FOREGROUND);
@@ -999,11 +1007,10 @@ static bool start_program(int i, bool demo)
     if (child >= 0)
         while ((err = ag_wait(child, &status, keys ? 40 : 200)) == -AG_ETIMEDOUT) {
             const uint32_t ms = ag_millis() - t0;
-            if (keys) play_keys(ms);
+            if (keys && in_front(child)) play_keys(ms);
             if (ag_interrupted() || (quit && ms > (uint32_t)(quit + 40) * 1000)) (void)ag_kill(child);
         }
     const uint32_t took = ag_millis() - t0;
-    ag_print("\x1b[2J\x1b[H");
     while (!mo_open() && !s_exit) ag_delay(200);
     ag_flush_input();
     s_why = err != AG_OK ? ag_strerror(err) : status ? "It stopped with an error" : NULL;
@@ -1021,6 +1028,14 @@ static uint64_t s_ui_us;
 static void frame(void)
 {
     ag_event_t e;
+    if (!ag_focused()) {
+        mo_pause(true);
+        while (!ag_focused() && !s_exit) {
+            if (ag_poll_event(&e, 100)) take(&e);
+        }
+        mo_pause(false);
+        mo_repaint();
+    }
     if (s_still && !s_script) {
         /* nothing moves: wait for a hand, or for the next second */
         if (ag_poll_event(&e, 200)) take(&e);
