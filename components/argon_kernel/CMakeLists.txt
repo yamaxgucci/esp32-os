@@ -107,6 +107,8 @@ set(ARGON_KERNEL_SRCS
     "src/proc/clu.c"
     "src/proc/migrate.c"
     "src/proc/session.c"
+    "src/proc/home.c"
+    "src/core/edgepull.c"
     "src/proc/threads.c"
     "src/proc/service.c"
     "src/proc/supervisor.c"

@@ -3,6 +3,7 @@
  *
  * Copyright (c) 2026 ArgonOS contributors.  SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include <argon/home.h>
 #include <argon/session.h>
 
 #include <stdio.h>
@@ -377,6 +378,7 @@ ag_err_t ag_session_bind_to(ag_pid_t pid, const char *name, int slot)
     }
     clear_pid_from_slots(pid);
     s_slots[slot].pid = pid;
+    ag_home_started();
     memset(s_slots[slot].name, 0, sizeof(s_slots[slot].name));
     if (name != NULL) {
         strncpy(s_slots[slot].name, name, sizeof(s_slots[slot].name) - 1);
@@ -404,6 +406,7 @@ ag_err_t ag_session_push_to(ag_pid_t pid, const char *name, int slot)
     /* It may be sitting in another slot; it must not be in two at once. */
     clear_pid_from_slots(pid);
 
+    ag_home_started();
     sl->under[sl->nunder] = sl->pid;
     memcpy(sl->under_name[sl->nunder], sl->name, sizeof(sl->name));
     sl->nunder++;

@@ -31,6 +31,7 @@ set(ARGON_CRYPTO_SRCS
 set(ARGON_PORTABLE_SRCS
     "${ARGON_ROOT}/components/argon_kernel/src/core/path.c"
     "${ARGON_ROOT}/components/argon_kernel/src/core/cfg.c"
+    "${ARGON_ROOT}/components/argon_kernel/src/core/edgepull.c"
     "${ARGON_ROOT}/components/argon_kernel/src/core/place_parse.c"
     "${ARGON_ROOT}/components/argon_kernel/src/core/cmdline.c"
     "${ARGON_ROOT}/components/argon_kernel/src/console/codepage.c"
@@ -151,6 +152,7 @@ add_executable(argon_tests
     test_path.c
     test_cfg.c
     test_appcfg.c
+    test_edgepull.c
     "${ARGON_ROOT}/components/argon_kernel/src/core/appcfg_text.c"
     test_place.c
     test_screen.c

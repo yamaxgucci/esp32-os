@@ -1502,6 +1502,7 @@ static const ag_proc_api_t k_proc = {
     .migrate_save = ag_migrate_save,
     .migrate_restore = ag_migrate_restore,
     .then = api_then,
+    .keep_edges = ag_proc_keep_edges,
 };
 
 /* ---------------------------------------------------------------------- */

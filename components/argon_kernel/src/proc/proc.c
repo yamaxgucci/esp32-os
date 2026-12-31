@@ -14,6 +14,7 @@
 #include <argon/console.h>
 #include <argon/device.h>
 #include <argon/hostfs.h>
+#include <argon/home.h>
 #include <argon/session.h>
 #include <argon/audio.h>
 #include <argon/display.h>
@@ -543,6 +544,7 @@ static void reap(proc_t *p)
     (void)ag_net_close_owned_by(p->pid);
 
     const bool restore_tty = (ag_session_focused_pid() == p->pid);
+    ag_home_ended(ag_session_slot_of(p->pid), p->pid, p->path);
     ag_session_ended(p->pid, p->exit_code);
     ag_session_unbind(p->pid);
     if (restore_tty) {
@@ -2617,6 +2619,35 @@ bool ag_proc_take_focus_event(ag_event_t *out)
     out->type = (kind == 1u) ? AG_EV_FOCUS_GAINED : AG_EV_FOCUS_LOST;
     out->ts = (ag_time_t)ag_port_us();
     return true;
+}
+
+ag_err_t ag_proc_path_of(ag_pid_t pid, char *out, size_t cap)
+{
+    ag_err_t err = -AG_ENOENT;
+    lock();
+    const proc_t *p = by_pid(pid);
+    if (p != NULL) {
+        err = ag_path_resolve(p->path, p->cwd, out, cap);
+    }
+    unlock();
+    return err;
+}
+
+void ag_proc_keep_edges(bool keep)
+{
+    proc_t *p = current();
+    if (p != NULL) {
+        p->edges = keep;
+    }
+}
+
+bool ag_proc_keeps_edges(ag_pid_t pid)
+{
+    lock();
+    const proc_t *p = by_pid(pid);
+    const bool    keep = p != NULL && p->edges;
+    unlock();
+    return keep;
 }
 
 void ag_proc_heartbeat(void)

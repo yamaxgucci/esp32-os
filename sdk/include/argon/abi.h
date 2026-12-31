@@ -572,9 +572,13 @@ extern "C" {
  * 0.84 crypto->random (27 Dec 2026): the chip's random generator.  An image
  *      had the clock and nothing better, and a key made from the clock is
  *      not a key (apps/esim).  APPENDED past ed25519_verify.
+ *
+ * 0.85 proc->keep_edges (31 Dec 2026): a program that uses the bottom edge of
+ *      the glass itself says so.  A pull up from there leaves any program for
+ *      the home program, when one is installed.  APPENDED past then.
  */
 #define AG_ABI_MAJOR 0u
-#define AG_ABI_MINOR 84u
+#define AG_ABI_MINOR 85u
 
 /* ------------------------------------------------------------------------ */
 /* Basic types                                                              */
@@ -731,6 +735,11 @@ enum ag_errno {
 #define AG_SINCE_84 AG__LATE(84)
 #else
 #define AG_SINCE_84
+#endif
+#if defined(AG_APP_ABI_MINOR) && AG_APP_ABI_MINOR < 85
+#define AG_SINCE_85 AG__LATE(85)
+#else
+#define AG_SINCE_85
 #endif
 
 /*
@@ -3102,6 +3111,14 @@ typedef struct ag_proc_api {
      * it did not start (31 Dec 2026; a kernel before that leaves it as it is).
      */
     ag_err_t (*then)(const char *cmdline) AG_SINCE_79;
+
+    /*
+     * ABI 0.85: this process works the edges of the glass itself - a game with
+     * its buttons there, a keyboard.  A quick pull up from the bottom edge then
+     * stays with it, and leads home only when the finger has first rested at
+     * the edge for half a second.
+     */
+    void (*keep_edges)(bool keep) AG_SINCE_85;
 } ag_proc_api_t;
 
 #define AG_THEN_MAX  2u

@@ -72,6 +72,7 @@ typedef struct {
      */
     ag_pid_t          parent;
     volatile bool     signalled;
+    bool              edges;        /* works the edges of the glass itself (0.85) */
     jmp_buf           exit_jump;
 
     /*

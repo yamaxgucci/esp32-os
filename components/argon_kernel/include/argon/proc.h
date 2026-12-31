@@ -150,6 +150,11 @@ ag_err_t ag_proc_info(uint32_t index, ag_procinfo_t *out);
 
 /* State of a live pid; -AG_ENOENT if it is gone. */
 ag_err_t ag_proc_state_of(ag_pid_t pid, ag_proc_state_t *out);
+/* The file it was started from, resolved. */
+ag_err_t ag_proc_path_of(ag_pid_t pid, char *out, size_t cap);
+/* ABI 0.85: this process works the edges of the glass itself. */
+void ag_proc_keep_edges(bool keep);
+bool ag_proc_keeps_edges(ag_pid_t pid);
 
 /* "running", "background", "finished" - for ps and for the journal. */
 const char *ag_proc_state_name(ag_proc_state_t state);

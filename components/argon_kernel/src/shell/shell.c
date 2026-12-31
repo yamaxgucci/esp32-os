@@ -18,6 +18,7 @@
 #include <argon/budget.h>
 #include <argon/console.h>
 #include <argon/textpanel.h>
+#include <argon/home.h>
 #include <argon/session.h>
 #include <argon/display.h>
 #include <argon/device.h>
@@ -1742,12 +1743,32 @@ static const char *shell_path_env(void)
 }
 
 /*
+ * AUTOEXEC with a home program installed (argon/home.h): that is what the
+ * board shows, so whatever AUTOEXEC would have put on the screen is left out
+ * - a file manager, a desktop - and is there again when home is taken away.
+ * `run /b` is not on the screen and runs.
+ */
+static bool s_boot_home;
+
+static bool home_instead(const char *what)
+{
+    if (s_boot_home) {
+        ag_console_printf("AUTOEXEC: %s not started, there is a home program\n",
+                          what);
+    }
+    return s_boot_home;
+}
+
+/*
  * Spawn into the focused user slot.  `path` is the resolved image; argv[0]
  * should be that path (or the name the user typed — loader uses `path`).
  */
 static int spawn_in_slot(const char *path, int argc, char **argv,
                          bool detach_only, bool system_core)
 {
+    if (!detach_only && home_instead(path)) {
+        return 0;
+    }
     if (ag_session_is_system()) {
         ag_console_puts("run: use a user slot (Alt+1..4)\n");
         return 1;
@@ -6273,6 +6294,9 @@ int ag_fm_main(int argc, char **argv);
 
 static int cmd_fm(int argc, char **argv)
 {
+    if (home_instead("fm")) {
+        return 0;
+    }
     if (ag_session_is_system()) {
         ag_console_puts("fm: use a user slot (Alt+1..4)\n");
         return 1;
@@ -6943,6 +6967,9 @@ static const ag_command_t k_commands[] = {
     {"slots", "", "list session slots (* = focused)", cmd_slots},
     {"kill", "<pid|node.pid>", "stop an application, here or on the other node", cmd_kill},
     {"migrate", "<pid>", "move a running program to the other node", cmd_migrate},
+    {"home", "[<program> [arguments]|off]",
+     "the program the board shows by itself: go, install, take away",
+     ag_home_command},
     {"fg", "<slot|pid>", "focus a session slot (or pid's slot)", cmd_fg},
     {"dir", "[path]", "list a directory", ag_cmd_dir},
     {"cd", "[path]", "change directory", ag_cmd_cd},
@@ -7463,7 +7490,9 @@ void ag_shell_run(void)
     /* Streak clears once a prompt is reachable — not when AUTOEXEC finishes. */
     ag_boot_recovery_shell_ok();
 
+    s_boot_home = ag_home_boot();
     run_autoexec();
+    s_boot_home = false;
 
     ag_console_puts("\nType 'help' for a list of commands.\n");
     ag_console_puts(
@@ -7493,6 +7522,9 @@ static void prompt_loop(void)
          * only the one in front reads it.
          */
         while (!may_read_keys()) {
+            if (sh()->slot == AG_SESSION_FOLLOW) {
+                (void)ag_home_service();
+            }
             ag_port_task_delay(ag_port_ms_to_ticks(50));
         }
 
@@ -7519,6 +7551,15 @@ static void prompt_loop(void)
                        (int)s_last_status);
                 continue;
             }
+            /* And with nothing left to run, the home program (argon/home.h). */
+            if (sh()->slot == AG_SESSION_FOLLOW &&
+                ag_home_take(slot, then, sizeof(then))) {
+                s_last_status = ag_shell_execute(then);
+                if (s_last_status != 0) {
+                    ag_home_failed();
+                }
+                continue;
+            }
         }
 
         ag_lineedit_reset(&s_line);
@@ -7532,6 +7573,14 @@ static void prompt_loop(void)
                 ag_console_set_live(NULL, NULL);
                 ag_console_unlock();
                 break;
+            }
+
+            if (sh()->slot == AG_SESSION_FOLLOW && ag_home_service() &&
+                !ag_session_is_system()) {
+                ag_console_lock();
+                ag_console_set_live(NULL, NULL);
+                ag_console_unlock();
+                break; /* the edge was pulled over the prompt */
             }
 
             ag_event_t ev;

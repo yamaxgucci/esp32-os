@@ -607,6 +607,15 @@ static inline ag_err_t ag_then(const char *cmdline)
     ag_err_t (*then)(const char *) = AG_GET(g_ag_api->proc, then);
     return then != NULL ? then(cmdline) : -AG_ENOSYS;
 }
+/* The edges of the glass are this program's own (see keep_edges in abi.h);
+ * nothing before 0.85, where nobody else took them. */
+static inline void ag_keep_edges(bool keep)
+{
+    void (*fn)(bool) = AG_GET(g_ag_api->proc, keep_edges);
+    if (fn != NULL) {
+        fn(keep);
+    }
+}
 static inline ag_pid_t ag_spawn(const char *path, int argc, const char **argv,
                                 uint32_t flags)
 {

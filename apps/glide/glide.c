@@ -67,7 +67,7 @@ static uint32_t mix_rgb(uint32_t a, uint32_t b, float t)
 
 enum { S_HOME, S_PROGRAMS, S_SETTINGS, S_SYSTEM, S_LAUNCH };
 enum { A_NONE, A_BACK, A_OPEN, A_RUN, A_ACCENT, A_TOGGLE, A_HOUR, A_MINUTE, A_DARK, A_NEXT };
-enum { T_SLOW, T_METER, T_24H, T_COUNT };
+enum { T_SLOW, T_METER, T_24H, T_HOME, T_COUNT };
 
 typedef struct { float x, y, w, h; } box_t;
 
@@ -95,8 +95,9 @@ typedef struct {
 static item_t s_item[80]; /* what can be touched on the top screen */
 static int    s_items;
 
-static bool        s_on[T_COUNT] = {false, false, true};
+static bool        s_on[T_COUNT] = {false, false, true, false};
 static int         s_acc;
+static char        s_self[64]; /* the file this is */
 static mo_spring_t s_knob[T_COUNT], s_dot; /* the switches; the ring around the accent */
 static float       s_ar, s_ag, s_ab;       /* the accent on its way to another */
 
@@ -107,6 +108,7 @@ static float     s_slow = 1;
 #define SHEET 142.0f
 static mo_spring_t s_sheet;
 static uint32_t    s_sheet_focus; /* what had the focus under it */
+static bool        s_script; /* a measurement: nothing is really started */
 static bool        s_dark;        /* the light is off until somebody touches something */
 
 static bool     s_exit, s_moving, s_keys; /* s_keys: the last hand was on the keyboard */
@@ -484,9 +486,13 @@ static mo_view_t row(uint32_t id, int i, float y, float h, float p, const char *
     return v;
 }
 
+static bool s_home_can; /* this system has a home program: a fourth switch */
+
 static void draw_settings(int lv, float p)
 {
-    s_l[lv].max = 52 + 5 * 56 - H + 8;
+    const int   n = s_home_can ? 4 : 3;
+    const float ty = 108 + (float)n * 56;
+    s_l[lv].max = ty + 56 - H + 8;
     char b[8];
     mo_view_t v = row(ID(2, 1, 0), 0, 52, 50, p, "Colour", NULL);
     for (int i = 0; i < 6; i++) {
@@ -501,12 +507,13 @@ static void draw_settings(int lv, float p)
     mo_ring(ID(2, 2, 9), dx - 12, 65, 24, 24, 12, 2, C_TEXT, 1);
     mo_view = v;
 
-    static const struct { const char *name, *what; int t; } R[3] = {
+    static const struct { const char *name, *what; int t; } R[4] = {
         {"Slow motion", "Everything four times slower", T_SLOW},
         {"Frame meter", "Time of the worst frame, on top", T_METER},
         {"24-hour clock", "17:30 or 5:30 PM", T_24H},
+        {"Home", "Opens by itself, and after programs", T_HOME},
     };
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < n; i++) {
         const float y = 108 + (float)i * 56;
         const uint32_t key = KEY(A_TOGGLE, R[i].t);
         item(key, 14, y, 292, 50, 14, true);
@@ -515,11 +522,11 @@ static void draw_settings(int lv, float p)
         toggle(ID(2, 3, i * 8 + 3), R[i].t, 252, y + 13);
         mo_view = o;
     }
-    v = row(ID(2, 4, 0), 4, 276, 50, p, "Time", NULL);
+    v = row(ID(2, 4, 0), n + 1, ty, 50, p, "Time", NULL);
     snprintf(b, sizeof(b), "%02u", s_now.hour);
-    stepper(ID(2, 4, 8), A_HOUR, 108, 301, b);
+    stepper(ID(2, 4, 8), A_HOUR, 108, ty + 25, b);
     snprintf(b, sizeof(b), "%02u", s_now.minute);
-    stepper(ID(2, 4, 16), A_MINUTE, 217, 301, b);
+    stepper(ID(2, 4, 16), A_MINUTE, 217, ty + 25, b);
     mo_view = v;
 }
 
@@ -810,6 +817,39 @@ static void change_time(int dh, int dm)
     s_sec = -1;
 }
 
+/*
+ * The program the system shows by itself is the one named in HOME.CFG (see
+ * argon/home.h in the kernel): a file here, beside this one, and nothing else.
+ */
+static const char *home_file(void)
+{
+    const bool chip = !strncmp(s_self, "/sys/", 5) || s_self[0] == 'c' || s_self[0] == 'C';
+    return chip ? "C:\\HOME.CFG" : "A:\\HOME.CFG";
+}
+
+static bool home_is_me(void)
+{
+    char b[256];
+    const ag_handle_t h = ag_open(home_file(), AG_O_RDONLY);
+    if (h < 0) return false;
+    const int32_t n = ag_read(h, b, sizeof(b) - 1);
+    ag_close(h);
+    b[n > 0 ? n : 0] = 0;
+    return strstr(b, s_self) != NULL;
+}
+
+static bool home_set(bool on)
+{
+    char b[160];
+    if (s_script || !s_self[0]) return false;
+    if (!on) return ag_unlink(home_file()) == AG_OK;
+    const int n = snprintf(b, sizeof(b), "; the program this board shows by itself; delete this file to have none\nprogram = \"%s\"\n", s_self);
+    const ag_handle_t h = ag_open(home_file(), AG_O_WRONLY | AG_O_CREATE | AG_O_TRUNC);
+    if (h < 0) return false;
+    const bool ok = ag_write(h, b, (size_t)n) == n;
+    return ag_close(h) == AG_OK && ok;
+}
+
 static void act(uint32_t key)
 {
     const int a = (int)(key >> 16), n = (int16_t)(key & 0xFFFF);
@@ -822,6 +862,7 @@ static void act(uint32_t key)
             s_on[n] = !s_on[n], s_knob[n].to = s_on[n] ? 1 : 0;
             if (n == T_SLOW) s_slow = s_on[n] ? 4 : 1, feels();
             if (n == T_24H) s_sec = -1;
+            if (n == T_HOME && !home_set(s_on[n])) s_on[n] = !s_on[n], s_knob[n].to = s_on[n] ? 1 : 0;
             break;
         case A_HOUR: change_time(n, 0); break;
         case A_MINUTE: change_time(0, n); break;
@@ -1093,7 +1134,7 @@ static void take(const ag_event_t *e)
 
 /* ---- a program ----------------------------------------------------------- */
 
-static bool s_script; /* a measurement: nothing is really started */
+
 
 /* A finger for the programs that wait for one: chords, broken, on their keyboard. */
 static void play_keys(uint32_t ms)
@@ -1129,7 +1170,6 @@ static bool in_front(ag_pid_t pid)
  * switches and the screen as they were: /back:program,scroll,accent,switches,keys,
  * and what it returned.
  */
-static char s_self[64];
 static bool s_left; /* the program is next */
 
 static bool leave_for(int i)
@@ -1164,6 +1204,7 @@ static void come_back(const char *a)
     s_l[1].focus = KEY(A_RUN, v[0]);
     open_screen(S_LAUNCH, v[0]);
     mo_set(&s_l[2].p, 1);
+    if (v[5] == -AG_EKILLED) v[5] = 0; /* sent home by hand */
     s_why = v[5] < 0 ? ag_strerror(v[5]) : v[5] ? "It stopped with an error" : NULL;
     if (!s_why) go_back();
 }
@@ -1202,6 +1243,7 @@ static bool start_program(int i, bool demo)
             if (ag_interrupted() || (quit && ms > (uint32_t)(quit + 40) * 1000)) (void)ag_kill(child);
         }
     const uint32_t took = ag_millis() - t0;
+    if (status == -AG_EKILLED || err == -AG_EKILLED) status = 0, err = AG_OK; /* sent home by hand */
     while (!mo_open() && !s_exit) ag_delay(200);
     ag_flush_input();
     s_why = err != AG_OK ? ag_strerror(err) : status ? "It stopped with an error" : NULL;
@@ -1555,6 +1597,8 @@ int ag_main(int argc, char **argv)
     s_ar = (float)(k_accent[0] >> 16), s_ag = (float)(k_accent[0] >> 8 & 255), s_ab = (float)(k_accent[0] & 255);
     mo_set(&s_knob[T_24H], 1);
     if (back) come_back(back), s_ar = (float)(k_accent[s_acc] >> 16), s_ag = (float)(k_accent[s_acc] >> 8 & 255), s_ab = (float)(k_accent[s_acc] & 255);
+    s_home_can = AG_HAS(ag_api()->proc, keep_edges);
+    s_on[T_HOME] = s_home_can && home_is_me(), mo_set(&s_knob[T_HOME], s_on[T_HOME] ? 1 : 0);
     if (measure) bench();
     if (s_demo) demo();
     while (!s_exit && !measure) frame();

@@ -29,6 +29,7 @@
 #include <argon/power.h>
 #include <argon/place.h>
 #include <argon/proc.h>
+#include <argon/home.h>
 #include <argon/session.h>
 #include <argon/vfs.h>
 
@@ -160,6 +161,9 @@ static void explain_how_to_stop(void)
  */
 static bool hotkeys(ag_event_t *ev)
 {
+    if (ag_home_pointer(ev)) {
+        return true;
+    }
     if (ev->type != AG_EV_KEY_DOWN) {
         return false;
     }
