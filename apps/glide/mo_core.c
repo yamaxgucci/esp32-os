@@ -76,12 +76,14 @@ AG_HOT bool mo_run(mo_spring_t *s, const mo_feel_t *f)
 
 #define NODES   256
 #define LETTERS 4096
+#define NODES_SMALL   160 /* the most any screen of GLIDE has is 120 */
+#define LETTERS_SMALL 1536
 #define HASH    1024u /* a power of two */
 
 typedef struct {
-    mo_node_t n[NODES];
-    char      text[LETTERS];
     int       count, letters;
+    char     *text;
+    mo_node_t n[];
 } list_t;
 
 static list_t  *s_list[2];
@@ -89,12 +91,13 @@ static int      s_cur;
 static int16_t *s_hash;
 static int16_t *s_was; /* a node of this frame -> the same one in the last, or -1 */
 static uint8_t *s_kept;
+static int      s_nodes, s_letters; /* room in a list */
 
 mo_view_t  mo_view;
 mo_stats_t mo_stats;
 uint16_t  *mo_times, *mo_shadow;
 int        mo_w, mo_h;
-bool       mo_all, mo_two_cores = true;
+bool       mo_all, mo_two_cores = true, mo_small;
 
 static bool s_fresh; /* nothing on the glass is ours */
 
@@ -115,7 +118,7 @@ static mo_node_t *add(uint32_t id, int kind, float a, float x0, float y0, float 
 {
     list_t *l = s_list[s_cur];
     const int k = (int)(mo_01(a * mo_view.a) * 255 + 0.5f);
-    if (k < 4 || l->count >= NODES) return NULL;
+    if (k < 4 || l->count >= s_nodes) return NULL;
     const mo_view_t *v = &mo_view;
     const int16_t bx0 = cut(mo_floor(x0), v->x0, v->x1), bx1 = cut(mo_ceil(x1), v->x0, v->x1);
     const int16_t by0 = cut(mo_floor(y0), v->y0, v->y1), by1 = cut(mo_ceil(y1), v->y0, v->y1);
@@ -157,7 +160,7 @@ float mo_text_w(const mo_font_t *f, const char *s)
     for (; *s; s++) {
         uint8_t c = (uint8_t)*s;
         if (c < f->first || c > f->last) c = f->first;
-        w += f->g[c - f->first].adv;
+        w += mo_glyph(f, c - f->first).adv;
     }
     return (float)w;
 }
@@ -172,7 +175,7 @@ void mo_text(uint32_t id, const mo_font_t *f, const char *s, float x, float y, u
     x = v->ox + mo_round(x) * v->s, y = v->oy + mo_round(y) * v->s;
     list_t *l = s_list[s_cur];
     const size_t len = strlen(s) + 1;
-    if ((size_t)l->letters + len > LETTERS) return;
+    if ((size_t)l->letters + len > (size_t)s_letters) return;
     mo_node_t *n = add(id, MO_TEXT, a, x - 3, y - (float)f->asc * v->s - 1, x + w * v->s + 4,
                        y + (float)f->desc * v->s + 1);
     if (!n) return;
@@ -324,7 +327,7 @@ static bool s_tall;
 
 /* Neighbours of one length become one piece while it fits the buffer: a shape
  * has rows to work out in every piece it crosses, and every piece is a write. */
-#define PIECE     (240 * 32) /* pixels in a buffer */
+static int s_piece; /* pixels in a buffer */
 #define PIECE_DIP 48         /* across the scan: it has to be past all of a piece */
 static void add_run(int l, int r, int b)
 {
@@ -334,7 +337,7 @@ static void add_run(int l, int r, int b)
     if (s_run_n) {
         run_t    *q = &s_runs[s_run_n - 1];
         const int wide = s_tall ? b1 - q->x0 : b1 - q->y0;
-        if (wide <= PIECE_DIP && wide * (a1 - a0) <= PIECE &&
+        if (wide <= PIECE_DIP && wide * (a1 - a0) <= s_piece &&
             (s_tall ? q->x1 == b0 && q->y0 == a0 && q->y1 == a1 : q->y1 == b0 && q->x0 == a0 && q->x1 == a1)) {
             if (s_tall) q->x1 = (int16_t)b1;
             else q->y1 = (int16_t)b1;
@@ -616,6 +619,37 @@ static AG_HOT void helper(void *arg)
     }
 }
 
+/* From the program's arena; what does not fit there, beside it. */
+void *mo_get(size_t n)
+{
+    void *p = ag_malloc_caps(n, AG_MEM_ZERO);
+    return p ? p : ag_malloc_caps(n, AG_MEM_FAST | AG_MEM_ZERO);
+}
+
+/*
+ * Reading the pictures out of flash costs the S3 a millisecond of a frame that
+ * fills the glass, and it has megabytes to keep them in.
+ */
+static const uint8_t *keep(const uint8_t *far, size_t n)
+{
+    uint32_t *p = ag_malloc((n + 7) & ~(size_t)3);
+    if (!p) return far;
+    for (size_t i = 0; i < (n + 3) / 4; i++) p[i] = mo_far_word(far + i * 4);
+    return (const uint8_t *)p;
+}
+void mo_keep_font(mo_font_t *f)
+{
+    if (mo_small) return;
+    const int        n = f->last - f->first + 1;
+    const mo_glyph_t g = mo_glyph(f, n - 1);
+    f->bits = keep(f->bits, g.at + (size_t)((g.w + 1) >> 1) * g.h);
+    f->g = (const mo_glyph_t *)(const void *)keep((const uint8_t *)f->g, (size_t)n * sizeof(*f->g));
+}
+void mo_keep_mask(mo_mask_t *m)
+{
+    if (!mo_small) m->bits = keep(m->bits, (size_t)((m->w + 1) >> 1) * m->h);
+}
+
 bool mo_open(void)
 {
     ag_gfxinfo_t g;
@@ -624,14 +658,23 @@ bool mo_open(void)
     s_bands = (mo_h + CELL - 1) / CELL;
     if (mo_w > 32 * CELL || s_bands > BANDS || (mo_w & 1)) return false;
     if (!s_list[0]) {
-        s_list[0] = ag_malloc_caps(sizeof(list_t), AG_MEM_ZERO);
-        s_list[1] = ag_malloc_caps(sizeof(list_t), AG_MEM_ZERO);
-        s_hash = ag_malloc_caps(HASH * 2 + NODES * 3, AG_MEM_ZERO);
-        mo_times = ag_malloc_caps(MO_TIMES * 2, AG_MEM_ZERO);
-        if (!s_list[0] || !s_list[1] || !s_hash || !mo_times) return false;
-        s_was = s_hash + HASH, s_kept = (uint8_t *)(s_was + NODES);
+        /* What the board has decides, not which board it is. */
+        ag_meminfo_t m;
+        ag_meminfo(&m);
+        mo_small = m.arena_total < 512 * 1024;
+        s_nodes = mo_small ? NODES_SMALL : NODES, s_letters = mo_small ? LETTERS_SMALL : LETTERS;
+        const size_t nodes = sizeof(list_t) + (size_t)s_nodes * sizeof(mo_node_t);
+        for (int i = 0; i < 2; i++) {
+            if (!(s_list[i] = mo_get(nodes + (size_t)s_letters))) return false;
+            s_list[i]->text = (char *)s_list[i] + nodes;
+        }
+        s_hash = mo_get(HASH * 2 + (size_t)s_nodes * 3);
+        if (!s_hash) return false;
+        if (!mo_small) mo_times = mo_get(MO_TIMES * 2);
+        s_was = s_hash + HASH, s_kept = (uint8_t *)(s_was + s_nodes);
     }
-    const size_t band = (size_t)(PIECE > mo_w * CELL ? PIECE : mo_w * CELL) * 2;
+    s_piece = mo_small ? mo_w * CELL : 240 * 32;
+    const size_t band = (size_t)(s_piece > mo_w * CELL ? s_piece : mo_w * CELL) * 2;
     sy = ag_malloc_caps(sizeof(*sy), AG_MEM_FAST | AG_MEM_ZERO);
     bool ok = sy != NULL;
     for (int i = 0; i < BUFS; i++) ok &= (s_buf[i] = ag_malloc_caps(band, AG_MEM_FAST | AG_MEM_ALIGN32)) != NULL;
@@ -708,7 +751,7 @@ bool mo_end(void)
     }
     const uint32_t us = mo_now() - t0 - (st->wait_us - w0); /* waiting for the scan is not work */
     st->last_us = (uint16_t)(us > 65535 ? 65535 : us);
-    if (st->drawn < MO_TIMES) mo_times[st->drawn] = st->last_us;
+    if (mo_times && st->drawn < MO_TIMES) mo_times[st->drawn] = st->last_us;
     st->drawn++, st->runs += (uint32_t)s_run_n;
     return true;
 }

@@ -26,6 +26,13 @@
 
 /* ---- pictures: 4 bits of coverage a pixel, rows padded to a byte ---------- */
 
+/*
+ * Letters and icons are ninety kilobytes, which a board without PSRAM does not
+ * have: they stay in flash, among the code, and there only whole words can be
+ * read (mo_far_word in mo_i.h).
+ */
+#define MO_FAR __attribute__((section(".cold_rodata.mo"), aligned(4)))
+
 typedef struct {
     int8_t   bx, by; /* from the pen and the baseline to the top left corner */
     uint8_t  w, h, adv;
@@ -42,6 +49,10 @@ typedef struct {
     uint8_t        w, h;
     const uint8_t *bits;
 } mo_mask_t;
+
+/* After mo_open: into PSRAM, on a board that has it. */
+void mo_keep_font(mo_font_t *f);
+void mo_keep_mask(mo_mask_t *m);
 
 /* ---- springs ------------------------------------------------------------- */
 
@@ -123,8 +134,10 @@ extern uint16_t  *mo_shadow; /* a copy of the glass, when somebody wants one */
 extern int        mo_w, mo_h;
 extern bool       mo_all;       /* send the whole glass every frame (a test) */
 extern bool       mo_two_cores;
+extern bool       mo_small; /* the board has no PSRAM: shorter lists, smaller buffers; known after mo_open */
 extern bool       mo_sync; /* follow the panel's own clock, if it tells; set before mo_open */
 
+void *mo_get(size_t n); /* zeroed, wherever there is room; ag_free */
 bool mo_open(void);  /* takes the display and the memory, starts the second core */
 void mo_close(void); /* gives all of it back */
 void mo_pause(bool on); /* while another slot is in front */

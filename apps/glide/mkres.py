@@ -28,7 +28,7 @@ def pack(im):
 
 
 def dump(name, b):
-    out.append("static const uint8_t %s[%d] = {" % (name, max(1, len(b))))
+    out.append("static MO_FAR const uint8_t %s[%d] = {" % (name, max(1, len(b))))
     for i in range(0, len(b), 24):
         out.append("    " + ",".join(str(v) for v in b[i:i + 24]) + ",")
     out.append("};")
@@ -57,11 +57,11 @@ def font(name, file, size, first, last, only=None, tabular=None):
             adv = tabular
         gl.append((x0, y0, w, h, adv, at))
     dump(name + "_bits", bits)
-    out.append("static const mo_glyph_t %s_g[] = {" % name)
+    out.append("static MO_FAR const mo_glyph_t %s_g[] = {" % name)
     for g in gl:
         out.append("    {%d, %d, %d, %d, %d, %d}," % g)
     out.append("};")
-    out.append("const mo_font_t %s = {%d, %d, %d, %d, %s_g, %s_bits};\n" % (name, ord(first), ord(last), asc, desc, name, name))
+    out.append("mo_font_t %s = {%d, %d, %d, %d, %s_g, %s_bits};\n" % (name, ord(first), ord(last), asc, desc, name, name))
     return len(bits)
 
 
@@ -279,7 +279,7 @@ def main():
             b = pack(p.done())
             n += len(b)
             dump("%s_%s" % (fn.__name__, tag), b)
-    out.append("const mo_mask_t g_icon[ICONS][2] = {")
+    out.append("mo_mask_t g_icon[ICONS][2] = {")
     for fn in ICONS:
         out.append("    {{26, 26, %s_s}, {60, 60, %s_l}}," % (fn.__name__, fn.__name__))
     out.append("};")
@@ -288,9 +288,9 @@ def main():
         f.write("\n".join(out) + "\n")
     with open(os.path.join(HERE, "res.h"), "w", newline="\n") as f:
         f.write("/* Made by mkres.py; do not edit. */\n#ifndef GLIDE_RES_H\n#define GLIDE_RES_H\n#include \"mo.h\"\n"
-                "extern const mo_font_t f_clock, f_title, f_body, f_small;\nenum {\n    "
+                "extern mo_font_t f_clock, f_title, f_body, f_small;\nenum {\n    "
                 + ", ".join("IC_" + fn.__name__.upper() for fn in ICONS) + ", ICONS\n};\n"
-                "/* 26 and 60 pixels */\nextern const mo_mask_t g_icon[ICONS][2];\nextern const char *const g_icon_name[ICONS];\n#endif\n")
+                "/* 26 and 60 pixels */\nextern mo_mask_t g_icon[ICONS][2];\nextern const char *const g_icon_name[ICONS];\n#endif\n")
     print(n, "bytes of pictures")
 
 

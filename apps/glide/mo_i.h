@@ -15,6 +15,17 @@ typedef struct {
     int16_t  bx0, by0, bx1, by1; /* what it can touch, already cut; x1, y1 are past the end */
 } mo_node_t;
 
+static inline uint32_t mo_far_word(const void *p) { return *(const volatile uint32_t *)p; }
+
+static inline mo_glyph_t mo_glyph(const mo_font_t *f, int i)
+{
+    union { uint32_t w[3]; mo_glyph_t g; } u;
+    const uint32_t *p = (const uint32_t *)(const void *)&f->g[i];
+    for (int k = 0; k < 3; k++) u.w[k] = mo_far_word(p + k);
+    return u.g;
+}
+_Static_assert(sizeof(mo_glyph_t) == 12, "mo_glyph reads three words");
+
 /* A piece of the glass being drawn. */
 typedef struct {
     uint16_t *px; /* the pixel x0, y0 */

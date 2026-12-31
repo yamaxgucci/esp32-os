@@ -178,6 +178,7 @@ static void read_clock(void)
 
 /* The programs: those of GLIDE.CFG, or every .AXE where programs are kept. */
 #define PROGRAMS 60
+static int s_room = PROGRAMS; /* fewer on a board without PSRAM */
 typedef struct {
     char     path[48], name[20], what[34], demo[40]; /* demo: how it plays by itself; empty, it does not */
     uint8_t  icon;
@@ -200,7 +201,7 @@ static bool has(const char *s, const char *word)
 
 static void add_program(const char *dir, const char *file)
 {
-    if (s_progs >= PROGRAMS || !ag_ends_with_i(file, ".axe") || strlen(dir) + strlen(file) >= 48) return;
+    if (s_progs >= s_room || !ag_ends_with_i(file, ".axe") || strlen(dir) + strlen(file) >= 48) return;
     if (has(file, "glide") || has(file, "fastput") || has(file, "fastget")) return;
     program_t *p = &s_prog[s_progs];
     snprintf(p->path, sizeof(p->path), "%s%s", dir, file);
@@ -242,11 +243,12 @@ static bool read_config(void)
     static const char *const COLOUR[8] = {"blue", "mint", "amber", "coral", "violet", "pink", "cyan", "grey"};
     const ag_handle_t h = ag_open("A:\\GLIDE.CFG", AG_O_RDONLY);
     if (h < 0) return false;
-    char *t = ag_malloc(8192);
-    const int32_t n = t ? ag_read(h, t, 8191) : 0;
+    const int32_t size = s_room < PROGRAMS ? 4096 : 8192;
+    char *t = ag_malloc((size_t)size);
+    const int32_t n = t ? ag_read(h, t, (size_t)size - 1) : 0;
     (void)ag_close(h);
     if (n > 0) t[n] = 0;
-    for (char *l = n > 0 ? t : NULL, *next; l && *l && s_progs < PROGRAMS; l = next) {
+    for (char *l = n > 0 ? t : NULL, *next; l && *l && s_progs < s_room; l = next) {
         for (next = l; *next && *next != '\n'; next++) { }
         if (*next) *next++ = 0;
         while (*l == ' ' || *l == '\t') l++;
@@ -1229,7 +1231,7 @@ static void scene(const char *name, const char *pic, const step_t *k, int n)
     if (!s.drawn) { out("%-22s nothing drawn\n", name); return; }
     static uint16_t *t;
     const int c = (int)(s.drawn < MO_TIMES ? s.drawn : MO_TIMES);
-    if (!t) t = ag_malloc(MO_TIMES * 2);
+    if (!t && !(t = mo_get(MO_TIMES * 2))) return;
     memcpy(t, mo_times, (size_t)c * 2);
     for (int g = c / 2; g; g /= 2)
         for (int i = g; i < c; i++)
@@ -1247,12 +1249,15 @@ static void scene(const char *name, const char *pic, const step_t *k, int n)
 
 static void bench(void)
 {
-    s_out = ag_malloc_caps(OUT_MAX, AG_MEM_ZERO);
+    if (!(s_out = mo_get(OUT_MAX)) || !mo_times) return;
     s_script = true;
     play(600);
     shot("home");
     out("%-22s tick drwn skip over   med   p95   max  draw  send diff   ui  scr torn  off (ms, us)\n", "scene");
-    out("a frame of the panel: %u us\n", (unsigned)mo_period());
+    ag_meminfo_t m;
+    ag_meminfo(&m);
+    out("a frame of the panel: %u us; free %u KB fast, %u of %u KB of the arena\n", (unsigned)mo_period(),
+        (unsigned)(m.fast_free / 1024), (unsigned)(m.arena_free / 1024), (unsigned)(m.arena_total / 1024));
     SCENE("a new minute", NULL, {O_MINUTE, 0, 900}, {O_MINUTE, 0, 900});
     SCENE("home: the ring", "ring", {O_KEY, AG_KEY_RIGHT, 300}, {O_KEY, AG_KEY_RIGHT, 300}, {O_KEY, AG_KEY_RIGHT, 300}, {O_KEY, AG_KEY_LEFT, 500});
     s_keys = false;
@@ -1311,8 +1316,11 @@ int ag_main(int argc, char **argv)
         if (!strcmp(argv[i], "nosync")) mo_sync = false;
         if (!strcmp(argv[i], "demo")) s_demo = true;
     }
-    s_prog = ag_malloc_caps(sizeof(program_t) * PROGRAMS, AG_MEM_ZERO);
-    if (!s_prog) return 1;
+    ag_meminfo_t m;
+    ag_meminfo(&m);
+    if (m.arena_total < 512 * 1024) s_room = 24;
+    s_prog = ag_malloc_caps(sizeof(program_t) * (size_t)s_room, AG_MEM_ZERO);
+    if (!s_prog) { ag_print("glide: no memory\n"); return 1; }
     ag_sysinfo_get(&s_sys);
     ag_fsinfo_t fs;
     if (ag_mountinfo("A:", &fs) == AG_OK) s_card_free = fs.free, s_card_total = fs.total;
@@ -1322,7 +1330,11 @@ int ag_main(int argc, char **argv)
         ag_gfx_release();
         return 1;
     }
+    if (measure && !mo_times) mo_times = mo_get(MO_TIMES * 2);
     if (pictures) mo_shadow = ag_malloc_caps((size_t)(mo_w * mo_h) * 2, AG_MEM_ZERO);
+    mo_font_t *const fonts[4] = {&f_clock, &f_title, &f_body, &f_small};
+    for (int i = 0; i < 4; i++) mo_keep_font(fonts[i]);
+    for (int i = 0; i < ICONS * 2; i++) mo_keep_mask(&g_icon[i / 2][i % 2]);
     feels();
     s_ar = (float)(k_accent[0] >> 16), s_ag = (float)(k_accent[0] >> 8 & 255), s_ab = (float)(k_accent[0] & 255);
     mo_set(&s_knob[T_24H], 1);
@@ -1331,6 +1343,6 @@ int ag_main(int argc, char **argv)
     while (!s_exit && !measure) frame();
     mo_close();
     ag_print("\x1b[?25h");
-    if (measure) send_results();
+    if (measure && s_out) send_results();
     return 0;
 }

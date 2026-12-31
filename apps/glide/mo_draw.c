@@ -190,11 +190,19 @@ static AG_HOT void draw_ring(const mo_node_t *n, const mo_part_t *p, int x0, int
 static AG_HOT void unpack(uint8_t *o, const uint8_t *bits, int w, int h, int y, int i0, int i1)
 {
     if (y < 0 || y >= h) { memset(o + i0, 0, (size_t)(i1 - i0 + 1)); return; }
-    const uint8_t *b = bits + y * ((w + 1) >> 1);
-    for (int i = i0; i <= i1; i++) {
-        const int k = i - 1;
-        o[i] = k < 0 || k >= w ? 0 : k & 1 ? b[k >> 1] & 15 : b[k >> 1] >> 4;
+    int i = i0;
+    for (; i < 1; i++) o[i] = 0;
+    const int  end = i1 < w ? i1 : w;
+    uintptr_t  at = (uintptr_t)bits + (uint32_t)(y * ((w + 1) >> 1));
+    uint32_t   n = (uint32_t)(at & 3) * 2 + (uint32_t)(i - 1); /* fours of bits, from a whole word on */
+    at = (at & ~(uintptr_t)3) + (n >> 3) * 4, n &= 7;
+    while (i <= end) {
+        uint32_t v = mo_far_word((const void *)at);
+        v = (v & 0x0F0F0F0Fu) << 4 | (v >> 4 & 0x0F0F0F0Fu); /* the left pixel is in the high half of a byte */
+        for (v >>= n * 4; n < 8 && i <= end; n++, i++, v >>= 4) o[i] = (uint8_t)(v & 15);
+        n = 0, at += 4;
     }
+    for (; i <= i1; i++) o[i] = 0;
 }
 
 /* The mask with its top left corner at fx, fy, scaled by s. */
@@ -216,13 +224,27 @@ static AG_HOT void draw_mask(const mo_part_t *p, int x0, int y0, int x1, int y1,
         if (e > ix + w) e = ix + w;
         if (t < iy) t = iy;
         if (b > iy + h) b = iy + h;
+        if (l >= e) return;
+        uint32_t cov[16];
+        for (uint32_t v = 0; v < 16; v++) cov[v] = (v * a * 17u + 128u) >> 8;
+        const uint16_t full = (uint16_t)(c | c >> 16);
         for (int y = t; y < b; y++) {
-            uint16_t *row = p->px + (y - p->y0) * p->w - p->x0;
-            const uint8_t *m = bits + (y - iy) * ((w + 1) >> 1);
-            for (int x = l; x < e; x++) {
-                const int i = x - ix;
-                const uint32_t v = i & 1 ? m[i >> 1] & 15u : m[i >> 1] >> 4;
-                if (v) blend(row + x, c, (v * a * 17u + 128u) >> 8);
+            uint16_t *q = p->px + (y - p->y0) * p->w - p->x0 + l;
+            uintptr_t at = (uintptr_t)bits + (uint32_t)((y - iy) * ((w + 1) >> 1));
+            uint32_t  n = (uint32_t)(at & 3) * 2 + (uint32_t)(l - ix);
+            at = (at & ~(uintptr_t)3) + (n >> 3) * 4, n &= 7;
+            for (int left = e - l; left > 0; at += 4) { /* eight pixels in a word, and most words are empty */
+                uint32_t v = mo_far_word((const void *)at);
+                int      k = 8 - (int)n;
+                if (k > left) k = left;
+                left -= k;
+                if (!v) { q += k, n = 0; continue; }
+                v = ((v & 0x0F0F0F0Fu) << 4 | (v >> 4 & 0x0F0F0F0Fu)) >> n * 4, n = 0;
+                for (; k; k--, q++, v >>= 4) {
+                    const uint32_t o = cov[v & 15];
+                    if (o == 32) *q = full;
+                    else if (o) blend(q, c, o);
+                }
             }
         }
         return;
@@ -270,12 +292,12 @@ static AG_HOT void draw_text(const mo_node_t *n, const mo_part_t *p, int x0, int
     for (const char *s = n->text; *s; s++) {
         uint8_t ch = (uint8_t)*s;
         if (ch < f->first || ch > f->last) ch = f->first;
-        const mo_glyph_t *g = &f->g[ch - f->first];
-        const float gx = pen + (float)g->bx * n->s;
-        pen += (float)g->adv * n->s;
+        const mo_glyph_t g = mo_glyph(f, ch - f->first);
+        const float gx = pen + (float)g.bx * n->s;
+        pen += (float)g.adv * n->s;
         if (gx > (float)x1) break;
-        if (g->w && gx + (float)g->w * n->s + 1 >= (float)x0)
-            draw_mask(p, x0, y0, x1, y1, f->bits + g->at, g->w, g->h, gx, n->y + (float)g->by * n->s, n->s, c, a);
+        if (g.w && gx + (float)g.w * n->s + 1 >= (float)x0)
+            draw_mask(p, x0, y0, x1, y1, f->bits + g.at, g.w, g.h, gx, n->y + (float)g.by * n->s, n->s, c, a);
     }
 }
 
