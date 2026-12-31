@@ -181,6 +181,7 @@ typedef struct {
     void        (*fn)(void *);
     void         *arg;
     volatile bool finished;
+    volatile bool joined; /* and its end was waited for: nobody asks again */
 } ag_thread_rec_t;
 
 /* True when this record is that task; how a thread finds its own process. */

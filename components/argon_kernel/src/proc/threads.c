@@ -44,6 +44,29 @@
 #define AG_THREAD_PRIO_MIN 1
 #define AG_THREAD_PRIO_MAX 10
 
+/*
+ * Threads that have ended and been joined, out of the list.
+ *
+ * They were counted until the process ended, so the fifth thread of a program
+ * was refused however few were running: GLIDE makes one each time a program
+ * hands it the screen back, and after four of them drew on one core
+ * (31 Dec 2026).  Not in join itself, where another may be waiting for the same
+ * thread; and not a finished one nobody joined, whose handle is still good.
+ */
+static void forget_joined(proc_t *p) /* the process table's lock is held */
+{
+    for (uint32_t i = 0; i < AG_PROC_RES_MAX; i++) {
+        if (p->res_slots[i].type != AG_RES_THREAD) {
+            continue;
+        }
+        ag_thread_rec_t *rec = (ag_thread_rec_t *)p->res_slots[i].ref;
+        if (rec != NULL && rec->finished && rec->joined &&
+            ag_reslist_remove(&p->res, AG_RES_THREAD, rec, NULL)) {
+            ag_port_free(rec);
+        }
+    }
+}
+
 static uint32_t thread_count(const proc_t *p)
 {
     return ag_reslist_count_of(&p->res, AG_RES_THREAD);
@@ -183,6 +206,7 @@ static ag_thread_t thread_create_in(proc_t *p, void (*fn)(void *), void *arg,
 
     ag_proc_table_lock();
 
+    forget_joined(p);
     if (thread_count(p) >= AG_THREAD_MAX_PER_PROC) {
         ag_log(AG_LOG_WARN, "proc", "%s already has %u threads", p->name,
                (unsigned)AG_THREAD_MAX_PER_PROC);
@@ -344,6 +368,7 @@ static ag_err_t api_join(ag_thread_t t, uint32_t timeout_ms)
 
     for (uint32_t waited = 0;; waited += 10) {
         if (rec->finished) {
+            rec->joined = true;
             return AG_OK;
         }
         if (timeout_ms != UINT32_MAX && waited >= timeout_ms) {
