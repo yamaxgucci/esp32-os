@@ -175,6 +175,10 @@ files say so in their headers.
 The capture files themselves (`assets/**/*.nam`) are third-party work by the people
 who made them and are **not** in the repository - `.gitignore` excludes them.
 
+GLIDE (`apps/glide`) is Apache-2.0 and its icons are its own; the letters in its
+generated `res.c` are PT Sans under the SIL Open Font License, whose text is
+`apps/browser/font/OFL.txt`.
+
 ## The fonts are public domain, and saying otherwise was a bug
 
 Two files hold nothing but glyph pixels:
