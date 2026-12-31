@@ -1240,7 +1240,7 @@ static void scene(const char *name, const char *pic, const step_t *k, int n)
     for (int i = 0; i < c; i++) over += t[i] > mo_period();
 #define MS(x) (unsigned)((x) / 1000), (unsigned)((x) / 100 % 10)
     out("%-22s %4u %4u %4u %4d %3u.%u %3u.%u %3u.%u %3u.%u %3u.%u %2u.%u %2u.%u %3u%% %4u %4u\n", name, (unsigned)s.ticks,
-        (unsigned)s.drawn, (unsigned)s.skipped, over, MS(t[c / 2]), MS(t[c * 95 / 100]), MS(t[c - 1]),
+        (unsigned)s.drawn, (unsigned)s.skipped, (unsigned)s.slow, MS(t[c / 2]), MS(t[c * 95 / 100]), MS(t[c - 1]),
         MS(s.draw_us / s.drawn), MS(s.send_us / s.drawn), MS(s.build_us / s.ticks), MS((uint32_t)s_ui_us / s.ticks),
         (unsigned)((uint64_t)s.px * 100 / s.drawn / (uint32_t)(mo_w * mo_h)), (unsigned)s.torn, (unsigned)s.off_us);
     if (pic) shot(pic);
@@ -1253,7 +1253,7 @@ static void bench(void)
     s_script = true;
     play(600);
     shot("home");
-    out("%-22s tick drwn skip over   med   p95   max  draw  send diff   ui  scr torn  off (ms, us)\n", "scene");
+    out("%-22s tick drwn skip slow   med   p95   max  draw  send diff   ui  scr torn  off (ms, us)\n", "scene");
     ag_meminfo_t m;
     ag_meminfo(&m);
     out("a frame of the panel: %u us; free %u KB fast, %u of %u KB of the arena\n", (unsigned)mo_period(),

@@ -53,6 +53,16 @@ static AG_HOT void row_paint(paint_t *o, const mo_node_t *n, int y, float per)
     o->flat = false;
 }
 
+void mo_paint_rows(const mo_node_t *n, mo_row_t *to)
+{
+    const float per = 256.0f / n->h;
+    paint_t     c;
+    for (int y = n->by0; y < n->by1; y++, to++) {
+        row_paint(&c, n, y, per);
+        memcpy(to, c.c, sizeof(*to));
+    }
+}
+
 /* x0..x1-1 of a row whose pixel 0 is `row` */
 static AG_HOT void span(uint16_t *row, int x0, int x1, const paint_t *c, uint32_t a)
 {
@@ -75,6 +85,24 @@ static AG_HOT void span(uint16_t *row, int x0, int x1, const paint_t *c, uint32_
     for (; x < x1; x++) row[x] = c->c[x & 3];
 }
 
+/* Solid rows y0..y1-1 of columns x0..x1-1, `c` moving on by `step` rows of colour with each. */
+static AG_HOT void slab(const mo_part_t *p, int x0, int y0, int x1, int y1, const mo_row_t *c, int step)
+{
+    if (x0 >= x1) return;
+    uint16_t *at = p->px + (y0 - p->y0) * p->w + (x0 - p->x0);
+    for (int y = y0; y < y1; y++, at += p->w, c += step) {
+        uint16_t *q = at;
+        int       x = x0, n = x1 - x0;
+        if ((uintptr_t)q & 3u) *q++ = c->c[x++ & 3], n--;
+        const uint32_t u = c->c[x & 3] | (uint32_t)c->c[(x + 1) & 3] << 16;
+        const uint32_t v = c->c[(x + 2) & 3] | (uint32_t)c->c[(x + 3) & 3] << 16;
+        uint32_t *w = (uint32_t *)(void *)q;
+        for (int i = n >> 2; i > 0; i--) { w[0] = u; w[1] = v; w += 2; }
+        if (n & 2) *w++ = u;
+        if (n & 1) *(uint16_t *)(void *)w = c->c[(x + n - 1) & 3];
+    }
+}
+
 static inline uint32_t cover(float d, uint32_t a) /* d: outside by, pixels */
 {
     const float k = 0.5f - d;
@@ -89,6 +117,7 @@ static AG_HOT void draw_box(const mo_node_t *n, const mo_part_t *p, int x0, int 
     paint_t c;
     c.c[0] = c.c[1] = c.c[2] = c.c[3] = rgb565(n->rgb), c.flat = true;
     const bool  grad = n->rgb != n->rgb2;
+    const mo_row_t *const rows = grad ? n->rows : NULL;
     const float per = 256.0f / n->h;
     /* between the corners every row is the same: worked out once */
     const int s0 = mo_ceil(cy - (hh - r) - 0.5f), s1 = mo_floor(cy + (hh - r) - 0.5f);
@@ -96,9 +125,39 @@ static AG_HOT void draw_box(const mo_node_t *n, const mo_part_t *p, int x0, int 
     bool     known = false;
     int      kl = 0, ke = 0, ksl = 0, ksr = 0;
     uint32_t edge[2][3];
+    const bool     fast = a >= 32 && (rows || !grad); /* many rows at once, where they are solid */
+    const mo_row_t flat = {{c.c[0], c.c[0], c.c[0], c.c[0]}};
+    int in0 = y1, in1 = y1;
+    if (fast && inner) {
+        in0 = mo_floor(n->y) + 1, in1 = mo_ceil(n->y + n->h - 1);
+        if (in0 < y0) in0 = y0;
+        if (in1 > y1) in1 = y1;
+        if (in0 >= in1) in0 = in1 = y1;
+    }
     for (int y = y0; y < y1; y++) {
+        if (y == in0 && in0 < in1) {
+            slab(p, x0, y, x1, in1, rows ? &rows[y - n->by0] : &flat, rows != NULL);
+            y = in1 - 1;
+            continue;
+        }
+        if (known && fast && y <= s1) {
+            const int e1 = s1 + 1 < y1 ? s1 + 1 : y1;
+            slab(p, ksl, y, ksr, e1, rows ? &rows[y - n->by0] : &flat, rows != NULL);
+            if (kl < ksl || ksr < ke)
+                for (int i = y; i < e1; i++) {
+                    uint16_t *const row = p->px + (i - p->y0) * p->w - p->x0;
+                    const uint16_t *const k = rows ? rows[i - n->by0].c : flat.c;
+                    for (int x = kl; x < ksl; x++)
+                        if (edge[0][x - kl]) blend(row + x, spread(k[x & 3]), edge[0][x - kl]);
+                    for (int x = ksr; x < ke; x++)
+                        if (edge[1][x - ksr]) blend(row + x, spread(k[x & 3]), edge[1][x - ksr]);
+                }
+            y = e1 - 1;
+            continue;
+        }
         uint16_t *row = p->px + (y - p->y0) * p->w - p->x0;
-        if (grad) row_paint(&c, n, y, per);
+        if (rows) memcpy(c.c, &rows[y - n->by0], sizeof(c.c)), c.flat = false;
+        else if (grad) row_paint(&c, n, y, per);
         const bool straight = y >= s0 && y <= s1;
         if (straight && known) {
             span(row, ksl, ksr, &c, a);

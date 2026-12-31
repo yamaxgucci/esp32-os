@@ -537,6 +537,7 @@ static bool met(const run_t *r, uint64_t from, uint64_t to)
 }
 
 static bool draw_next(void);
+static bool drawn(int i);
 static void send_run(int i, const uint16_t *buf)
 {
     static uint64_t before; /* the last piece was given to the wire after this */
@@ -552,8 +553,13 @@ static void send_run(int i, const uint16_t *buf)
             if (!draw_next()) ag_api()->time->delay_us(20);
         }
     }
+    /* It would only stand and wait for the wire: a piece can be drawn meanwhile.
+     * Where drawing is quick (the S3) that makes the wire wait instead. */
+    static uint64_t free_at;
+    while (mo_small && !drawn(i + 1) && now256() + 250 * 256 < free_at && draw_next()) { }
     const uint64_t t = now256();
     (void)ag_gfx_present(&b);
+    free_at = now256() + (uint64_t)(w * h) * 52; /* 80 MHz; at a slower one it waits, as before */
     if (s_lines) { /* it returns when the one before has gone */
         const uint64_t u = now256();
         if (i && met(r - 1, before, u)) mo_stats.torn++;
@@ -589,6 +595,14 @@ typedef struct {
 } sync_t;
 static sync_t     *sy;
 static uint16_t   *s_buf[BUFS]; /* present has copied it when it returns */
+/*
+ * The rows of gradients, once for the picture: a piece is sixteen pixels wide
+ * where the scan goes by columns, and worked out in every piece they were half
+ * of all the drawing on the CYD.
+ */
+#define ROWS 512
+static mo_row_t *s_rows;
+
 static ag_sem_t    s_wake;
 static ag_thread_t s_helper;
 
@@ -603,6 +617,8 @@ static AG_HOT bool draw_next(void)
     sy->ready[i % BUFS] = i + 1;
     return true;
 }
+
+static bool drawn(int i) { return sy->ready[i % BUFS] == i + 1; }
 
 static AG_HOT void helper(void *arg)
 {
@@ -679,6 +695,7 @@ bool mo_open(void)
     bool ok = sy != NULL;
     for (int i = 0; i < BUFS; i++) ok &= (s_buf[i] = ag_malloc_caps(band, AG_MEM_FAST | AG_MEM_ALIGN32)) != NULL;
     if (!ok) { mo_close(); return false; }
+    s_rows = ag_malloc_caps(ROWS * sizeof(*s_rows), AG_MEM_FAST); /* or without */
     s_wake = ag_sem_create(0, 1);
     if (s_wake) s_helper = ag_thread_create(helper, NULL, "glide2", 4096, 5, AG_THREAD_SYS_CORE);
     find_panel();
@@ -711,8 +728,39 @@ void mo_close(void)
     if (s_wake) ag_sem_delete(s_wake), s_wake = NULL;
     for (int i = 0; i < BUFS; i++)
         if (s_buf[i]) ag_free(s_buf[i]), s_buf[i] = NULL;
+    if (s_rows) ag_free(s_rows), s_rows = NULL;
     if (sy) ag_free(sy), sy = NULL;
     ag_gfx_release();
+}
+
+/*
+ * A picture that does not fit in one refresh comes every second one instead:
+ * thirty a second evenly is smooth, and sixty and thirty by turns is not.  One
+ * that begins with a refresh is overtaken by the scan of the next only after
+ * nearly two, so it is whole as well.
+ */
+static int s_heavy; /* above HEAVY: they do not fit */
+#define HEAVY 8
+static void weigh(uint32_t us)
+{
+    if (us * 256u > (mo_small ? s_period : s_period / 4 * 5)) s_heavy += mo_small ? HEAVY : 3;
+    else if (s_heavy) s_heavy--;
+    if (s_heavy > 2 * HEAVY) s_heavy = 2 * HEAVY;
+}
+
+static void paint_rows(void)
+{
+    list_t *l = s_list[s_cur];
+    int     px = 0, used = 0;
+    for (int i = 0; i < s_run_n; i++) px += (s_runs[i].x1 - s_runs[i].x0) * (s_runs[i].y1 - s_runs[i].y0);
+    if (!s_rows || px < mo_w * mo_h / 6) return;
+    for (int i = 0; i < l->count; i++) {
+        mo_node_t *n = &l->n[i];
+        const int  h = n->by1 - n->by0;
+        if (n->kind != MO_BOX || n->rgb == n->rgb2 || used + h > ROWS || n->bx1 - n->bx0 < 32) continue;
+        mo_paint_rows(n, s_rows + used);
+        n->rows = s_rows + used, used += h;
+    }
 }
 
 bool mo_end(void)
@@ -726,6 +774,7 @@ bool mo_end(void)
     st->build_us += t1 - t0;
     st->ticks += (uint32_t)s_steps;
     if (!s_run_n) return false;
+    paint_rows();
 
     const uint32_t w0 = st->wait_us;
 
@@ -750,6 +799,7 @@ bool mo_end(void)
         st->draw_us += b - a, st->send_us += mo_now() - b;
     }
     const uint32_t us = mo_now() - t0 - (st->wait_us - w0); /* waiting for the scan is not work */
+    weigh(us);
     st->last_us = (uint16_t)(us > 65535 ? 65535 : us);
     if (mo_times && st->drawn < MO_TIMES) mo_times[st->drawn] = st->last_us;
     st->drawn++, st->runs += (uint32_t)s_run_n;
@@ -764,8 +814,11 @@ void mo_wait(bool idle)
     /* Too far into this one, and the scan would come round again before the
      * writing is over: then the next, whole, rather than this one torn.
      * What begins to move after a rest begins with all of its time. */
-    const bool late = gone && s_lines && (now - s_vs) % s_period > (uint64_t)s_period * (idle ? 2 : 6) / 10;
-    if (!gone || late) {
+    const bool     heavy = !idle && s_heavy > HEAVY;
+    const uint32_t least = heavy ? 2 : 1;
+    const bool late = gone && s_lines && (now - s_vs) % s_period > (uint64_t)s_period * (idle || heavy || mo_small ? 2 : 6) / 10;
+    if (gone < least || late) {
+        if (gone + 1 < least) gone = least - 1;
         const uint64_t t = s_vs + (uint64_t)(gone + 1) * s_period;
         while ((now = now256()) < t) {
             const uint32_t left = (uint32_t)((t - now) / 256);
@@ -774,6 +827,7 @@ void mo_wait(bool idle)
         gone++;
     }
     if (!idle && gone > 1) mo_stats.skipped += gone - 1;
+    if (!idle && gone > 2) mo_stats.slow++;
     s_steps = idle ? 1 : gone > 4 ? 4 : (int)gone;
     s_vs += (uint64_t)gone * s_period;
 }

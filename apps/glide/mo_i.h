@@ -10,6 +10,7 @@ typedef struct {
     float    x, y, w, h, r, s; /* on the glass; s: scale of letters, thickness of a ring */
     const void *res;
     const char *text;
+    const void *rows; /* of a gradient, worked out for this picture; or NULL */
     uint8_t  kind, a;
     int16_t  cx0, cy0, cx1, cy1; /* the cut */
     int16_t  bx0, by0, bx1, by1; /* what it can touch, already cut; x1, y1 are past the end */
@@ -32,5 +33,7 @@ typedef struct {
     int       x0, y0, x1, y1, w;
 } mo_part_t;
 
+typedef struct { uint16_t c[4]; } mo_row_t;
+void mo_paint_rows(const mo_node_t *n, mo_row_t *to); /* rows by0..by1 of a gradient */
 void mo_draw_node(const mo_node_t *n, const mo_part_t *p);
 #endif

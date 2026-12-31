@@ -378,6 +378,8 @@
       "out": "ILI9341.SYS", "group": "board",
       "_note": "The panel on the CYD.  --include apps/common is font8x8.h, which is generated (tools/gen_font8x8.py) and shared with ST7789.SYS.",
       "include": ["apps/common"],
+      "gcc": "xtensa-esp32-elf-gcc", "arch": "xtensa",
+      "cflags": "-Os -ffunction-sections -fdata-sections -DLCD_ESP32",
       "src": ["apps/ili9341/ili9341.c"]
     },
     {

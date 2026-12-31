@@ -122,6 +122,7 @@ typedef struct {
     uint32_t ticks, drawn, skipped, px, runs;
     uint32_t draw_us, send_us, build_us;
     uint32_t wait_us; /* for the panel's scan to go past */
+    uint32_t slow;    /* pictures that came more than two refreshes after the last */
     uint32_t torn;    /* pieces the scan met while they were being written */
     uint32_t off_us;  /* the furthest the panel's clock was from where we had it */
     uint16_t last_us;

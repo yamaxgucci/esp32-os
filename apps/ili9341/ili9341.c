@@ -71,6 +71,13 @@ AG_DRV("ILI9341", "0.5", "argon");
  */
 #define LCD_KHZ      40000
 #define LCD_KHZ_MAX  80000
+/*
+ * And with nothing said in SYSTEM.CFG the panel is asked (31 Dec 2026): noise
+ * is written into it at eighty while it is still dark, and read back.  Not one
+ * pixel wrong and it is eighty, anything else and it is forty.  Measured on
+ * this board: four pictures of the whole glass, 1.4 million pixels, none
+ * wrong, with the touch controller being asked all the while.
+ */
 #define LCD_DC       2
 #define LCD_BL      27
 #define LCD_MADCTL 0x40 /* landscape, and no BGR bit: this panel is RGB */
@@ -248,8 +255,62 @@ static bool     s_win_live;
 
 static void window_forget(void) { s_win_live = false; }
 
+/*
+ * Which way the controller counts: along rows, as everything here writes, or
+ * down columns, which is the way this glass is refreshed.  The two address the
+ * same pixels: only the order they arrive in differs.  The same as in
+ * ST7789.SYS.
+ */
+static bool s_strips; /* a program asked for it (AG_IOC_DISPLAY_SCAN) */
+static bool s_down;   /* the controller counts down columns now */
+
+/*
+ * For columns, two bands of sixteen: a piece of a picture is then one write,
+ * and whoever draws has the core back while it is on the wire.  Fifteen
+ * kilobytes, so they are the program's that asked for columns and are there
+ * only as long as it wants them: taken inside its ioctl they are its memory,
+ * and go with it if it goes (lcd_close).  Without them, halves of s_row.
+ */
+#define BAND_PX (LCD_H * 16u)
+static uint16_t *s_band;
+
+static void order(bool down)
+{
+    if (s_down != down) {
+        const uint8_t m = down ? (uint8_t)(LCD_MADCTL ^ 0x20) : (uint8_t)LCD_MADCTL;
+        cmd_data(0x36, &m, 1);
+        s_down = down;
+    }
+}
+
+/*
+ * The same for columns x0.. of rows y0..y1, open to the right edge.  The
+ * s_win_ numbers then mean the other axis: x0/x1 the rows, next/y1 the columns.
+ */
+static void window_down(uint16_t x0, uint16_t y0, uint16_t y1)
+{
+    if (s_win_live && s_down && y0 == s_win_x0 && y1 == s_win_x1 &&
+        x0 == s_win_next) {
+        return;
+    }
+    order(true);
+    const uint8_t ca[4] = {(uint8_t)(y0 >> 8), (uint8_t)y0,
+                           (uint8_t)(y1 >> 8), (uint8_t)y1};
+    const uint8_t pa[4] = {(uint8_t)(x0 >> 8), (uint8_t)x0,
+                           (uint8_t)((LCD_W - 1) >> 8), (uint8_t)(LCD_W - 1)};
+    cmd_data(0x2a, ca, sizeof(ca));
+    cmd_data(0x2b, pa, sizeof(pa));
+    cmd(0x2c);
+    s_win_x0 = y0;
+    s_win_x1 = y1;
+    s_win_y1 = LCD_W - 1;
+    s_win_next = x0;
+    s_win_live = true;
+}
+
 static void window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
+    order(false);
     const uint8_t ca[4] = {(uint8_t)(x0 >> 8), (uint8_t)x0,
                            (uint8_t)(x1 >> 8), (uint8_t)x1};
     const uint8_t pa[4] = {(uint8_t)(y0 >> 8), (uint8_t)y0,
@@ -271,8 +332,8 @@ static void window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
  */
 static void window_for(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
-    if (s_win_live && x0 == s_win_x0 && x1 == s_win_x1 && y0 == s_win_next &&
-        y1 <= s_win_y1) {
+    if (s_win_live && !s_down && x0 == s_win_x0 && x1 == s_win_x1 &&
+        y0 == s_win_next && y1 <= s_win_y1) {
         return;
     }
     /*
@@ -298,6 +359,133 @@ static void window_advance(uint16_t rows)
         s_win_live = false; /* the window is full; the next write must set one */
     }
 }
+
+/* ---- asking the panel --------------------------------------------------- */
+
+#if defined(LCD_ESP32)
+/*
+ * The panel answers on MISO, at a few megahertz where it is written at eighty.
+ * To change the clock through the ABI is to make the port's device anew, 140 us
+ * each way; for the few bytes of an answer the clock register of SPI2 is
+ * changed under it instead, and put back.  The port writes that register only
+ * when the bus goes over to another chip - so the panel is spoken to first, and
+ * an answer during which the touch had the bus is seen by the register and is
+ * no answer.
+ */
+#define SPI2_CLOCK (*(volatile uint32_t *)(uintptr_t)0x3FF64018u)
+#define CLOCK_READ (19u << 12 | 9u << 6 | 19u) /* 80 MHz / 20 */
+
+static bool ask(uint8_t *b, size_t n)
+{
+    settle();
+    window_forget(); /* a command ends the write that was going on */
+    cmd(0x00);
+    const uint32_t was = SPI2_CLOCK;
+    SPI2_CLOCK = CLOCK_READ;
+    const ag_err_t err = io->spi_xfer(LCD_BUS, LCD_CS, b, b, n);
+    if (SPI2_CLOCK != CLOCK_READ) {
+        return false;
+    }
+    SPI2_CLOCK = was;
+    return err == AG_OK;
+}
+
+/*
+ * GSCAN: the line being shown, at the time of the LAST question; 0 between two
+ * refreshes.  An empty clock comes before the sixteen bits.
+ */
+static uint16_t scan_line(void)
+{
+    uint8_t b[4] __attribute__((aligned(4))) = {0x45, 0, 0, 0};
+    if (!ask(b, sizeof(b))) {
+        return 0;
+    }
+    const uint16_t v = (uint16_t)((uint32_t)(b[1] << 8 | b[2]) << 1 | b[3] >> 7);
+    return v < 400u ? v : 0u;
+}
+
+/*
+ * How many lines a refresh has, with those that are not on the glass: from how
+ * long a line takes and how long it is until the same line comes again.  0 is a
+ * panel that does not tell.  Forty milliseconds, and only once.
+ */
+static uint16_t s_lines;
+static bool     s_lines_known;
+
+static void count_lines(void)
+{
+    const ag_time_api_t *const tm = ag_api()->time;
+    uint32_t t0 = 0, t1 = 0, a = 0, b = 0;
+    int32_t  l0 = 0, l1 = 0, before = 0;
+    int      wraps = 0;
+    s_lines_known = true;
+    (void)scan_line();
+    const uint32_t from = (uint32_t)tm->us();
+    for (uint32_t now = from; now - from < 60000u; now = (uint32_t)tm->us()) {
+        const int32_t l = scan_line();
+        if (l == 0) {
+            continue;
+        }
+        if (l < before) {
+            wraps++;
+        }
+        before = l;
+        if (wraps == 1 && l0 == 0 && l > 20) {
+            l0 = l;
+            t0 = now;
+        } else if (wraps == 1 && l < 300) {
+            l1 = l;
+            t1 = now;
+        } else if (wraps == 2 && l > 20) {
+            a = now;
+            b = (uint32_t)l;
+            break;
+        }
+    }
+    if (b == 0u || l1 - l0 < 100) {
+        return;
+    }
+    /* t0 at l0, t1 at l1, and a at b one refresh later */
+    const uint32_t line = (t1 - t0) * 64u / (uint32_t)(l1 - l0);
+    const int32_t  n = (int32_t)((a - t0) * 64u / line) - ((int32_t)b - l0);
+    if (n >= 320 && n < 400) {
+        s_lines = (uint16_t)n;
+    }
+}
+
+/* Noise written at this speed and read back; at the bring-up, in the dark. */
+static bool good_at_this_speed(void)
+{
+    enum { ROWS_OF = 8, ONCE = 32 };
+    uint8_t  b[4 + ONCE * 3 + 4] __attribute__((aligned(4)));
+    uint32_t s = 0x2545f491u;
+    for (size_t i = 0; i < sizeof(s_row) / sizeof(s_row[0]); i++) {
+        s ^= s << 13, s ^= s >> 17, s ^= s << 5;
+        s_row[i] = (uint16_t)(s >> 9);
+    }
+    window(0, 0, LCD_W - 1, LCD_H - 1);
+    data(s_row, sizeof(s_row));
+    for (uint16_t y = 0; y < ROWS_OF; y++) {
+        for (uint16_t x = 0; x < LCD_W; x = (uint16_t)(x + ONCE)) {
+            window(x, y, (uint16_t)(x + ONCE - 1), y);
+            memset(b, 0, sizeof(b));
+            b[0] = 0x2e;
+            if (!ask(b, 2u + ONCE * 3u)) {
+                return false;
+            }
+            for (int i = 0; i < ONCE; i++) { /* red, green, blue, high bits first */
+                const uint8_t *p = &b[2 + i * 3];
+                const uint16_t v = (uint16_t)((p[0] >> 3) << 11 | (p[1] >> 2) << 5 | p[2] >> 3);
+                const uint16_t w = s_row[y * LCD_W + x + i];
+                if (v != (uint16_t)(w << 8 | w >> 8)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+#endif
 
 /* ---- colour ------------------------------------------------------------ */
 
@@ -561,9 +749,8 @@ static void fit_surface(uint16_t w, uint16_t h)
  * next is never the one on the wire.  The caller returns with this one still
  * going - which is the point: the next rows are being drawn meanwhile.
  */
-static void send_half(unsigned half, size_t bytes)
+static void send_px(const uint16_t *px, size_t bytes)
 {
-    const uint16_t *px = &s_row[half * HALF_PX];
     dc(1);
     settle();
     const ag_err_t err = s_wstart(LCD_BUS, LCD_CS, px, bytes);
@@ -578,6 +765,11 @@ static void send_half(unsigned half, size_t bytes)
                (const void *)px);
     }
     data(px, bytes);
+}
+
+static void send_half(unsigned half, size_t bytes)
+{
+    send_px(&s_row[half * HALF_PX], bytes);
 }
 
 /*
@@ -609,6 +801,42 @@ static void copy_row(uint16_t *out, const uint16_t *in, uint16_t ox0,
     }
     for (uint16_t i = 0; i < ow; i++) {
         out[i] = swap16(in[s_colmap[ox0 + i] - x]);
+    }
+}
+
+/*
+ * Columns of a picture one after another, in the panel's byte order.  Two at a
+ * time where they lie in one word: half the reads, and a word of each written.
+ */
+__attribute__((optimize("O3"))) static void copy_columns(uint16_t *to, const uint16_t *in,
+                                                         size_t step, unsigned n, unsigned hgt)
+{
+    uint32_t *out = (uint32_t *)(void *)to;
+    uint32_t  m = 0x00ff00ffu; /* see copy_row */
+    __asm__("" : "+r"(m));
+    unsigned c = 0;
+    if (((uintptr_t)in & 3u) == 0u) {
+        const size_t words = step / 2u, down = hgt / 2u;
+        for (; c + 2u <= n; c += 2u, out += 2u * down) {
+            const uint32_t *p = (const uint32_t *)(const void *)(in + c);
+            uint32_t       *a = out, *b = out + down;
+            for (unsigned r = down; r != 0u; r--) {
+                uint32_t u = p[0], v = p[words];
+                p += 2u * words;
+                u = ((u & m) << 8) | ((u >> 8) & m);
+                v = ((v & m) << 8) | ((v >> 8) & m);
+                *a++ = (u & 0xffffu) | v << 16;
+                *b++ = u >> 16 | (v >> 16) << 16;
+            }
+        }
+    }
+    for (; c < n; c++) {
+        const uint16_t *p = in + c;
+        for (unsigned r = 0; r < hgt; r += 2u) {
+            const uint32_t v = p[0] | (uint32_t)p[step] << 16;
+            p += 2u * step;
+            *out++ = ((v & m) << 8) | ((v >> 8) & m);
+        }
     }
 }
 
@@ -663,6 +891,30 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
     }
     const uint16_t ow = (uint16_t)(ox1 - ox0);
 
+    static unsigned s_half; /* the half the next rows go into */
+
+    /* Along the scan: columns one after another, bytes swapped. */
+    if (s_strips && s_async && s_num == s_den && ox0 == x && oy0 == y &&
+        ow == w && oy1 - oy0 == hgt && (hgt & 1u) == 0u &&
+        (b->stride & 3u) == 0u) {
+        uint16_t *const buf = s_band != NULL ? s_band : s_row;
+        const size_t    room = s_band != NULL ? BAND_PX : HALF_PX;
+        const uint16_t  per = (uint16_t)(room / hgt);
+        const size_t   step = b->stride / 2u;
+        window_down((uint16_t)(s_off_x + ox0), (uint16_t)(s_off_y + oy0),
+                    (uint16_t)(s_off_y + oy1 - 1));
+        for (uint16_t i = 0; i < ow;) {
+            const uint16_t n = (uint16_t)((ow - i < per) ? ow - i : per);
+            uint16_t *const to = &buf[s_half * room];
+            copy_columns(to, (const uint16_t *)b->px + i, step, n, hgt);
+            send_px(to, (size_t)n * hgt * sizeof(uint16_t));
+            s_half ^= 1u;
+            window_advance(n);
+            i = (uint16_t)(i + n);
+        }
+        return;
+    }
+
     window_for((uint16_t)(s_off_x + ox0), (uint16_t)(s_off_y + oy0),
                (uint16_t)(s_off_x + ox1 - 1), (uint16_t)(s_off_y + oy1 - 1));
 
@@ -678,7 +930,6 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
     if (cap == 0) {
         cap = 1;
     }
-    static unsigned s_half;     /* the half the next rows go into */
     if (!async) {
         settle();
     }
@@ -759,6 +1010,39 @@ static ag_err_t lcd_ioctl(ag_device_t *dev, uint32_t code, void *arg,
 {
     (void)dev;
 
+#if defined(LCD_ESP32)
+    if (code == AG_IOC_DISPLAY_SCAN) {
+        ag_scan_t *const s = (ag_scan_t *)arg;
+        if (s == NULL || arglen < sizeof(*s)) {
+            return -AG_EINVAL;
+        }
+        if (!s_up) {
+            return -AG_ENODEV;
+        }
+        if (!s_lines_known) {
+            count_lines();
+        }
+        if (s_lines == 0u) {
+            return -AG_ENOTSUP;
+        }
+        const bool strips = (s->flags & AG_SCAN_STRIPS) != 0u;
+        if (strips != s_strips) {
+            settle();
+            if (s_band != NULL) {
+                ag_free(s_band);
+            }
+            s_band = strips ? ag_malloc_caps(2u * BAND_PX * sizeof(uint16_t),
+                                             AG_MEM_FAST | AG_MEM_DMA)
+                            : NULL;
+            s_strips = strips;
+        }
+        (void)scan_line(); /* the answer is the line of the question before */
+        s->line = scan_line();
+        s->lines = s_lines;
+        s->along = 1;
+        return AG_OK;
+    }
+#endif
     if (code != AG_IOC_DISPLAY_BACKLIGHT) {
         return -AG_ENOTSUP;
     }
@@ -785,11 +1069,26 @@ static ag_err_t lcd_ioctl(ag_device_t *dev, uint32_t code, void *arg,
     return AG_OK;
 }
 
+/* A program that ends without saying so: its bands went with it. */
+static ag_err_t lcd_close(ag_device_t *dev)
+{
+    (void)dev;
+#if defined(LCD_ESP32)
+    settle();
+    s_band = NULL;
+    s_strips = false;
+#endif
+    return AG_OK;
+}
+
 static const ag_dev_ops_t k_dev_ops = {
+    .close = lcd_close,
     .ioctl = lcd_ioctl,
 };
 
 /* ---- bring-up ---------------------------------------------------------- */
+
+static bool s_try; /* nobody named a speed: see whether the highest is good */
 
 static bool panel_init(void)
 {
@@ -831,6 +1130,13 @@ static bool panel_init(void)
     cmd(0x29);
     ag_api()->time->delay_ms(20);
 
+#if defined(LCD_ESP32)
+    if (s_try && !good_at_this_speed()) {
+        (void)io->spi_config(LCD_BUS, LCD_CS, LCD_KHZ);
+        s_try = false;
+    }
+#endif
+
     /* Black, everywhere, before the backlight comes on: whatever the panel
      * was showing is not ours and must not be handed to the user as if it
      * were. */
@@ -848,8 +1154,14 @@ ag_err_t ag_driver_init(void)
     }
     if (AG_HAS(io, spi_config)) {
         const ag_cfg_api_t *cfg = ag_api()->cfg;
-        int32_t khz = (cfg != NULL) ? cfg->get_int("display.spi_khz", LCD_KHZ)
-                                    : LCD_KHZ;
+        int32_t khz = (cfg != NULL) ? cfg->get_int("display.spi_khz", 0)
+                                    : 0;
+#if defined(LCD_ESP32)
+        s_try = khz == 0;
+#endif
+        if (khz == 0) {
+            khz = s_try ? LCD_KHZ_MAX : LCD_KHZ;
+        }
         if (khz < 1000 || khz > LCD_KHZ_MAX) {
             ag_printf("ILI9341: spi_khz %d is not 1000-%d; using %d\n",
                       (int)khz, LCD_KHZ_MAX, LCD_KHZ);
@@ -861,7 +1173,7 @@ ag_err_t ag_driver_init(void)
                       LCD_CS, (int)khz, ag_strerror(clk));
             return clk;
         }
-        if (khz != LCD_KHZ) {
+        if (khz != LCD_KHZ && !s_try) {
             ag_printf("ILI9341: panel at %d kHz (display.spi_khz)\n", (int)khz);
         }
     }
@@ -892,7 +1204,7 @@ ag_err_t ag_driver_init(void)
         return err;
     }
 
-    ag_printf("ILI9341: %dx%d, %dx%d cells, backlight %d\n", LCD_W, LCD_H,
-              COLS, ROWS, LCD_BL);
+    ag_printf("ILI9341: %dx%d, %dx%d cells, backlight %d%s\n", LCD_W, LCD_H,
+              COLS, ROWS, LCD_BL, s_try ? ", 80 MHz read back clean" : "");
     return AG_OK;
 }
