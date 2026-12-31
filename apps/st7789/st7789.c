@@ -351,10 +351,25 @@ static void settle(void)
 
 /* ---- the wire ---------------------------------------------------------- */
 
+/*
+ * D/C, written only when it changes.  Any gpio_write waits for every write
+ * queued on the bus, so setting the line to what it already was made each band
+ * wait for the one before it: two bands of memory, and never two at work.
+ */
+static int s_dc = -1;
+
+static void dc(int level)
+{
+    if (s_dc != level) {
+        io->gpio_write(LCD_DC, level);
+        s_dc = level;
+    }
+}
+
 static void cmd(uint8_t c)
 {
     settle(); /* a queued write goes out with D/C as it is */
-    io->gpio_write(LCD_DC, 0);
+    dc(0);
     (void)io->spi_xfer(LCD_BUS, LCD_CS, &c, NULL, 1);
 }
 
@@ -370,7 +385,7 @@ static void data(const void *buf, size_t len)
 {
     const uint8_t *p = (const uint8_t *)buf;
     settle();
-    io->gpio_write(LCD_DC, 1);
+    dc(1);
     while (len > 0) {
         const size_t chunk = (len > s_chunk) ? s_chunk : len;
         const ag_err_t err = io->spi_xfer(LCD_BUS, LCD_CS, p, NULL, chunk);
@@ -438,7 +453,14 @@ static void window_for(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
         y1 <= s_win_y1) {
         return;
     }
-    window(x0, y0, x1, y1);
+    /*
+     * Open down to the bottom of the glass, not to the end of this rectangle:
+     * a picture that arrives as bands then continues in the same window.
+     * Closed at y1 it never could - each band filled its window, and the next
+     * one paid five short transfers for a new one.
+     */
+    (void)y1;
+    window(x0, y0, x1, LCD_H - 1);
 }
 
 /* Rows just written, so the next call can tell whether it continues them. */
@@ -742,8 +764,10 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
     if (s_band != NULL && s_num == s_den && ox0 == x && (ow & 1u) == 0u &&
         ((uintptr_t)b->px & 3u) == 0u && (b->stride & 3u) == 0u) {
         const uint16_t per = (uint16_t)((LCD_W * CELL_H) / ow);
-        io->gpio_write(LCD_DC, 1); /* window_for settled: nothing is queued */
-        unsigned half = 0;
+        dc(1);
+        /* Kept between calls: the band the last call left on the wire is not
+         * the one to fill now. */
+        static unsigned half;
         for (uint16_t j = oy0; j < oy1;) {
             const uint16_t n = (uint16_t)((oy1 - j < per) ? oy1 - j : per);
             uint16_t *const band = s_band + (size_t)half * LCD_W * CELL_H;
@@ -762,7 +786,6 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
                 s_band_out = true;
             } else {
                 data(band, len);
-                io->gpio_write(LCD_DC, 1);
             }
             window_advance(n);
             half ^= 1u;
@@ -1050,6 +1073,12 @@ ag_err_t ag_driver_init(void)
         return -AG_ENOTSUP;
     }
 
+#ifdef LCD_KHZ
+    if (AG_HAS(io, spi_config)) {
+        ag_printf(LCD_NAME ": spi_config %d kHz: %d\n", LCD_KHZ,
+                  (int)io->spi_config(LCD_BUS, LCD_CS, LCD_KHZ));
+    }
+#endif
     if (!panel_init()) {
         /* The usual cause is a pin somebody else holds; say which. */
         return -AG_EBUSY;
