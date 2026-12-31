@@ -263,8 +263,13 @@ def dots(p):
             p.dot(4.2 + i * 5.2, 4.2 + j * 5.2, 2.1 if (i * 3 + j * 5) % 7 in (0, 3, 5) else 1.2)
 
 
+def moon(p):
+    p.dot(11.5, 12.5, 9)
+    p.dot(15.6, 9, 7.6, 0)
+
+
 ICONS = [apps, gear, chip, note, pad, term, globe, back, plus, minus, cube, watch,
-         quilt, wave, keys, bars, boat, sloop, clip, flake, tracks, arcs, knob, faders, dots]
+         quilt, wave, keys, bars, boat, sloop, clip, flake, tracks, arcs, knob, faders, dots, moon]
 
 
 def main():

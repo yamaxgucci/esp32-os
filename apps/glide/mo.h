@@ -138,6 +138,7 @@ extern bool       mo_two_cores;
 extern bool       mo_small; /* the board has no PSRAM: shorter lists, smaller buffers; known after mo_open */
 extern bool       mo_sync; /* follow the panel's own clock, if it tells; set before mo_open */
 
+void  mo_light(bool on); /* the panel; what was on it is gone after */
 void *mo_get(size_t n); /* zeroed, wherever there is room; ag_free */
 bool mo_open(void);  /* takes the display and the memory, starts the second core */
 void mo_close(void); /* gives all of it back */

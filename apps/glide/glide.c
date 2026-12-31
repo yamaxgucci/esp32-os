@@ -66,7 +66,7 @@ static uint32_t mix_rgb(uint32_t a, uint32_t b, float t)
 /* ---- state --------------------------------------------------------------- */
 
 enum { S_HOME, S_PROGRAMS, S_SETTINGS, S_SYSTEM, S_LAUNCH };
-enum { A_NONE, A_BACK, A_OPEN, A_RUN, A_ACCENT, A_TOGGLE, A_HOUR, A_MINUTE };
+enum { A_NONE, A_BACK, A_OPEN, A_RUN, A_ACCENT, A_TOGGLE, A_HOUR, A_MINUTE, A_DARK, A_NEXT };
 enum { T_SLOW, T_METER, T_24H, T_COUNT };
 
 typedef struct { float x, y, w, h; } box_t;
@@ -102,6 +102,12 @@ static float       s_ar, s_ag, s_ab;       /* the accent on its way to another *
 
 static mo_feel_t F_OPEN, F_MOVE, F_RING, F_ROLL, F_PRESS, F_SCROLL, F_BAR;
 static float     s_slow = 1;
+
+/* The quick panel, pulled down over whatever there is: 0 away, 1 down. */
+#define SHEET 142.0f
+static mo_spring_t s_sheet;
+static uint32_t    s_sheet_focus; /* what had the focus under it */
+static bool        s_dark;        /* the light is off until somebody touches something */
 
 static bool     s_exit, s_moving, s_keys; /* s_keys: the last hand was on the keyboard */
 static float    s_clock;                  /* seconds of animation */
@@ -650,6 +656,50 @@ static const item_t *find_item(uint32_t key)
     return NULL;
 }
 
+/*
+ * Pulled from the top edge.  Its things take the place of those under it, so a
+ * finger and the arrows find only them.
+ */
+static void draw_sheet(void)
+{
+    const float x = s_sheet.x;
+    if (x <= 0.002f) return;
+    const mo_view_t whole = mo_view;
+    char b[24];
+    s_items = 0, s_top = true, s_shift = 0;
+    mo_view.oy += mo_round((x - 1) * SHEET);
+    mo_box(ID(5, 0, 0), 6, -60, 308, SHEET + 60, 20, C_ROW, 1);
+    snprintf(b, sizeof(b), "%02u:%02u", s_now.hour, s_now.minute);
+    mo_text(ID(5, 0, 1), &f_title, b, 24, 30, C_TEXT, 1, 0);
+    snprintf(b, sizeof(b), "%u KB free", (unsigned)s_fast_kb);
+    mo_text(ID(5, 0, 2), &f_small, b, 296, 28, C_DIM, 1, 2);
+    static const struct { const char *name; int icon, t; uint32_t key; } B[4] = {
+        {"Screen off", IC_MOON, -1, KEY(A_DARK, 0)}, {"Colour", -1, -1, KEY(A_NEXT, 0)},
+        {"Slow", IC_WATCH, T_SLOW, KEY(A_TOGGLE, T_SLOW)}, {"Meter", IC_BARS, T_METER, KEY(A_TOGGLE, T_METER)},
+    };
+    for (int i = 0; i < 4; i++) {
+        const float cx = 52 + (float)i * 72, cy = 73;
+        item(B[i].key, cx - 34, cy - 28, 68, 66, 16, false);
+        const mo_view_t v = press_begin(B[i].key, cx, cy);
+        const float on = B[i].t < 0 ? 0 : s_knob[B[i].t].x;
+        mo_box(ID(5, 1, i * 4), cx - 24, cy - 24, 48, 48, 24, B[i].icon < 0 ? accent() : mix_rgb(C_OFF, accent(), on), 1);
+        if (B[i].icon >= 0) mo_icon(ID(5, 1, i * 4 + 1), &g_icon[B[i].icon][0], cx, cy, 26, 0xFFFFFF, 1);
+        else mo_ring(ID(5, 1, i * 4 + 1), cx - 11, cy - 11, 22, 22, 11, 3, 0xFFFFFF, 1);
+        mo_text(ID(5, 1, i * 4 + 2), &f_small, B[i].name, cx, cy + 42, C_TEXT, 1, 1);
+        mo_view = v;
+    }
+    mo_box(ID(5, 0, 3), 140, SHEET - 10, 40, 4, 2, C_DIM, 0.7f);
+    mo_view = whole;
+}
+
+static void sheet_to(bool down)
+{
+    level_t *l = &s_l[top_level()];
+    if (down && !s_sheet.to) s_sheet_focus = l->focus, l->focus = 0;
+    if (!down && s_sheet.to) l->focus = s_sheet_focus;
+    s_sheet.to = down;
+}
+
 static void draw_all(void)
 {
     mo_grad(1, 0, 0, W, H, 0, C_TOP, C_BOT, 1);
@@ -665,6 +715,13 @@ static void draw_all(void)
          * the whole glass is a frame's worth of the wire: twice as much to send for something half hidden. */
         draw_home();
     }
+
+    /* Where to pull: down from the top, and up from the bottom, which is home from anywhere. */
+    if (s_l[top].scr != S_LAUNCH) {
+        mo_box(ID(5, 2, 0), 142, 3, 36, 3, 1.5f, C_DIM, 0.55f);
+        if (top) mo_box(ID(5, 2, 1), 124, 234, 72, 3, 1.5f, C_TEXT, 0.55f * mo_01(s_l[top].p.x));
+    }
+    draw_sheet();
 
     /* the ring of the focus: goes from one thing to another, and follows what scrolls */
     level_t *l = &s_l[top];
@@ -728,6 +785,12 @@ static void go_back(void)
     s_l[t].closing = true, s_l[t].p.to = 0;
 }
 
+/* Everything that is open goes back into what it grew out of. */
+static void go_home(void)
+{
+    for (int i = 1; i <= s_depth; i++) s_l[i].closing = true, s_l[i].p.to = 0;
+}
+
 static void show_item(const item_t *f) /* scrolls so that it is seen */
 {
     level_t *l = &s_l[top_level()];
@@ -762,6 +825,8 @@ static void act(uint32_t key)
             break;
         case A_HOUR: change_time(n, 0); break;
         case A_MINUTE: change_time(0, n); break;
+        case A_DARK: s_dark = true; break;
+        case A_NEXT: act(KEY(A_ACCENT, (s_acc + 1) % 6)); break;
         default: break;
     }
 }
@@ -797,10 +862,22 @@ static void focus_move(int dx, int dy)
 
 /* ---- the hand ------------------------------------------------------------ */
 
+/*
+ * What the finger is doing.  The edges are for what is the same everywhere:
+ * from the left, back; from the bottom, home; from the top, the quick panel.
+ * Every one of these moves with the finger and is decided when it lets go.
+ */
+enum { H_TAP, H_SCROLL, H_BACK, H_NOTHING, H_HOME, H_SHEET, H_UP };
+#define EDGE_LEFT   60.0f
+#define EDGE_TOP    40.0f /* nothing scrolls there */
+#define EDGE_BOTTOM 26.0f /* lists do scroll here, so no more than this */
+#define EDGE_WIDE   44.0f /* and where nothing does: cheap glass is worst at its edges */
+#define PULL_UP     170.0f
+
 static struct {
     bool     down, seen;
     float    x, y, x0, y0;
-    int      what; /* 0 a tap so far, 1 scrolls, 2 goes back, 3 nothing */
+    int      what; /* H_... */
     float    base;
     struct { float x, y; uint32_t t; } h[5]; /* the newest first */
     float    left; /* seconds the pointer is shown for */
@@ -819,7 +896,7 @@ static void hand_down(float x, float y)
     s_hand.down = true, s_hand.what = 0, s_hand.coast = false, s_hand.moved = hand_now();
     s_hand.x = s_hand.x0 = x, s_hand.y = s_hand.y0 = y;
     for (int i = 0; i < 5; i++) s_hand.h[i].x = x, s_hand.h[i].y = y, s_hand.h[i].t = hand_now();
-    if (l->mode >= 2) { l->mode = 1, s_hand.what = 1, s_hand.base = l->scroll.x; return; } /* caught in flight */
+    if (l->mode >= 2 && !s_sheet.to) { l->mode = 1, s_hand.what = 1, s_hand.base = l->scroll.x; return; } /* caught in flight */
     for (int i = s_items - 1; i >= 0; i--) {
         const box_t *b = &s_item[i].b;
         if (s_item[i].scrolls && y < 44) continue;
@@ -847,10 +924,18 @@ static void hand_move(float x, float y)
     const float dx = x - s_hand.x0, dy = y - s_hand.y0;
     if (s_hand.what == 0 && (mo_abs(dx) > 8 || mo_abs(dy) > 8)) {
         s_pressed.to = 0;
-        if (t && dx > mo_abs(dy) && s_hand.x0 < 60) s_hand.what = 2;
-        else if (t && l->scr != S_LAUNCH && mo_abs(dy) > mo_abs(dx)) s_hand.what = 1, s_hand.base = l->scroll.x, l->mode = 1;
-        else if (!t && dy < 0 && -dy > mo_abs(dx)) s_hand.what = 3, open_screen(S_PROGRAMS, 0);
-        else s_hand.what = 3;
+        const bool tall = mo_abs(dy) > mo_abs(dx);
+        s_hand.what = H_NOTHING;
+        if (s_sheet.to || (tall && dy > 0 && s_hand.y0 < EDGE_TOP && l->scr != S_LAUNCH)) {
+            if (tall) s_hand.what = H_SHEET, s_hand.base = mo_01(s_sheet.x);
+        } else if (t && tall && dy < 0 && s_hand.y0 >= H - (l->max > 0 ? EDGE_BOTTOM : EDGE_WIDE)) s_hand.what = H_HOME;
+        else if (t && dx > mo_abs(dy) && s_hand.x0 < EDGE_LEFT) s_hand.what = H_BACK;
+        else if (t && l->scr != S_LAUNCH && tall) s_hand.what = H_SCROLL, s_hand.base = l->scroll.x, l->mode = 1;
+        else if (!t && dy < 0 && tall) {
+            open_screen(S_PROGRAMS, 0);
+            l = &s_l[top_level()];
+            if (l->scr == S_PROGRAMS) s_hand.what = H_UP, s_hand.base = mo_01(l->p.x);
+        }
         s_hand.x0 = x, s_hand.y0 = y;
     }
     if (s_hand.what == 1) {
@@ -859,7 +944,10 @@ static void hand_move(float x, float y)
         if (to > l->max) to = l->max + (to - l->max) / (1 + (to - l->max) / 90); /* pulled, not moved */
         mo_set(&l->scroll, to);
     }
-    if (s_hand.what == 2) l->p = (mo_spring_t){mo_01(1 - (x - s_hand.x0) / W), 0, 1};
+    if (s_hand.what == H_BACK) l->p = (mo_spring_t){mo_01(1 - (x - s_hand.x0) / W), 0, 1};
+    if (s_hand.what == H_HOME) l->p = (mo_spring_t){mo_01(1 + (y - s_hand.y0) / H), 0, 1};
+    if (s_hand.what == H_UP) l->p = (mo_spring_t){mo_01(s_hand.base - (y - s_hand.y0) / PULL_UP), 0, 1};
+    if (s_hand.what == H_SHEET) s_sheet.x = mo_01(s_hand.base + (y - s_hand.y0) / SHEET), s_sheet.v = 0;
 }
 
 /*
@@ -870,6 +958,30 @@ static void hand_move(float x, float y)
  * for two or three of its reports is taken to have let go; if it comes back,
  * it has the list again.
  */
+static void let_go(float vx, float vy)
+{
+    level_t *l = &s_l[top_level()];
+    switch (s_hand.what) {
+        case H_BACK:
+            l->p.v = -vx / W;
+            if (vx > 350 || (vx > -200 && l->p.x < 0.65f)) go_back();
+            break;
+        case H_HOME:
+            l->p.v = vy / H;
+            if (vy < -300 || (vy < 200 && l->p.x < 0.7f)) go_home();
+            break;
+        case H_UP:
+            l->p.v = -vy / PULL_UP;
+            if (vy > 200 || (vy > -200 && l->p.x < 0.35f)) go_back();
+            break;
+        case H_SHEET:
+            s_sheet.v = vy / SHEET;
+            sheet_to(vy > 200 || (vy > -200 && s_sheet.x > 0.5f));
+            break;
+        default: break;
+    }
+}
+
 static void hand_silent(void)
 {
     if (!s_hand.down || s_hand.coast || s_ghost || hand_now() - s_hand.moved < 45000) return;
@@ -879,7 +991,7 @@ static void hand_silent(void)
     const float vx = (s_hand.x - s_hand.h[k].x) / dt, vy = (s_hand.y - s_hand.h[k].y) / dt;
     level_t *l = &s_l[top_level()];
     if (s_hand.what == 1 && mo_abs(vy) > 90) s_hand.coast = true, l->mode = 3, l->scroll.v = -vy;
-    if (s_hand.what == 2 && (s_hand.x - s_hand.x0 > W * 0.35f || vx > 500)) s_hand.what = 3, l->p.v = -vx / W, go_back();
+    if (s_hand.what != 1 && (mo_abs(vx) > 250 || mo_abs(vy) > 250)) let_go(vx, vy), s_hand.what = H_NOTHING;
 }
 
 static void hand_up(void)
@@ -891,12 +1003,10 @@ static void hand_up(void)
     while (k > 1 && hand_now() - s_hand.h[k].t > 120000) k--;
     const float dt = mo_max((float)(hand_now() - s_hand.h[k].t) / 1e6f, 0.001f);
     const float vx = (s_hand.x - s_hand.h[k].x) / dt, vy = (s_hand.y - s_hand.h[k].y) / dt;
-    if (s_hand.what == 0 && s_press) act(s_press);
+    if (s_hand.what == 0 && s_sheet.to && s_hand.y > SHEET) sheet_to(false);
+    else if (s_hand.what == 0 && s_press) act(s_press);
     if (s_hand.what == 1 && !s_hand.coast) l->mode = 3, l->scroll.v = -vy;
-    if (s_hand.what == 2) {
-        l->p.v = -vx / W;
-        if (s_hand.x - s_hand.x0 > W * 0.35f || vx > 500) go_back();
-    }
+    let_go(vx, vy);
     s_pressed.to = 0;
 }
 
@@ -946,9 +1056,11 @@ static void key_down(uint16_t k)
             s_pressed.x = 0.6f, s_pressed.to = 0;
             break;
         }
+        case AG_KEY_TAB: s_keys = true, sheet_to(!s_sheet.to); break;
         case AG_KEY_ESC:
         case AG_KEY_BACKSPACE:
-            if (top_level()) go_back();
+            if (s_sheet.to) sheet_to(false);
+            else if (top_level()) go_back();
             else if (k == AG_KEY_ESC) s_exit = true;
             break;
         default: break;
@@ -1106,12 +1218,26 @@ static uint64_t s_ui_us;
 
 static void frame(void)
 {
-    ag_event_t e;
+    ag_event_t e = {0};
     if (!ag_focused()) {
         mo_pause(true);
         while (!ag_focused() && !s_exit) {
             if (ag_poll_event(&e, 100)) take(&e);
         }
+        mo_pause(false);
+        mo_repaint();
+    }
+    if (s_dark && s_sheet.x > 0.002f) sheet_to(false); /* it is not to be there in the morning */
+    else if (s_dark) {
+        mo_light(false);
+        while (s_dark && !s_exit && ag_focused()) {
+            if (!ag_poll_event(&e, 500)) continue;
+            if (e.type == AG_EV_QUIT) take(&e);
+            if (e.type == AG_EV_KEY_DOWN || e.type == AG_EV_POINTER_DOWN) s_dark = false;
+        }
+        s_dark = false;
+        mo_light(true);
+        if (e.type == AG_EV_POINTER_DOWN) hand_down(-9, -9), s_hand.what = H_NOTHING, s_press = 0; /* it was for the light */
         mo_pause(false);
         mo_repaint();
     }
@@ -1131,7 +1257,8 @@ static void frame(void)
 
     for (int i = 1; i <= s_depth; i++) {
         level_t *l = &s_l[i];
-        if (!(s_hand.down && s_hand.what == 2 && i == top_level())) run(&l->p, &F_OPEN);
+        const bool held = s_hand.down && (s_hand.what == H_BACK || s_hand.what == H_HOME || s_hand.what == H_UP);
+        if (!held || i != top_level()) run(&l->p, &F_OPEN);
         scroll_run(l);
     }
     if (s_depth && s_l[s_depth].closing && s_l[s_depth].p.x < 0.004f) s_depth--; /* home: it is the card again */
@@ -1139,6 +1266,7 @@ static void frame(void)
         if (!s_why && s_clock - s_launched > 0.55f) (void)start_program(s_l[s_depth].arg, false);
         else if (s_why && s_clock - s_launched > 2.5f) go_back();
     }
+    if (!s_hand.down || s_hand.what != H_SHEET) run(&s_sheet, &F_OPEN);
     run(&s_pressed, &F_PRESS);
     for (int i = 0; i < T_COUNT; i++) run(&s_knob[i], &F_MOVE);
     run(&s_dot, &F_MOVE);
@@ -1209,7 +1337,7 @@ static void swipe(float x0, float y0, float x1, float y1, uint32_t ms)
 }
 
 typedef struct { uint8_t op; int16_t a; uint16_t ms; } step_t;
-enum { O_WAIT, O_OPEN, O_BACK, O_RUN, O_UP, O_DOWN, O_KEY, O_ACCENT, O_TOGGLE, O_MINUTE };
+enum { O_WAIT, O_OPEN, O_BACK, O_RUN, O_UP, O_DOWN, O_KEY, O_ACCENT, O_TOGGLE, O_MINUTE, O_SHEET, O_HOME };
 
 /* The demonstration is a finger's: what it opens is pressed first. */
 static void touch(uint32_t key)
@@ -1250,8 +1378,10 @@ static void go(step_t s)
         case O_RUN:
             if (s_demo) { play_one(); break; }
             touch(KEY(A_RUN, s.a)); open_screen(S_LAUNCH, s.a); break;
-        case O_UP: swipe(160, 200, 160, 200 - (float)s.a, 130); break;
+        case O_UP: swipe(160, 190, 160, 190 - (float)s.a, 130); break;
         case O_DOWN: swipe(160, 80, 160, 80 + (float)s.a, 130); break;
+        case O_SHEET: if (s.a) swipe(160, 6, 160, 130, 170); else swipe(160, 200, 160, 60, 170); break;
+        case O_HOME: swipe(160, 236, 160, 110, 170); break;
         case O_KEY: { const bool d = s_demo; key_down((uint16_t)s.a); s_demo = d; break; }
         case O_ACCENT: touch(KEY(A_ACCENT, s.a)); act(KEY(A_ACCENT, s.a)); break;
         case O_TOGGLE: touch(KEY(A_TOGGLE, s.a)); act(KEY(A_TOGGLE, s.a)); break;
@@ -1267,7 +1397,8 @@ static void demo(void)
         {O_WAIT, 0, 1800}, {O_MINUTE, 0, 1200}, {O_OPEN, S_PROGRAMS, 1300}, {O_UP, 90, 1200}, {O_DOWN, 90, 1100},
         {O_RUN, 0, 0}, {O_RUN, 0, 0}, {O_BACK, 0, 900}, {O_OPEN, S_SETTINGS, 1200}, {O_ACCENT, 3, 700},
         {O_ACCENT, 1, 700}, {O_TOGGLE, T_24H, 600}, {O_TOGGLE, T_24H, 700}, {O_ACCENT, 0, 700}, {O_BACK, 0, 260},
-        {O_OPEN, S_SETTINGS, 700}, {O_BACK, 0, 900}, {O_OPEN, S_SYSTEM, 1500}, {O_UP, 80, 1200}, {O_BACK, 0, 900},
+        {O_OPEN, S_SETTINGS, 700}, {O_BACK, 0, 900}, {O_OPEN, S_SYSTEM, 1500}, {O_UP, 80, 1200}, {O_HOME, 0, 1000},
+        {O_SHEET, 1, 1200}, {O_ACCENT, 4, 900}, {O_ACCENT, 0, 700}, {O_SHEET, 0, 1100},
     };
     s_script = true; /* it starts programs itself */
     for (size_t i = 0; s_demo && !s_exit; i = (i + 1) % (sizeof(K) / sizeof(K[0]))) go(K[i]);
@@ -1352,6 +1483,10 @@ static void bench(void)
     play(700);
     SCENE("home -> system", "system", {O_OPEN, S_SYSTEM, 1100});
     SCENE("system -> home", NULL, {O_BACK, 0, 900});
+    SCENE("the panel comes down", "sheet", {O_SHEET, 1, 900});
+    SCENE("  and goes", NULL, {O_SHEET, 0, 900});
+    SCENE("up: programs", NULL, {O_UP, 120, 900});
+    SCENE("home by the edge", NULL, {O_HOME, 0, 900});
     mo_all = true;
     SCENE("whole glass, programs", NULL, {O_OPEN, S_PROGRAMS, 900}, {O_BACK, 0, 900});
     mo_two_cores = false;

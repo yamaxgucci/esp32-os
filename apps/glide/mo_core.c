@@ -526,6 +526,21 @@ static void leave_panel(void)
     s_panel = -1;
 }
 
+void mo_light(bool on)
+{
+    const uint8_t pc = on ? 100 : 0;
+    ag_devinfo_t  d;
+    /* By the handle there is: closing another, the driver would take it for the end of us. */
+    if (s_panel >= 0) (void)ag_dev_ioctl(s_panel, AG_IOC_DISPLAY_BACKLIGHT, (void *)&pc, sizeof(pc));
+    else if (ag_dev_enumerate(0, AG_DEV_DISPLAY, &d) == AG_OK) {
+        const ag_handle_t h = ag_dev_open(d.name);
+        if (h < 0) return;
+        (void)ag_dev_ioctl(h, AG_IOC_DISPLAY_BACKLIGHT, (void *)&pc, sizeof(pc));
+        (void)ag_dev_close(h);
+    }
+    if (on) s_fresh = true;
+}
+
 /* Has the scan met this piece between two moments?  Counted for mo_stats. */
 static bool met(const run_t *r, uint64_t from, uint64_t to)
 {
