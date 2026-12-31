@@ -340,8 +340,13 @@ static bool               s_up;
  */
 #define BAND_PX  ((size_t)LCD_W * CELL_H)
 #define STRIP_PX ((size_t)LCD_H * 16u) /* the port takes 8192 bytes in a write */
-static uint16_t *s_band;      /* two bands of s_band_px */
-static size_t    s_band_px;   /* BAND_PX, or STRIP_PX while a program sends along the scan */
+static uint16_t *s_band;      /* two bands of BUF_PX, taken once: what a driver allocates
+                                 inside a program's call is that program's, and goes with it */
+#if defined(LCD_SCAN_S3)
+#define BUF_PX STRIP_PX
+#else
+#define BUF_PX BAND_PX
+#endif
 static bool      s_band_out;  /* a write out of s_band may be on the wire */
 /* The two calls, taken once with AG_GET: past this image's ABI baseline. */
 static ag_err_t (*s_wstart)(int bus, int cs, const void *tx, size_t len);
@@ -354,26 +359,6 @@ static void settle(void)
         (void)s_wwait(LCD_BUS);
         s_band_out = false;
     }
-}
-
-/* Two bands of so many pixels; the ones there are stay when there is no room. */
-static bool bands(size_t px)
-{
-    if (px == s_band_px) {
-        return true;
-    }
-    uint16_t *const p = (uint16_t *)ag_malloc_caps(2u * px * sizeof(uint16_t),
-                                                   AG_MEM_FAST | AG_MEM_DMA);
-    if (p == NULL) {
-        return false;
-    }
-    settle();
-    if (s_band != NULL) {
-        ag_free(s_band);
-    }
-    s_band = p;
-    s_band_px = px;
-    return true;
 }
 
 /* ---- the wire ---------------------------------------------------------- */
@@ -943,14 +928,14 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
     if (s_strips && s_band != NULL && s_num == s_den && ox0 == x &&
         oy0 == y && ow == w && oy1 - oy0 == hgt && (hgt & 1u) == 0u &&
         (b->stride & 1u) == 0u) {
-        const uint16_t per = (uint16_t)(s_band_px / hgt);
+        const uint16_t per = (uint16_t)(BUF_PX / hgt);
         const size_t   step = b->stride / 2u;
         window_down((uint16_t)(s_off_x + ox0), (uint16_t)(s_off_y + oy0),
                     (uint16_t)(s_off_y + oy1 - 1));
         dc(1);
         for (uint16_t i = 0; i < ow;) {
             const uint16_t  n = (uint16_t)((ow - i < per) ? ow - i : per);
-            uint16_t *const band = s_band + s_half * s_band_px;
+            uint16_t *const band = s_band + s_half * BUF_PX;
             uint32_t       *out = (uint32_t *)(void *)band;
             for (uint16_t c = 0; c < n; c++) {
                 const uint16_t *in = (const uint16_t *)b->px + i + c;
@@ -981,7 +966,7 @@ static void lcd_blit_rect(ag_handle_t h, const ag_blit_t *b)
         dc(1);
         for (uint16_t j = oy0; j < oy1;) {
             const uint16_t n = (uint16_t)((oy1 - j < per) ? oy1 - j : per);
-            uint16_t *const band = s_band + s_half * s_band_px;
+            uint16_t *const band = s_band + s_half * BUF_PX;
             uint32_t *out = (uint32_t *)(void *)band;
             for (uint16_t r = 0; r < n; r++) {
                 const uint32_t *in = (const uint32_t *)(const void *)(
@@ -1077,8 +1062,6 @@ static ag_err_t lcd_ioctl(ag_device_t *dev, uint32_t code, void *arg,
         }
         const bool strips = (s->flags & AG_SCAN_STRIPS) != 0u;
         if (strips != s_strips) {
-            /* fewer and longer writes: each costs some tens of us beside its bytes */
-            (void)bands(strips ? STRIP_PX : BAND_PX);
             /*
              * And a refresh a little longer: a whole glass at 80 MHz takes
              * 16.4 ms with its overheads and up to 17.4 with the drawing, and
@@ -1321,7 +1304,8 @@ ag_err_t ag_driver_init(void)
     s_wstart = AG_GET(io, spi_write_start);
     s_wwait = AG_GET(io, spi_write_wait);
     if (s_wstart != NULL && s_wwait != NULL) {
-        (void)bands(BAND_PX);
+        s_band = (uint16_t *)ag_malloc_caps(2u * BUF_PX * sizeof(uint16_t),
+                                            AG_MEM_FAST | AG_MEM_DMA);
     }
 
     const ag_dev_add_t desc = {
