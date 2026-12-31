@@ -102,8 +102,29 @@ static bool      s_acquired;
  * simply stops being painted over somebody else's picture.
  */
 static bool      s_lent;
-/* whose screen was taken from it by force, to give back with its focus */
-static ag_pid_t  s_taken_from = AG_PID_KERNEL;
+/*
+ * Whose turn comes with their focus: those the screen was taken from by force,
+ * and those who asked for it from a slot nobody is looking at.  Several, since
+ * two graphical programs in two slots are two of them; one was remembered
+ * here, and the first of the two was refused its screen on the way back.
+ */
+#define AG_WAITING_MAX 6
+static ag_pid_t  s_waiting[AG_WAITING_MAX]; /* AG_PID_KERNEL: a free place */
+/*
+ * THE LAST PICTURE STAYS while one graphical program gives way to another.
+ *
+ * Between a launcher letting go of the glass and its program taking it - an
+ * image being loaded, seconds of it - and again on the way back, the screen
+ * was nobody's, and the console painted itself there: a flash of text at each
+ * end of every program (31 Dec 2026).  So text waits while the slot still has
+ * a program in it, unless one has printed something and not taken the screen
+ * for AG_OVER_TEXT_US: that is a text program, and it is to be read.
+ */
+#define AG_OVER_TEXT_US 2000000ll
+static volatile bool s_over;
+static int           s_over_slot;
+static uint32_t      s_over_gen;     /* the console's text as it was; 0, not looked at yet */
+static int64_t       s_over_text_us; /* since when there is something new to read; 0, nothing */
 static ag_pid_t  s_owner = AG_PID_KERNEL;
 static bool      s_have_snap;
 static bool      s_front_owned; /* false when front is QEMU's dedicated FB */
@@ -1509,10 +1530,65 @@ static bool gfx_may_present(void)
     return ok;
 }
 
+static bool waiting_find(ag_pid_t pid, ag_pid_t put)
+{
+    for (int i = 0; i < AG_WAITING_MAX; i++) {
+        if (s_waiting[i] == pid) {
+            s_waiting[i] = put;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool waiting_add(ag_pid_t pid)
+{
+    return pid == AG_PID_KERNEL || waiting_find(pid, pid) ||
+           waiting_find(AG_PID_KERNEL, pid);
+}
+
 static ag_err_t gfx_acquire(ag_gfxinfo_t *out)
 {
     if (!s_ready) {
         return -AG_ENODEV;
+    }
+    /*
+     * From a slot nobody is looking at: yes, but not yet.
+     *
+     * A launcher whose program ended while another slot was in front took the
+     * screen from under that slot.  It is told the size, its flushes are
+     * dropped as those of any program that has lost the screen, and the
+     * screen comes to it with the focus (ag_display_focus_back).
+     *
+     * One that draws in our memory by itself has the pointer it would have
+     * had, as a program does whose screen was taken by force; it is asked not
+     * to draw without the focus (ag_focused), and the drawing calls here do
+     * nothing until then.
+     */
+    const ag_pid_t self = ag_proc_self();
+    if (self != AG_PID_KERNEL && !(s_acquired && s_owner == self)) {
+        const int slot = ag_session_slot_of(self);
+        if (slot >= 0 && slot != ag_session_focused()) {
+            if (s_surfaceless) {
+                uint16_t bw = 0, bh = 0;
+                if (!panel_size(&bw, &bh)) {
+                    return -AG_ENODEV;
+                }
+                s_w = bw;
+                s_h = bh;
+                s_stride = (uint32_t)bw * sizeof(uint16_t);
+            }
+            if (!waiting_add(self)) {
+                return -AG_EBUSY;
+            }
+            ag_log(AG_LOG_INFO, "display",
+                   "pid %u will have the screen with its focus", (unsigned)self);
+            const ag_err_t err = disp_info(0, out);
+            if (out != NULL) {
+                out->fb = s_back != NULL ? s_back : s_front;
+            }
+            return out != NULL ? err : AG_OK;
+        }
     }
     if (s_acquired) {
         /*
@@ -1606,7 +1682,7 @@ static ag_err_t gfx_acquire(ag_gfxinfo_t *out)
 }
 
 static bool s_taking; /* it is ag_display_force_release */
-static void gfx_release(void)
+static void let_go(void)
 {
     if (!s_acquired) {
         return;
@@ -1623,7 +1699,13 @@ static void gfx_release(void)
      */
     ag_log(AG_LOG_INFO, "display", "release: owner pid %u, by pid %u",
            (unsigned)s_owner, (unsigned)ag_proc_self());
-    s_taken_from = AG_PID_KERNEL; /* let go of: nothing to give back */
+    if (!s_taking) {
+        /* before the screen is anybody's, or the console is there first */
+        s_over_slot = ag_session_focused();
+        s_over_gen = 0;
+        s_over_text_us = 0;
+        s_over = s_owner != AG_PID_KERNEL;
+    }
     if (s_surfaceless) {
         shim_kick(); /* whatever was still pending is this app's last frame */
         /* The band list stays: see br_take.  Freeing it here is freeing it
@@ -2417,20 +2499,69 @@ void ag_display_lend(bool lent)
 
 ag_pid_t ag_display_owner(void) { return s_owner; }
 
+static void gfx_release(void)
+{
+    const ag_pid_t self = ag_proc_self();
+    if (self != AG_PID_KERNEL) {
+        (void)waiting_find(self, AG_PID_KERNEL);
+        if (self != s_owner) {
+            return; /* not its own: it is somebody else's by now */
+        }
+    }
+    let_go();
+}
+
+void ag_display_proc_ended(ag_pid_t pid)
+{
+    if (pid == AG_PID_KERNEL) {
+        return;
+    }
+    (void)waiting_find(pid, AG_PID_KERNEL);
+    if (s_acquired && s_owner == pid) {
+        let_go();
+    }
+}
+
+bool ag_display_held_over(const ag_screen_t *screen)
+{
+    if (!s_over) {
+        return false;
+    }
+    if (s_acquired || ag_session_focused() != s_over_slot ||
+        ag_session_focused_pid() == AG_PID_KERNEL) {
+        s_over = false;
+        return false;
+    }
+    const uint32_t gen = screen->generation != 0 ? screen->generation : 1;
+    if (s_over_gen == 0) {
+        s_over_gen = gen;
+    }
+    if (s_over_text_us == 0) {
+        if (gen != s_over_gen) {
+            s_over_text_us = ag_port_us();
+        }
+    } else if (ag_port_us() - s_over_text_us > AG_OVER_TEXT_US) {
+        s_over = false;
+        return false;
+    }
+    return true;
+}
+
 void ag_display_force_release(void)
 {
     /* whoever's context this runs in - Ctrl+\ is read inside the owner's own
      * poll for input - it is taken, not let go */
     const ag_pid_t owner = s_acquired ? s_owner : AG_PID_KERNEL;
     s_taking = true;
-    gfx_release();
+    let_go();
     s_taking = false;
-    s_taken_from = owner;
+    (void)waiting_add(owner);
 }
 
 void ag_display_focus_back(ag_pid_t pid)
 {
-    if (!s_ready || s_acquired || pid == AG_PID_KERNEL || pid != s_taken_from) {
+    if (!s_ready || s_acquired || pid == AG_PID_KERNEL ||
+        !waiting_find(pid, AG_PID_KERNEL)) {
         /*
          * Every one of these is a slot that cannot be returned to, and all
          * four look the same from outside: the application runs on and the
@@ -2439,12 +2570,11 @@ void ag_display_focus_back(ag_pid_t pid)
          */
         ag_log(AG_LOG_INFO, "display",
                "focus_back refused for pid %u: ready %d, acquired %d (owner "
-               "pid %u), taken from pid %u",
+               "pid %u)",
                (unsigned)pid, (int)s_ready, (int)s_acquired,
-               (unsigned)s_owner, (unsigned)s_taken_from);
+               (unsigned)s_owner);
         return;
     }
-    s_taken_from = AG_PID_KERNEL;
     s_acquired = true;
     s_owner = pid;
     ag_noderdev_screen_taken();
@@ -2554,7 +2684,7 @@ void ag_display_console_dirty(void) { s_console_gen = 0; }
 void ag_display_render_console(const ag_screen_t *screen)
 {
     if (!s_ready || s_acquired || s_lent || s_front == NULL ||
-        screen == NULL) {
+        screen == NULL || ag_display_held_over(screen)) {
         return;
     }
 

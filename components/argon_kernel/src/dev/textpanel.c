@@ -558,7 +558,7 @@ static void render_locked(const ag_screen_t *screen) /* the blit lock is held */
      * of somebody's picture.  Releasing marks the whole screen dirty, so
      * nothing has to be remembered here about what was missed.
      */
-    if (ag_display_acquired()) {
+    if (ag_display_acquired() || ag_display_held_over(screen)) {
         panel_forget_all(); /* the panels are not ours; they owe a full repaint */
         return;
     }

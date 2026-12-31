@@ -526,10 +526,7 @@ static void reap(proc_t *p)
                (unsigned)pins);
     }
 
-    /* Graphics: only release if this pid still owns the display. */
-    if (ag_display_owner() == p->pid) {
-        ag_gfx_api_table.release();
-    }
+    ag_display_proc_ended(p->pid);
     if (ag_audio_opened()) {
         ag_audio_api_table.close();
     }

@@ -91,6 +91,16 @@ void ag_display_force_release(void);
  */
 void ag_display_focus_back(ag_pid_t pid);
 
+/* A process is over: the screen if it had it, and its place in the queue. */
+void ag_display_proc_ended(ag_pid_t pid);
+
+/*
+ * Nobody has the screen, and its last picture is to stay: one graphical
+ * program is giving way to another.  Asked by whoever paints the console, on
+ * every pass; what it did not paint it owes in full.
+ */
+bool ag_display_held_over(const ag_screen_t *screen);
+
 /* Present the last snap with a one-line label (Alt-Tab overlay). */
 void ag_display_show_overlay(const char *label);
 
