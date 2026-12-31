@@ -42,6 +42,8 @@ ag_err_t ag_dev_info(uint32_t i, ag_dev_class_t c, ag_devinfo_t *out)
 }
 ag_device_t *ag_dev_find(const char *n) { return &s_dev[n[0] == 'f']; }
 bool ag_display_acquired(void) { return s_taken; }
+static bool s_over; /* the last picture is to stay */
+bool ag_display_held_over(const ag_screen_t *screen) { (void)screen; return s_over; }
 bool ag_display_size(uint16_t *w, uint16_t *h) { *w = 320; *h = 240; return true; }
 const ag_screen_t *ag_console_screen_ro(void) { return NULL; }
 ag_screen_t *ag_console_screen(void) { return NULL; }
@@ -67,6 +69,17 @@ int main(void)
     s_rows = 0;
     ag_textpanel_render(&s);
     AG_CHECK_INT(s_rows, 0);
+    /* one program gives way to another: nothing is painted over the picture,
+     * and afterwards the whole of the text is owed, dirty or not */
+    s_over = true;
+    ag_screen_mark_all_dirty(&s);
+    ag_textpanel_render(&s);
+    AG_CHECK_INT(s_rows, 0);
+    ag_screen_clear_dirty(&s);
+    s_over = false;
+    ag_textpanel_render(&s);
+    AG_CHECK_INT(s_rows, 30);
+    s_rows = 0;
     s_taken = 1; ag_textpanel_render(&s); s_taken = 0; /* a program had the glass */
     ag_textpanel_render(&s);
     AG_CHECK_INT(s_rows, 30);

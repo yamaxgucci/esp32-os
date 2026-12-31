@@ -125,6 +125,9 @@ static volatile bool s_over;
 static int           s_over_slot;
 static uint32_t      s_over_gen;     /* the console's text as it was; 0, not looked at yet */
 static int64_t       s_over_text_us; /* since when there is something new to read; 0, nothing */
+/* its image is still being read, which is seconds: what is printed meanwhile
+ * is not its own, and is not counted */
+static volatile ag_pid_t s_over_loading = AG_PID_KERNEL;
 static ag_pid_t  s_owner = AG_PID_KERNEL;
 static bool      s_have_snap;
 static bool      s_front_owned; /* false when front is QEMU's dedicated FB */
@@ -2511,12 +2514,22 @@ static void gfx_release(void)
     let_go();
 }
 
+void ag_display_loading(ag_pid_t pid, bool on)
+{
+    if (on) {
+        s_over_loading = pid;
+    } else if (s_over_loading == pid) {
+        s_over_loading = AG_PID_KERNEL;
+    }
+}
+
 void ag_display_proc_ended(ag_pid_t pid)
 {
     if (pid == AG_PID_KERNEL) {
         return;
     }
     (void)waiting_find(pid, AG_PID_KERNEL);
+    ag_display_loading(pid, false);
     if (s_acquired && s_owner == pid) {
         let_go();
     }
@@ -2531,6 +2544,12 @@ bool ag_display_held_over(const ag_screen_t *screen)
         ag_session_focused_pid() == AG_PID_KERNEL) {
         s_over = false;
         return false;
+    }
+    if (s_over_loading != AG_PID_KERNEL &&
+        s_over_loading == ag_session_focused_pid()) {
+        s_over_gen = 0;
+        s_over_text_us = 0;
+        return true;
     }
     const uint32_t gen = screen->generation != 0 ? screen->generation : 1;
     if (s_over_gen == 0) {

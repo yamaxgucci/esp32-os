@@ -1456,6 +1456,7 @@ static void proc_task(void *arg)
     } else {
         p->state = background ? AG_PS_BACKGROUND : AG_PS_RUNNING;
     }
+    ag_display_loading(p->pid, false);
 
     typedef int (*entry_fn)(int, char **);
     const entry_fn entry = (entry_fn)p->app.binding.entry;
@@ -1542,6 +1543,7 @@ static ag_err_t spawn_common(proc_t *p, uint32_t flags, ag_pid_t *out_pid)
 
     const bool background = (flags & (uint32_t)AG_SPAWN_BACKGROUND) != 0;
     p->state = AG_PS_LOADING;
+    ag_display_loading(p->pid, true);
     /* Before the task exists: it can be over before this function returns. */
     p->has_waiter = (flags & AG_SPAWN_KERNEL_WAITS) != 0;
     const proc_t *spawner = current();
