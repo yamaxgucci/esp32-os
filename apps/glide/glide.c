@@ -6,9 +6,13 @@
  * place; any motion can be turned round half way.  The engine is mo.h.
  *
  *   glide          arrows, Enter, Esc or Backspace; or a mouse, or a finger
- *   glide demo     walks through the screens by itself until a key
+ *   glide demo     walks through the screens by itself until a key, and starts the
+ *                  programs that can play by themselves
  *   glide bench    the same scenes measured; the table goes down the cable
  *   glide shots    bench, and pictures of the screens (tools: get.py)
+ *
+ * What it shows is written in A:\GLIDE.CFG (see the one here); without it, every
+ * program found on the card.
  *
  * Esc on the home screen leaves.
  *
@@ -19,6 +23,7 @@
 #include <argon/keys.h>
 #include <argon/libc.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "mo.h"
@@ -171,11 +176,17 @@ static void read_clock(void)
     s_bar[2].to = s_card_total ? 1 - (float)((double)s_card_free / (double)s_card_total) : 0;
 }
 
-/* The programs: every .AXE where programs are kept. */
+/* The programs: those of GLIDE.CFG, or every .AXE where programs are kept. */
 #define PROGRAMS 60
-typedef struct { char path[48], name[20]; uint8_t icon, plate; } program_t;
+typedef struct {
+    char     path[48], name[20], what[34], demo[40]; /* demo: how it plays by itself; empty, it does not */
+    uint8_t  icon;
+    uint32_t top, bottom; /* of its plate */
+} program_t;
 static program_t *s_prog;
 static int        s_progs;
+
+static void paint_plate(program_t *p, int k) { p->top = k_plate[k & 7][0], p->bottom = k_plate[k & 7][1]; }
 
 static bool has(const char *s, const char *word)
 {
@@ -208,10 +219,66 @@ static void add_program(const char *dir, const char *file)
     };
     uint32_t h = 0;
     for (const char *c = p->name; *c; c++) h = h * 31 + (uint8_t)*c;
-    p->icon = IC_CUBE, p->plate = (uint8_t)(h % 8);
+    p->icon = IC_CUBE, paint_plate(p, (int)(h % 8));
     for (size_t i = 0; i < sizeof(K) / sizeof(K[0]); i++)
-        if (has(p->name, K[i].w)) { p->icon = K[i].icon, p->plate = K[i].plate; break; }
+        if (has(p->name, K[i].w)) { p->icon = K[i].icon, paint_plate(p, K[i].plate); break; }
     s_progs++;
+}
+
+/* The next field of a line, without the blanks around it. */
+static char *field(char **at)
+{
+    char *b = *at, *e;
+    while (*b == ' ' || *b == '\t') b++;
+    for (e = b; *e && *e != '|'; e++) { }
+    *at = *e ? e + 1 : e;
+    while (e > b && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+    *e = 0;
+    return b;
+}
+
+static bool read_config(void)
+{
+    static const char *const COLOUR[8] = {"blue", "mint", "amber", "coral", "violet", "pink", "cyan", "grey"};
+    const ag_handle_t h = ag_open("A:\\GLIDE.CFG", AG_O_RDONLY);
+    if (h < 0) return false;
+    char *t = ag_malloc(8192);
+    const int32_t n = t ? ag_read(h, t, 8191) : 0;
+    (void)ag_close(h);
+    if (n > 0) t[n] = 0;
+    for (char *l = n > 0 ? t : NULL, *next; l && *l && s_progs < PROGRAMS; l = next) {
+        for (next = l; *next && *next != '\n'; next++) { }
+        if (*next) *next++ = 0;
+        while (*l == ' ' || *l == '\t') l++;
+        if (*l == ';' || *l == '\r' || !*l) continue;
+        program_t *p = &s_prog[s_progs];
+        memset(p, 0, sizeof(*p));
+        ag_strlcpy(p->name, field(&l), sizeof(p->name));
+        ag_strlcpy(p->path, field(&l), sizeof(p->path));
+        const char *icon = field(&l), *colour = field(&l);
+        ag_strlcpy(p->what, field(&l), sizeof(p->what));
+        ag_strlcpy(p->demo, field(&l), sizeof(p->demo));
+        ag_stat_t st;
+        if (!p->name[0] || ag_stat(p->path, &st) != AG_OK) continue;
+        p->icon = IC_CUBE;
+        for (int i = 0; i < ICONS; i++)
+            if (!strcmp(icon, g_icon_name[i])) p->icon = (uint8_t)i;
+        int k = 7;
+        while (k >= 0 && strcmp(colour, COLOUR[k])) k--;
+        if (k >= 0) {
+            paint_plate(p, k);
+        } else {
+            uint32_t v = 0;
+            for (const char *c = colour; *c; c++) {
+                const char d = ag_lower(*c);
+                v = v << 4 | (uint32_t)(d >= 'a' && d <= 'f' ? d - 'a' + 10 : d >= '0' && d <= '9' ? d - '0' : 8);
+            }
+            p->top = v & 0xFFFFFF, p->bottom = mix_rgb(p->top, 0x101020, 0.32f);
+        }
+        s_progs++;
+    }
+    if (t) ag_free(t);
+    return s_progs > 0;
 }
 
 static void find_programs(void)
@@ -219,6 +286,7 @@ static void find_programs(void)
     static const char *const DIRS[] = {"A:\\", "A:\\APPS\\", "C:\\APPS\\", "C:\\"};
     static ag_dirent_t e;
     s_progs = 0;
+    if (read_config()) return;
     for (int d = 0; d < 4; d++) {
         const ag_handle_t h = ag_opendir(DIRS[d]);
         if (h < 0) continue;
@@ -360,7 +428,7 @@ static void draw_programs(int lv, float p)
         mo_view.oy += mo_round((1 - q) * 34) - s_shift;
         mo_view.a *= q;
         (void)press_begin(key, x, y);
-        plate(ID(1, 1, i * 4), x, y, TILE, s_prog[i].icon, k_plate[s_prog[i].plate][0], k_plate[s_prog[i].plate][1], 1);
+        plate(ID(1, 1, i * 4), x, y, TILE, s_prog[i].icon, s_prog[i].top, s_prog[i].bottom, 1);
         char n[20];
         strcpy(n, s_prog[i].name);
         for (size_t k = strlen(n); k > 1 && mo_text_w(&f_small, n) > 70; ) n[--k] = 0;
@@ -496,17 +564,17 @@ static void draw_launch(int lv, float p)
     const program_t *g = &s_prog[l->arg];
     const float k = mo_smooth(0, 1, p) * 0.35f + p * 0.65f;
     const float x = mo_mix(l->ix, 160, k), y = mo_mix(l->iy, 98, k), s = mo_mix(l->is, 88, k);
-    plate(ID(4, 1, 0), x, y, s, g->icon, k_plate[g->plate][0], k_plate[g->plate][1], 1);
+    plate(ID(4, 1, 0), x, y, s, g->icon, g->top, g->bottom, 1);
     const mo_view_t v = mo_view;
     const float q = mo_smooth(0.35f, 0.9f, p);
     mo_view.oy += mo_round((1 - q) * 24), mo_view.a *= q;
     mo_text(ID(4, 1, 2), &f_title, g->name, 160, 176, C_TEXT, 1, 1);
-    if (s_why) mo_text(ID(4, 1, 3), &f_small, s_why, 160, 198, C_DIM, 1, 1);
-    else if (!l->closing) {
+    mo_text(ID(4, 1, 3), &f_small, s_why ? s_why : g->what, 160, 196, C_DIM, 1, 1);
+    if (!s_why && !l->closing) {
         s_moving = true;
         for (int i = 0; i < 3; i++) {
             const float w = 0.5f + 0.5f * mo_sin(s_clock * 7 - (float)i * 0.9f);
-            mo_box(ID(4, 1, 4 + i), 146 + (float)i * 11, 194 - w * 3, 6, 6, 3, accent(), 0.35f + 0.65f * w);
+            mo_box(ID(4, 1, 4 + i), 146 + (float)i * 11, 213 - w * 3, 6, 6, 3, accent(), 0.35f + 0.65f * w);
         }
     }
     mo_view = v;
@@ -884,21 +952,64 @@ static void take(const ag_event_t *e)
 
 static bool s_script; /* a measurement: nothing is really started */
 
-static void start_program(int i)
+/* A finger for the programs that wait for one: chords, broken, on their keyboard. */
+static void play_keys(uint32_t ms)
 {
-    const char *argv[2] = {s_prog[i].path, NULL};
+    static const uint16_t K[24] = {
+        AG_KEY_N, AG_KEY_Q, AG_KEY_E, AG_KEY_Y, AG_KEY_E, AG_KEY_Q, AG_KEY_V, AG_KEY_N, AG_KEY_Q, AG_KEY_R, AG_KEY_Q, AG_KEY_N,
+        AG_KEY_Q, AG_KEY_E, AG_KEY_T, AG_KEY_I, AG_KEY_T, AG_KEY_E, AG_KEY_B, AG_KEY_M, AG_KEY_W, AG_KEY_T, AG_KEY_W, AG_KEY_M,
+    };
+    static uint32_t at;
+    static uint16_t held;
+    if (ms < 1800) at = 0; /* it is still coming up */
+    if (ms < 1800 || ms / 240 == at) return;
+    at = ms / 240;
+    ag_event_t e = {0};
+    if (held) e.type = AG_EV_KEY_UP, e.key.keycode = held, (void)ag_api()->inp->inject(&e);
+    held = K[at % 24];
+    e.type = AG_EV_KEY_DOWN, e.key.keycode = held;
+    (void)ag_api()->inp->inject(&e);
+}
+
+/* Starts it and waits until it is over; true when it was over by itself in time. */
+static bool start_program(int i, bool demo)
+{
+    program_t *g = &s_prog[i];
+    char       a[sizeof(g->demo)];
+    const char *argv[8] = {g->path};
+    int         argc = 1, quit = 0;
+    bool        keys = false;
+    if (demo) {
+        ag_strlcpy(a, g->demo, sizeof(a));
+        for (char *c = a; *c && argc < 7;) {
+            while (*c == ' ') *c++ = 0;
+            if (!*c) break;
+            if (!strncmp(c, "quit=", 5)) quit = c[5] >= '0' && c[5] <= '9' ? atoi(c + 5) : 0;
+            if (!strncmp(c, "keys", 4) && (!c[4] || c[4] == ' ')) keys = true;
+            else argv[argc++] = c;
+            while (*c && *c != ' ') c++;
+        }
+    }
     mo_close(); /* the program gets the screen and the fast memory */
+    ag_print("\x1b[0m\x1b[2J\x1b[H\x1b[?25l"); /* and between the two of us the glass is dark, not old text */
     int32_t status = 0;
-    const ag_pid_t child = ag_spawn(s_prog[i].path, 1, argv, AG_SPAWN_FOREGROUND);
+    const uint32_t t0 = ag_millis();
+    const ag_pid_t child = ag_spawn(g->path, argc, argv, AG_SPAWN_FOREGROUND);
     ag_err_t err = child < 0 ? (ag_err_t)child : AG_OK;
     if (child >= 0)
-        while ((err = ag_wait(child, &status, 200)) == -AG_ETIMEDOUT)
-            if (ag_interrupted()) (void)ag_kill(child);
+        while ((err = ag_wait(child, &status, keys ? 40 : 200)) == -AG_ETIMEDOUT) {
+            const uint32_t ms = ag_millis() - t0;
+            if (keys) play_keys(ms);
+            if (ag_interrupted() || (quit && ms > (uint32_t)(quit + 40) * 1000)) (void)ag_kill(child);
+        }
+    const uint32_t took = ag_millis() - t0;
+    ag_print("\x1b[2J\x1b[H");
     while (!mo_open() && !s_exit) ag_delay(200);
     ag_flush_input();
-    s_why = err != AG_OK ? ag_strerror(err) : NULL;
+    s_why = err != AG_OK ? ag_strerror(err) : status ? "It stopped with an error" : NULL;
     s_launched = s_clock;
     if (!s_why) go_back();
+    return !s_why && took > (uint32_t)quit * 1000;
 }
 
 /* ---- a frame ------------------------------------------------------------- */
@@ -930,7 +1041,7 @@ static void frame(void)
     }
     if (s_depth && s_l[s_depth].closing && s_l[s_depth].p.x < 0.004f) s_depth--; /* home: it is the card again */
     if (s_depth && s_l[s_depth].scr == S_LAUNCH && !s_l[s_depth].closing && !s_script && s_l[s_depth].p.x > 0.999f) {
-        if (!s_why && s_clock - s_launched > 0.55f) start_program(s_l[s_depth].arg);
+        if (!s_why && s_clock - s_launched > 0.55f) (void)start_program(s_l[s_depth].arg, false);
         else if (s_why && s_clock - s_launched > 2.5f) go_back();
     }
     run(&s_pressed, &F_PRESS);
@@ -1015,12 +1126,35 @@ static void touch(uint32_t key)
     s_pressed.to = 0;
 }
 
+/* The next program that can play by itself, really started. */
+static void play_one(void)
+{
+    static int next;
+    int i = -1;
+    for (int k = 0; k < s_progs && i < 0; k++)
+        if (s_prog[(next + k) % s_progs].demo[0]) i = (next + k) % s_progs;
+    if (i < 0) return;
+    next = i + 1;
+    show_item(find_item(KEY(A_RUN, i)));
+    play(700);
+    if (!s_demo) return;
+    touch(KEY(A_RUN, i));
+    open_screen(S_LAUNCH, i);
+    play(1300);
+    /* somebody left it before its time: that is a hand */
+    if (s_demo && !start_program(i, true) && !s_why) s_demo = false;
+    play(s_why ? 2500 : 700);
+    if (s_why) go_back(), play(600);
+}
+
 static void go(step_t s)
 {
     switch (s.op) {
         case O_OPEN: touch(KEY(A_OPEN, s.a)); open_screen(s.a, 0); break;
         case O_BACK: touch(KEY(A_BACK, 0)); go_back(); break;
-        case O_RUN: touch(KEY(A_RUN, s.a)); open_screen(S_LAUNCH, s.a); break;
+        case O_RUN:
+            if (s_demo) { play_one(); break; }
+            touch(KEY(A_RUN, s.a)); open_screen(S_LAUNCH, s.a); break;
         case O_UP: swipe(160, 200, 160, 200 - (float)s.a, 130); break;
         case O_DOWN: swipe(160, 80, 160, 80 + (float)s.a, 130); break;
         case O_KEY: { const bool d = s_demo; key_down((uint16_t)s.a); s_demo = d; break; }
@@ -1036,11 +1170,11 @@ static void demo(void)
 {
     static const step_t K[] = {
         {O_WAIT, 0, 1800}, {O_MINUTE, 0, 1200}, {O_OPEN, S_PROGRAMS, 1300}, {O_UP, 90, 1200}, {O_DOWN, 90, 1100},
-        {O_RUN, 5, 1500}, {O_BACK, 0, 900}, {O_BACK, 0, 900}, {O_OPEN, S_SETTINGS, 1200}, {O_ACCENT, 3, 700},
+        {O_RUN, 0, 0}, {O_RUN, 0, 0}, {O_BACK, 0, 900}, {O_OPEN, S_SETTINGS, 1200}, {O_ACCENT, 3, 700},
         {O_ACCENT, 1, 700}, {O_TOGGLE, T_24H, 600}, {O_TOGGLE, T_24H, 700}, {O_ACCENT, 0, 700}, {O_BACK, 0, 260},
         {O_OPEN, S_SETTINGS, 700}, {O_BACK, 0, 900}, {O_OPEN, S_SYSTEM, 1500}, {O_UP, 80, 1200}, {O_BACK, 0, 900},
     };
-    s_script = true; /* a program is shown opening, not started */
+    s_script = true; /* it starts programs itself */
     for (size_t i = 0; s_demo && !s_exit; i = (i + 1) % (sizeof(K) / sizeof(K[0]))) go(K[i]);
     s_script = false;
 }
@@ -1181,6 +1315,7 @@ int ag_main(int argc, char **argv)
     if (s_demo) demo();
     while (!s_exit && !measure) frame();
     mo_close();
+    ag_print("\x1b[?25h");
     if (measure) send_results();
     return 0;
 }
