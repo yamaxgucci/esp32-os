@@ -104,6 +104,13 @@ ag_err_t    ag_session_set_cwd(int slot, const char *absolute_path);
  */
 ag_err_t ag_session_then(ag_pid_t pid, const char *cmdline);
 bool     ag_session_take_then(int slot, char *out, size_t cap);
+/* The line taken has been run: its program is in the slot, or there is none. */
+void     ag_session_then_started(int slot, int status);
+/* A program of a slot is over: what %errorlevel% stands for in the next line. */
+void     ag_session_ended(ag_pid_t pid, int32_t code);
+/* The slot has a line to run yet, or one is being started: an empty slot is
+ * not the end of it (ag_display_held_over). */
+bool     ag_session_then_waits(int slot);
 
 #ifdef __cplusplus
 }

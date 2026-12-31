@@ -198,6 +198,38 @@ typedef struct {
     char    *line;
 } then_t;
 static then_t s_then[AG_THEN_MAX];
+static volatile int s_then_run = -1; /* the slot whose line the prompt is starting now */
+
+bool ag_session_then_waits(int slot)
+{
+    if (s_then_run == slot) {
+        return true;
+    }
+    for (unsigned i = 0; i < AG_THEN_MAX; i++) {
+        if (s_then[i].line != NULL && s_then[i].slot == slot) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int32_t s_ended[AG_SESSION_SLOTS]; /* what the last program of each slot returned */
+
+void ag_session_then_started(int slot, int status)
+{
+    s_then_run = -1;
+    if (status != 0 && is_user_slot(slot)) {
+        s_ended[slot] = status; /* it never became a program */
+    }
+}
+
+void ag_session_ended(ag_pid_t pid, int32_t code)
+{
+    const int slot = ag_session_slot_of(pid);
+    if (is_user_slot(slot)) {
+        s_ended[slot] = code;
+    }
+}
 
 ag_err_t ag_session_then(ag_pid_t pid, const char *cmdline)
 {
@@ -246,7 +278,15 @@ bool ag_session_take_then(int slot, char *out, size_t cap)
                  w++) {
                 ag_port_task_delay(ag_port_ms_to_ticks(20));
             }
-            snprintf(out, cap, "%s", s_then[i].line);
+            const char *const line = s_then[i].line;
+            const char *const code = strstr(line, "%errorlevel%");
+            if (code != NULL) {
+                snprintf(out, cap, "%.*s%d%s", (int)(code - line), line,
+                         (int)s_ended[slot], code + 12);
+            } else {
+                snprintf(out, cap, "%s", line);
+            }
+            s_then_run = slot; /* before the line goes: there is no moment between */
             ag_port_free(s_then[i].line);
             s_then[i].line = NULL;
             /* the rest keep their order: the next one waits behind it */

@@ -2595,10 +2595,15 @@ bool ag_display_held_over(const ag_screen_t *screen)
     if (!s_over) {
         return false;
     }
-    if (s_acquired || ag_session_focused() != s_over_slot ||
-        ag_session_focused_pid() == AG_PID_KERNEL) {
+    if (s_acquired || ag_session_focused() != s_over_slot) {
         s_over = false;
         return false;
+    }
+    if (ag_session_focused_pid() == AG_PID_KERNEL) {
+        /* An empty slot, and yet not the end: a launcher on a board without
+         * PSRAM is gone before its program comes (proc->then). */
+        s_over = ag_session_then_waits(s_over_slot);
+        return s_over;
     }
     if (s_over_loading != AG_PID_KERNEL &&
         s_over_loading == ag_session_focused_pid()) {

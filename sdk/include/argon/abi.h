@@ -3097,6 +3097,9 @@ typedef struct ag_proc_api {
      * that has no slot.  For a program that starts another and need not be in
      * memory while it runs: the file manager on a board without PSRAM, whose
      * 44 KB left the Mega Drive short of its video memory.
+     *
+     * %errorlevel% in the line is what the program before it returned, or why
+     * it did not start (31 Dec 2026; a kernel before that leaves it as it is).
      */
     ag_err_t (*then)(const char *cmdline) AG_SINCE_79;
 } ag_proc_api_t;

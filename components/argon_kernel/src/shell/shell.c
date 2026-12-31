@@ -7513,6 +7513,7 @@ static void prompt_loop(void)
             char then[AG_THEN_LINE];
             if (ag_session_take_then(slot, then, sizeof(then))) {
                 s_last_status = ag_shell_execute(then);
+                ag_session_then_started(slot, (int)s_last_status);
                 ag_log(AG_LOG_INFO, "shell", "slot %d ran '%s' (then) -> %d",
                        ag_session_display_number(slot), then,
                        (int)s_last_status);

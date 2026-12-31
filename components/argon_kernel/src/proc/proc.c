@@ -543,6 +543,7 @@ static void reap(proc_t *p)
     (void)ag_net_close_owned_by(p->pid);
 
     const bool restore_tty = (ag_session_focused_pid() == p->pid);
+    ag_session_ended(p->pid, p->exit_code);
     ag_session_unbind(p->pid);
     if (restore_tty) {
         ag_console_restore_tty();

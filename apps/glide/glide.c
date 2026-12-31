@@ -143,6 +143,8 @@ static uint64_t s_card_free, s_card_total;
 static ag_sysinfo_t s_sys;
 static mo_spring_t s_bar[3], s_secs;
 
+static unsigned sram_kb(void) { return strcmp(s_sys.chip, "esp32") ? 512 : 520; }
+
 typedef struct { char was, now; mo_spring_t q; } digit_t;
 static digit_t s_digit[4];
 
@@ -171,7 +173,7 @@ static void read_clock(void)
     s_fast_kb = (uint32_t)(m.fast_free / 1024);
     s_own_total = (uint32_t)(m.arena_total / 1024);
     s_own_kb = (uint32_t)((m.arena_total - m.arena_free) / 1024);
-    s_bar[0].to = mo_01((float)s_fast_kb / 512.0f);
+    s_bar[0].to = mo_01((float)s_fast_kb / (float)sram_kb());
     s_bar[1].to = s_own_total ? mo_01((float)s_own_kb / (float)s_own_total) : 0;
     s_bar[2].to = s_card_total ? 1 - (float)((double)s_card_free / (double)s_card_total) : 0;
 }
@@ -527,7 +529,7 @@ static void draw_system(int lv, float p)
     for (int i = 0; i < 3; i++) {
         const float y = 52 + (float)i * 50;
         const mo_view_t v = row(ID(3, 1, i * 8), i, y, 44, p, "", NULL);
-        if (i == 0) snprintf(b, sizeof(b), "%u of 512 KB free", (unsigned)s_fast_kb);
+        if (i == 0) snprintf(b, sizeof(b), "%u of %u KB free", (unsigned)s_fast_kb, sram_kb());
         else if (i == 1) snprintf(b, sizeof(b), "%u of %u KB used", (unsigned)s_own_kb, (unsigned)s_own_total);
         else if (s_card_total) snprintf(b, sizeof(b), "%u of %u MB free", (unsigned)(s_card_free >> 20), (unsigned)(s_card_total >> 20));
         else snprintf(b, sizeof(b), "none");
@@ -802,6 +804,8 @@ static struct {
     float    base;
     struct { float x, y; uint32_t t; } h[5]; /* the newest first */
     float    left; /* seconds the pointer is shown for */
+    uint32_t moved; /* when it last did */
+    bool     coast; /* has fallen silent on the way: what it moved goes on without it */
 } s_hand;
 
 /* The demonstration's finger goes by the frames, a real one by the clock. */
@@ -812,7 +816,7 @@ static void hand_down(float x, float y)
 {
     level_t *l = &s_l[top_level()];
     s_keys = false;
-    s_hand.down = true, s_hand.what = 0;
+    s_hand.down = true, s_hand.what = 0, s_hand.coast = false, s_hand.moved = hand_now();
     s_hand.x = s_hand.x0 = x, s_hand.y = s_hand.y0 = y;
     for (int i = 0; i < 5; i++) s_hand.h[i].x = x, s_hand.h[i].y = y, s_hand.h[i].t = hand_now();
     if (l->mode >= 2) { l->mode = 1, s_hand.what = 1, s_hand.base = l->scroll.x; return; } /* caught in flight */
@@ -828,6 +832,11 @@ static void hand_move(float x, float y)
 {
     s_hand.x = x, s_hand.y = y;
     if (!s_hand.down) { s_hand.left = 3; return; }
+    s_hand.moved = hand_now();
+    if (s_hand.coast) { /* it had not gone: taken hold of again */
+        level_t *c = &s_l[top_level()];
+        s_hand.coast = false, c->mode = 1, s_hand.base = c->scroll.x, s_hand.y0 = y;
+    }
     if (hand_now() - s_hand.h[0].t > 6000) {
         for (int i = 4; i > 0; i--) s_hand.h[i] = s_hand.h[i - 1];
         s_hand.h[0].t = hand_now();
@@ -853,6 +862,26 @@ static void hand_move(float x, float y)
     if (s_hand.what == 2) l->p = (mo_spring_t){mo_01(1 - (x - s_hand.x0) / W), 0, 1};
 }
 
+/*
+ * A resistive glass cannot tell a finger that is gone from one that presses
+ * less for a moment, and XPT2046.SYS waits a quarter of a second before it says
+ * so after a movement.  A list that stood still for that long and only then
+ * flew off would be felt every time.  So a finger that was quick and is silent
+ * for two or three of its reports is taken to have let go; if it comes back,
+ * it has the list again.
+ */
+static void hand_silent(void)
+{
+    if (!s_hand.down || s_hand.coast || s_ghost || hand_now() - s_hand.moved < 45000) return;
+    int k = 4;
+    while (k > 1 && s_hand.h[0].t - s_hand.h[k].t > 120000) k--;
+    const float dt = mo_max((float)(s_hand.moved - s_hand.h[k].t) / 1e6f, 0.004f);
+    const float vx = (s_hand.x - s_hand.h[k].x) / dt, vy = (s_hand.y - s_hand.h[k].y) / dt;
+    level_t *l = &s_l[top_level()];
+    if (s_hand.what == 1 && mo_abs(vy) > 90) s_hand.coast = true, l->mode = 3, l->scroll.v = -vy;
+    if (s_hand.what == 2 && (s_hand.x - s_hand.x0 > W * 0.35f || vx > 500)) s_hand.what = 3, l->p.v = -vx / W, go_back();
+}
+
 static void hand_up(void)
 {
     if (!s_hand.down) return;
@@ -863,7 +892,7 @@ static void hand_up(void)
     const float dt = mo_max((float)(hand_now() - s_hand.h[k].t) / 1e6f, 0.001f);
     const float vx = (s_hand.x - s_hand.h[k].x) / dt, vy = (s_hand.y - s_hand.h[k].y) / dt;
     if (s_hand.what == 0 && s_press) act(s_press);
-    if (s_hand.what == 1) l->mode = 3, l->scroll.v = -vy;
+    if (s_hand.what == 1 && !s_hand.coast) l->mode = 3, l->scroll.v = -vy;
     if (s_hand.what == 2) {
         l->p.v = -vx / W;
         if (s_hand.x - s_hand.x0 > W * 0.35f || vx > 500) go_back();
@@ -982,6 +1011,51 @@ static bool in_front(ag_pid_t pid)
     return false;
 }
 
+/*
+ * Without PSRAM a program wants the memory this one is in, so it runs after
+ * GLIDE and not under it (ag_then), and GLIDE again after that, with the
+ * switches and the screen as they were: /back:program,scroll,accent,switches,keys,
+ * and what it returned.
+ */
+static char s_self[64];
+static bool s_left; /* the program is next */
+
+static bool leave_for(int i)
+{
+    char line[AG_THEN_LINE];
+    int  on = 0;
+    for (int k = 0; k < T_COUNT; k++) on |= s_on[k] << k;
+    if (!s_self[0]) return false;
+    snprintf(line, sizeof(line), "run \"%s\"", s_prog[i].path);
+    if (ag_then(line) != AG_OK) return false;
+    snprintf(line, sizeof(line), "run \"%s\" /back:%d,%d,%d,%d,%d,%%errorlevel%%", s_self, i, (int)s_l[s_depth - 1].scroll.x, s_acc, on, s_keys);
+    (void)ag_then(line); /* no way back is the prompt, which beats nothing */
+    s_left = s_exit = true;
+    return true;
+}
+
+static void come_back(const char *a)
+{
+    int v[6] = {0};
+    for (int i = 0; i < 6; i++) {
+        v[i] = atoi(a);
+        while (*a && *a != ',') a++;
+        if (*a) a++;
+    }
+    s_acc = v[2] >= 0 && v[2] < 6 ? v[2] : 0, mo_set(&s_dot, (float)s_acc);
+    for (int k = 0; k < T_COUNT; k++) s_on[k] = (v[3] >> k & 1) != 0, mo_set(&s_knob[k], s_on[k] ? 1 : 0);
+    s_slow = s_on[T_SLOW] ? 4 : 1, feels();
+    s_keys = v[4] != 0;
+    if (v[0] < 0 || v[0] >= s_progs) return;
+    open_screen(S_PROGRAMS, 0);
+    mo_set(&s_l[1].p, 1), mo_set(&s_l[1].scroll, (float)v[1]);
+    s_l[1].focus = KEY(A_RUN, v[0]);
+    open_screen(S_LAUNCH, v[0]);
+    mo_set(&s_l[2].p, 1);
+    s_why = v[5] < 0 ? ag_strerror(v[5]) : v[5] ? "It stopped with an error" : NULL;
+    if (!s_why) go_back();
+}
+
 /* Starts it and waits until it is over; true when it was over by itself in time. */
 static bool start_program(int i, bool demo)
 {
@@ -990,6 +1064,9 @@ static bool start_program(int i, bool demo)
     const char *argv[8] = {g->path};
     int         argc = 1, quit = 0;
     bool        keys = false;
+    if (mo_small) {
+        if (demo || leave_for(i)) return demo; /* the demonstration passes them by */
+    }
     if (demo) {
         ag_strlcpy(a, g->demo, sizeof(a));
         for (char *c = a; *c && argc < 7;) {
@@ -1044,6 +1121,7 @@ static void frame(void)
     }
     mo_wait(s_still);
     while (ag_poll_event(&e, 0)) take(&e);
+    hand_silent();
 
     const uint32_t t0 = mo_now();
     const float dt = (float)mo_steps() / 60;
@@ -1310,11 +1388,14 @@ static void send_results(void)
 int ag_main(int argc, char **argv)
 {
     bool measure = false, pictures = false;
+    const char *back = NULL;
+    if (argc > 0) ag_strlcpy(s_self, argv[0], sizeof(s_self));
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "bench")) measure = true;
         if (!strcmp(argv[i], "shots")) measure = pictures = true;
         if (!strcmp(argv[i], "nosync")) mo_sync = false;
         if (!strcmp(argv[i], "demo")) s_demo = true;
+        if (!strncmp(argv[i], "/back:", 6)) back = argv[i] + 6;
     }
     ag_meminfo_t m;
     ag_meminfo(&m);
@@ -1338,10 +1419,12 @@ int ag_main(int argc, char **argv)
     feels();
     s_ar = (float)(k_accent[0] >> 16), s_ag = (float)(k_accent[0] >> 8 & 255), s_ab = (float)(k_accent[0] & 255);
     mo_set(&s_knob[T_24H], 1);
+    if (back) come_back(back), s_ar = (float)(k_accent[s_acc] >> 16), s_ag = (float)(k_accent[s_acc] >> 8 & 255), s_ab = (float)(k_accent[s_acc] & 255);
     if (measure) bench();
     if (s_demo) demo();
     while (!s_exit && !measure) frame();
     mo_close();
+    if (s_left) return 0;
     ag_print("\x1b[?25h");
     if (measure && s_out) send_results();
     return 0;
