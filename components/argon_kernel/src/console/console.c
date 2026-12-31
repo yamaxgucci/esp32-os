@@ -895,6 +895,9 @@ bool ag_console_read_event(ag_event_t *ev, uint32_t timeout_ms)
     if (s_wire_pid != 0 && s_wire_q != NULL && ag_proc_self() == s_wire_pid) {
         return ag_port_queue_recv(s_wire_q, ev, ticks);
     }
+    if (ticks != 0) {
+        ag_display_text_wanted();
+    }
     return ag_port_queue_recv(s_events, ev, ticks);
 }
 

@@ -94,6 +94,13 @@ void ag_display_focus_back(ag_pid_t pid);
 /* A process's image is being read, or is there (ag_display_held_over). */
 void ag_display_loading(ag_pid_t pid, bool on);
 
+/*
+ * The calling process is about to wait for input.  One that has printed
+ * something and has not taken the screen is a text program: its text is shown
+ * now, whatever picture was being kept (ag_display_held_over).
+ */
+void ag_display_text_wanted(void);
+
 /* A process is over: the screen if it had it, and its place in the queue. */
 void ag_display_proc_ended(ag_pid_t pid);
 

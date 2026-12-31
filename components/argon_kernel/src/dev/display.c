@@ -128,8 +128,9 @@ static bool      s_waiting_direct[AG_WAITING_MAX]; /* and of those who wait */
  * image being loaded, seconds of it - and again on the way back, the screen
  * was nobody's, and the console painted itself there: a flash of text at each
  * end of every program (31 Dec 2026).  So text waits while the slot still has
- * a program in it, unless one has printed something and not taken the screen
- * for AG_OVER_TEXT_US: that is a text program, and it is to be read.
+ * a program in it, unless one has printed something and then waits for a key,
+ * or has not taken the screen for AG_OVER_TEXT_US: that is a text program, and
+ * it is to be read.
  */
 #define AG_OVER_TEXT_US 2000000ll
 static volatile bool s_over;
@@ -2542,12 +2543,38 @@ static void gfx_release(void)
     let_go();
 }
 
+static uint32_t text_gen(const ag_screen_t *screen)
+{
+    return screen->generation != 0 ? screen->generation : 1;
+}
+
 void ag_display_loading(ag_pid_t pid, bool on)
 {
     if (on) {
+        s_over_gen = 0;
+        s_over_text_us = 0;
         s_over_loading = pid;
     } else if (s_over_loading == pid) {
+        /*
+         * What it prints is counted from here, before its first instruction.
+         * Left to the painter's next pass, a program that said all it had to
+         * say at once was taken for the screen as it had been, and its text
+         * was never shown (31 Dec 2026).
+         */
+        s_over_gen = text_gen(ag_console_screen());
         s_over_loading = AG_PID_KERNEL;
+    }
+}
+
+void ag_display_text_wanted(void)
+{
+    if (!s_over || s_acquired || s_over_gen == 0) {
+        return;
+    }
+    const ag_pid_t self = ag_proc_self();
+    if (self != AG_PID_KERNEL && self == ag_session_focused_pid() &&
+        text_gen(ag_console_screen()) != s_over_gen) {
+        s_over = false;
     }
 }
 
@@ -2575,11 +2602,9 @@ bool ag_display_held_over(const ag_screen_t *screen)
     }
     if (s_over_loading != AG_PID_KERNEL &&
         s_over_loading == ag_session_focused_pid()) {
-        s_over_gen = 0;
-        s_over_text_us = 0;
         return true;
     }
-    const uint32_t gen = screen->generation != 0 ? screen->generation : 1;
+    const uint32_t gen = text_gen(screen);
     if (s_over_gen == 0) {
         s_over_gen = gen;
     }
