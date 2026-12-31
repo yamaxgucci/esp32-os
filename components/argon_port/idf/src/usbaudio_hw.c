@@ -283,6 +283,37 @@ static void fb_cb(usb_transfer_t *t)
     }
 }
 
+/*
+ * The buffers sound goes out in, 12 KB of internal memory, are the card's from
+ * the moment it is plugged in to the moment it is gone.
+ *
+ * They were asked for when a stream began, which is after the program that
+ * plays has taken its own fast memory: a synthesizer started from a launcher
+ * left 12 KB, the stream never began, and it played to nobody with every
+ * counter clean (31 Dec 2026).
+ */
+static bool out_alloc(void)
+{
+    for (int i = 0; i < XFERS; i++) {
+        if (s_out[i] == NULL &&
+            usb_host_transfer_alloc((size_t)s_card.mps * PACKETS, PACKETS, &s_out[i]) != ESP_OK) {
+            s_out[i] = NULL;
+            return false;
+        }
+    }
+    return true;
+}
+
+static void out_free(void)
+{
+    for (int i = 0; i < XFERS; i++) {
+        if (s_out[i] != NULL) {
+            (void)usb_host_transfer_free(s_out[i]);
+            s_out[i] = NULL;
+        }
+    }
+}
+
 static void stream_close(void)
 {
     if (!s_claimed) {
@@ -304,13 +335,12 @@ static void stream_close(void)
             (void)usb_host_client_handle_events(s_client, pdMS_TO_TICKS(20));
         }
     }
-    for (int i = 0; i <= XFERS; i++) {
-        usb_transfer_t **t = i < XFERS ? &s_out[i] : &s_fb;
-        if (*t != NULL && s_flying == 0) {
-            (void)usb_host_transfer_free(*t);
-        }
-        *t = NULL; /* one the host never gave back stays with it */
+    if (s_flying > 0) { /* one the host never gave back stays with it */
+        memset(s_out, 0, sizeof(s_out));
+    } else if (s_fb != NULL) {
+        (void)usb_host_transfer_free(s_fb);
     }
+    s_fb = NULL;
     s_flying = 0;
     (void)usb_host_interface_release(s_client, s_dev, s_card.itf);
     s_claimed = false;
@@ -349,12 +379,9 @@ static void stream_open(uint32_t rate)
     s_dry_us = 0;
     atomic_store(&s_r, atomic_load(&s_w));
 
-    bool ok = true;
+    bool ok = out_alloc();
     for (int i = 0; ok && i < XFERS; i++) {
-        ok = usb_host_transfer_alloc((size_t)s_card.mps * PACKETS, PACKETS, &s_out[i]) == ESP_OK;
-        if (ok) {
-            s_out[i]->device_handle = s_dev; s_out[i]->bEndpointAddress = s_card.ep; s_out[i]->callback = out_cb;
-        }
+        s_out[i]->device_handle = s_dev; s_out[i]->bEndpointAddress = s_card.ep; s_out[i]->callback = out_cb;
     }
     s_streaming = ok;
     for (int i = 0; ok && i < XFERS; i++) {
@@ -416,6 +443,7 @@ static void attach(uint8_t addr)
         ESP_LOGI(TAG, "  plays %u to %u Hz", (unsigned)s_card.rate_lo, (unsigned)s_card.rate_hi);
     }
     set_volume(true);
+    (void)out_alloc(); /* what is not there now is asked for again when a stream begins */
     s_present = true;
     if (s_on_change != NULL) {
         s_on_change(true);
@@ -432,6 +460,7 @@ static void detach(void)
         s_on_change(false);
     }
     stream_close();
+    out_free();
     (void)usb_host_device_close(s_client, s_dev);
     s_dev = NULL;
     ESP_LOGI(TAG, "sound card %04x:%04x is gone", s_vid, s_pid);
